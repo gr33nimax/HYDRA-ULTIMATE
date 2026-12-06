@@ -2,22 +2,16 @@
 
 from __future__ import annotations
 
+import inspect
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from hydra.contracts.managed_node_cascade import (
-    CascadeParticipantReceipt,
-    CascadeParticipantRequest,
-    CascadeParticipantStatus,
-    CascadeTechnicalMaterial,
-)
+from hydra.contracts.managed_node_cascade import CascadeOverlay
 from hydra.contracts.managed_node_models import NodeDesired, Operation
 from hydra.contracts.managed_node_observations import ConfirmedProfiles, NodeSample
 from hydra.contracts.managed_node_probe import ProbeMaterials
-from hydra.services.managed_nodes.cascade_credentials import CascadeCredentialTransfer
-from hydra.services.managed_nodes.cascade_participant import ManagedNodeCascadeParticipant
 from hydra.utils.commands import redact_text
 
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -39,19 +33,19 @@ class DispatchResult:
 
 
 class ManagedNodeAgent:
-    """Serve only bounded state/apply/result/profile operations, never shell or files."""
+    """Serve only bounded state/apply/result/profile/cascade-outbound operations, never shell or files."""
 
     def __init__(
         self,
         *,
         node_id: str,
         state_provider: Callable[[], NodeSample],
-        submit_provider: Callable[[str, NodeDesired], Operation] | None,
+        submit_provider: Callable[..., Operation] | None,
         sync_sample_provider: Callable[[], NodeSample] | None = None,
         operation_provider: Callable[[str], Operation | None],
         profiles_provider: Callable[[], ConfirmedProfiles | None] | None,
         probe_materials_provider: Callable[[], ProbeMaterials] | None = None,
-        cascade_participant: ManagedNodeCascadeParticipant | None = None,
+        cascade_outbounds_provider: Callable[[], dict[str, dict[str, Any]]] | None = None,
     ) -> None:
         if not _OPERATION_ID.fullmatch(node_id):
             raise ValueError("managed-node agent id is invalid")
@@ -62,7 +56,7 @@ class ManagedNodeAgent:
         self._operation = operation_provider
         self._profiles = profiles_provider
         self._probe_materials = probe_materials_provider
-        self._cascade_participant = cascade_participant
+        self._cascade_outbounds = cascade_outbounds_provider
 
     def dispatch(self, method: str, path: str, payload: object = None) -> DispatchResult:
         try:
@@ -119,72 +113,26 @@ class ManagedNodeAgent:
                 if not isinstance(materials, ProbeMaterials) or materials.node_id != self.node_id:
                     raise ValueError("probe material provider returned a different node identity")
                 return DispatchResult(200, materials.to_document())
-            if method == "POST" and path.startswith("/v1/cascades/"):
-                return self._cascade(path, payload)
+            if method == "GET" and path == "/v1/cascade-outbounds":
+                if self._cascade_outbounds is None:
+                    return self._error(
+                        503, "cascade_unavailable", "application", "cascade outbounds are unavailable"
+                    )
+                outbounds = self._cascade_outbounds()
+                if not isinstance(outbounds, dict):
+                    raise ValueError("cascade outbounds provider returned an invalid shape")
+                return DispatchResult(200, {"outbounds": outbounds})
             return self._error(404, "not_found", "http", "management endpoint was not found")
         except (TypeError, ValueError, KeyError) as exc:
             return self._error(400, "invalid_request", "http", _safe_reason(exc))
         except Exception as exc:
             return self._error(500, "operation_failed", "application", _safe_reason(exc))
 
-    def _cascade(self, path: str, payload: object) -> DispatchResult:
-        owner = self._cascade_participant
-        if owner is None:
-            return self._error(503, "cascade_unavailable", "application", "cascade participant owner is unavailable")
-        try:
-            if path == "/v1/cascades/snapshot":
-                request = _cascade_request(payload, {"request"})
-                receipt = owner.ensure_snapshot(request)
-                return DispatchResult(200, receipt.to_document())
-            if path == "/v1/cascades/prepare":
-                if not isinstance(payload, dict) or set(payload) != {"request", "credential_transfer", "material"}:
-                    return self._error(
-                        400, "invalid_request", "http", "cascade preparation request has an invalid shape"
-                    )
-                request = CascadeParticipantRequest.from_document(payload["request"])
-                transfer = CascadeCredentialTransfer.from_document(payload["credential_transfer"])
-                material = (
-                    CascadeTechnicalMaterial.from_document(payload["material"])
-                    if payload["material"] is not None
-                    else None
-                )
-                receipt = owner.prepare(request, transfer, material)
-                return DispatchResult(200, receipt.to_document())
-            if path == "/v1/cascades/material":
-                request = _cascade_request(payload, {"request"})
-                material = owner.technical_material(request)
-                return DispatchResult(200, material.to_document())
-            if path == "/v1/cascades/status":
-                request = _cascade_request(payload, {"request"})
-                status, receipt = owner.query(request)
-                result = CascadeParticipantStatus(status, receipt)
-                result.validate_for(request)
-                return DispatchResult(200, result.to_document())
-            if path == "/v1/cascades/apply":
-                request = _cascade_request(payload, {"request"})
-                receipt = owner.apply(request)
-                return DispatchResult(200, receipt.to_document())
-            if path == "/v1/cascades/rollback":
-                request = _cascade_request(payload, {"request"})
-                receipt = owner.rollback(request)
-                return DispatchResult(200, receipt.to_document())
-            if path == "/v1/cascades/finalize":
-                if not isinstance(payload, dict) or set(payload) != {"request", "commit_digest"}:
-                    return self._error(400, "invalid_request", "http", "cascade finalize request has an invalid shape")
-                request = CascadeParticipantRequest.from_document(payload["request"])
-                receipt = owner.finalize(request, payload["commit_digest"])
-                return DispatchResult(200, receipt.to_document())
-        except (TypeError, ValueError, KeyError) as exc:
-            return self._error(400, "invalid_request", "cascade", _safe_reason(exc))
-        except Exception as exc:
-            return self._error(500, "operation_failed", "cascade", _safe_reason(exc))
-        return self._error(404, "not_found", "http", "cascade management endpoint was not found")
-
     def _apply(self, payload: object) -> DispatchResult:
         submit = self._submit
         if submit is None:
             return self._error(503, "unsupported", "application", "node apply owner is not wired")
-        if not isinstance(payload, dict) or set(payload) != {"operation_id", "desired"}:
+        if not isinstance(payload, dict) or not {"operation_id", "desired"}.issubset(payload) or set(payload) - {"operation_id", "desired", "cascade_overlay"}:
             return self._error(400, "invalid_request", "http", "apply request has an invalid shape")
         operation_id = payload["operation_id"]
         if not isinstance(operation_id, str) or not _OPERATION_ID.fullmatch(operation_id):
@@ -192,7 +140,15 @@ class ManagedNodeAgent:
         desired = NodeDesired.from_document(payload["desired"])
         if desired.node_id != self.node_id:
             return self._error(400, "invalid_request", "validation", "desired node identity does not match")
-        operation = submit(operation_id, desired)
+        overlay_raw = payload.get("cascade_overlay")
+        overlay = CascadeOverlay.from_document(overlay_raw) if overlay_raw is not None else None
+        if overlay is not None and overlay.participant_id != self.node_id:
+            return self._error(400, "invalid_request", "validation", "cascade overlay belongs to another node")
+        sig = inspect.signature(submit)
+        if "cascade_overlay" in sig.parameters:
+            operation = submit(operation_id, desired, cascade_overlay=overlay)
+        else:
+            operation = submit(operation_id, desired)
         if not isinstance(operation, Operation):
             raise TypeError("apply provider returned an invalid operation")
         if (
@@ -212,12 +168,6 @@ class ManagedNodeAgent:
             status,
             {"error": {"kind": kind, "stage": stage, "reason": _safe_reason(reason)}},
         )
-
-
-def _cascade_request(payload: object, keys: set[str]) -> CascadeParticipantRequest:
-    if not isinstance(payload, dict) or set(payload) != keys:
-        raise ValueError("cascade participant request has an invalid shape")
-    return CascadeParticipantRequest.from_document(payload["request"])
 
 
 def _reject_private_fields(document: object) -> None:

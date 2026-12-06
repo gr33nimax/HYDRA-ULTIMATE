@@ -79,158 +79,92 @@ def test_production_application_wires_ephemeral_node_rendering(tmp_path):
     assert state.users == []
 
 
-def test_production_application_revalidates_staged_cascade_evidence(tmp_path):
-    from hydra.contracts.managed_node_cascade import CascadeParticipantReceipt, CascadeParticipantRequest
-    from hydra.contracts.managed_node_probe import ProbeMaterial
-    from hydra.services.managed_nodes.cascade_credentials import CascadeCredentialStore
-    from hydra.services.managed_nodes.cascade_participant_store import CascadeParticipantStore
-    from hydra.services.managed_nodes.cascade_restore import CascadeRestoreContext
-    from hydra.services.managed_nodes.cascade_preparation import (
-        CascadePreparationEvidence,
-        CascadePreparationStore,
-        ManagedNodeCascadePreparationOwner,
+def test_production_application_wires_cascade_overlay_rendering(tmp_path):
+    from hydra.contracts.managed_node_cascade import (
+        CascadeEntryRoute,
+        CascadeOverlay,
+        CascadeTransitRule,
     )
-    from hydra.services.managed_nodes.cascade_rendering import CascadeTechnicalPeerMaterial
-    from hydra.services.managed_nodes.records import ManagedNodeRecords
-
-    engine, baseline, prepared, exit_engine, exit_config = (character * 64 for character in "12345")
-    route = CascadeDefinition("route-prod", "Production", "base", "exit", ["vless"])
-    plan = {"cascade_id": route.id, "previous": None, "cascade": route.to_document()}
-    operation = Operation("stage-prod", "cascade_save", route.id, canonical_digest(plan), "pending", plan=plan)
-    state = AppState(
-        protocols={
-            "vless": PluginState(
-                enabled=True,
-                installed=True,
-                port=443,
-                config={
-                    "domain": "entry.example.test",
-                    "cert_file": "/cert.pem",
-                    "key_file": "/key.pem",
-                    "xhttp_mode": "stream-up",
-                    "xhttp_path": "/xhttp",
-                    "security": "tls",
-                },
-            ),
-        },
+    from hydra.services.managed_nodes.cascade_overlay import (
+        CascadeOverlayStore,
+        cascade_outbound_tag,
+        derive_entry_uuid,
+        entry_user_email,
+        probe_email,
+        transit_email,
     )
-    store_managed_nodes(state.feature_extensions, ManagedNodesState(operations=[operation]))
-    state_backend.save_state(state)
-    records = ManagedNodeRecords(state_reader=state_backend.load_state, state_updater=state_backend.update_state)
-    records.begin_step(operation.id, "snapshot")
-    records.complete_step(operation.id, "snapshot")
-    root = state_backend.STATE_DIR / "managed-nodes"
-    credentials = CascadeCredentialStore(host=HostBackend(), root=root / "cascade-credentials")
-    evidence_state = {"engine": engine, "current": baseline}
 
-    def evidence(*_args):
-        return CascadePreparationEvidence(evidence_state["engine"], baseline, prepared, evidence_state["current"])
-
-    owner = ManagedNodeCascadePreparationOwner(
-        records=records,
-        state_reader=state_backend.load_state,
-        credentials=credentials,
-        store=CascadePreparationStore(host=HostBackend(), root=root / "cascade-preparations"),
+    overlay_store = CascadeOverlayStore(
+        host=HostBackend(),
+        root=state_backend.STATE_DIR / "managed-nodes",
         participant_id="base",
-        authenticated_participant=lambda _operation, _route: "base",
-        evidence_provider=evidence,
     )
-    owner.prepare(operation.id, "vless")
-    participant_store = CascadeParticipantStore(host=HostBackend(), root=root / "cascade-transactions")
-    participant_request = CascadeParticipantRequest(
-        operation.id,
-        operation.kind,
-        operation.target_id,
-        operation.desired_digest,
-        plan,
-        "base",
-        "entry",
-        route,
-        "vless",
+    overlay = CascadeOverlay(
+        participant_id="base",
+        transit_rules=[
+            CascadeTransitRule(
+                cascade_id="route-in",
+                protocol="vless",
+                transit_email=transit_email("route-in", "vless"),
+                transit_uuid="11111111-1111-4111-8111-111111111111",
+            )
+        ],
+        entry_routes=[
+            CascadeEntryRoute(
+                cascade_id="route-out",
+                cascade_name="Route Out",
+                protocol="vless",
+                outbound={"type": "vless", "server": "203.0.113.20", "server_port": 443, "uuid": "exit-transit"},
+                entry_seed="0123456789abcdef0123456789abcdef",
+                probe_email=probe_email("route-out", "vless"),
+                probe_uuid="22222222-2222-4222-8222-222222222222",
+            )
+        ],
     )
-    participant_store.snapshot(participant_request, engine, baseline, CascadeRestoreContext.empty(participant_request))
-    participant_store.update(
-        participant_request,
-        phase="prepared",
-        receipt=CascadeParticipantReceipt(
-            operation.id,
-            operation.desired_digest,
-            route.id,
-            "base",
-            "entry",
-            "vless",
-            "prepared",
-            engine,
-            prepared,
-        ).to_document(),
-        preparation_receipt=CascadeParticipantReceipt(
-            operation.id,
-            operation.desired_digest,
-            route.id,
-            "base",
-            "entry",
-            "vless",
-            "prepared",
-            engine,
-            prepared,
-        ).to_document(),
-    )
+    overlay_store.write(overlay)
 
-    def peer(_state, preparation, transit):
-        outbound = {
-            "type": "vless",
-            "tag": "technical-peer",
-            "server": "203.0.113.19",
-            "server_port": 443,
-            "uuid": transit.uuid,
-            "tls": {"enabled": True, "server_name": "exit.example.test"},
-        }
-        ProbeMaterial("vless", outbound).validate()
-        return CascadeTechnicalPeerMaterial(
-            preparation.route.id,
-            preparation.route.entry_id,
-            preparation.route.exit_id,
-            preparation.route.exit_id,
-            "transit",
-            preparation.protocol,
-            preparation.operation_id,
-            preparation.plan_digest,
-            exit_engine,
-            exit_config,
-            outbound,
-        )
-
-    application = production_application(
-        cascade_preparation_evidence_provider=evidence,
-        cascade_technical_peer_material_provider=peer,
-    )
+    application = production_application()
     plugins = cast(Any, application.apply_config).__self__.plugins
-    current_state = state_backend.load_state()
-    staged = plugins.runtime_contributions(current_state)
-    assert len(staged.users) == 1
 
-    evidence_state["engine"] = "9" * 64
-    assert plugins.runtime_contributions(current_state).users == ()
-    evidence_state["engine"] = engine
-    evidence_state["current"] = "8" * 64
-    assert plugins.runtime_contributions(current_state).users == ()
-    evidence_state["current"] = baseline
-    assert len(plugins.runtime_contributions(current_state).users) == 1
+    alice = User(email="alice@example.com", uuid="alice-uuid")
+    blocked = User(email="blocked@example.com", uuid="blocked-uuid", blocked=True)
+    state = AppState(
+        users=[alice, blocked],
+        protocols={"vless": PluginState(enabled=True)},
+    )
+    contributions = plugins.runtime_contributions(state)
+    rendered_users = {(item.email, item.uuid, item.protocols) for item in contributions.users}
 
-    default_application = production_application()
-    default_plugins = cast(Any, default_application.apply_config).__self__.plugins
-    assert default_plugins.runtime_contributions(current_state).users == ()
+    assert (transit_email("route-in", "vless"), "11111111-1111-4111-8111-111111111111", ("vless",)) in rendered_users
+    expected_entry_email = entry_user_email("route-out", "vless", "alice-uuid")
+    assert (
+        expected_entry_email,
+        derive_entry_uuid("0123456789abcdef0123456789abcdef", "vless", "alice-uuid"),
+        ("vless",),
+    ) in rendered_users
+    assert all("blocked-uuid" not in item.email for item in contributions.users)
+    assert (probe_email("route-out", "vless"), "22222222-2222-4222-8222-222222222222", ("vless",)) in rendered_users
+
+    fragment = contributions.fragments["cascades"]
+    expected_tag = cascade_outbound_tag("route-out", "vless")
+    assert fragment.outbounds == [
+        {"type": "vless", "server": "203.0.113.20", "server_port": 443, "uuid": "exit-transit", "tag": expected_tag}
+    ]
+    assert fragment.route_rules == [
+        {"auth_user": [expected_entry_email, probe_email("route-out", "vless")], "outbound": expected_tag},
+        {"auth_user": [expected_entry_email, probe_email("route-out", "vless")], "action": "reject"},
+    ]
+    assert len(state.users) == 2
+
+    overlay_store.write(CascadeOverlay.empty("base"))
+    assert plugins.runtime_contributions(state).users == ()
 
 
-def test_production_ordinary_apply_rejects_current_persisted_lease_before_save_or_runtime(tmp_path, monkeypatch):
+def test_production_ordinary_apply_succeeds_without_cascade_lease_blocking(tmp_path, monkeypatch):
     import hydra.bootstrap_application as application_wiring
 
     monkeypatch.setenv("HYDRA_APPLY_LOCK_FILE", str(tmp_path / "apply.lock"))
-    route = CascadeDefinition("route-lease", "Leased", "base", "exit", ["vless"])
-    plan = {"cascade_id": route.id, "previous": None, "cascade": route.to_document()}
-    operation = Operation("stage-lease", "cascade_save", route.id, canonical_digest(plan), "pending", plan=plan)
     persisted = AppState()
-    store_managed_nodes(persisted.feature_extensions, ManagedNodesState(operations=[operation]))
     state_backend.save_state(persisted)
     saved = []
     monkeypatch.setattr(application_wiring, "save_state", lambda state: saved.append(copy.deepcopy(state)))
@@ -238,21 +172,17 @@ def test_production_ordinary_apply_rejects_current_persisted_lease_before_save_o
     orchestration = cast(Any, application.apply_config).__self__
     attempted = []
     cast(Any, orchestration)._configuration_applier = lambda: SimpleNamespace(
-        apply=lambda state: attempted.append(state) or False
+        apply=lambda state: attempted.append(copy.deepcopy(state)) or True
     )
-    stale = AppState()
-    stale.install["caller_value"] = "must not be restored"
-    before = copy.deepcopy(stale)
+    desired = AppState()
+    desired.install["marker"] = "ok"
 
-    assert application.apply(stale) is False
+    assert application.apply(desired) is True
+    assert len(attempted) == 1
+    assert attempted[0].install["marker"] == "ok"
 
-    assert stale == before
-    assert saved == []
-    assert attempted == []
-    assert (
-        state_backend.load_state().feature_extensions["managed_nodes"] == persisted.feature_extensions["managed_nodes"]
-    )
-    assert "cascade participant" in application.apply_error()
+
+
 
 
 def test_application_service_exposes_the_new_managed_node_port():

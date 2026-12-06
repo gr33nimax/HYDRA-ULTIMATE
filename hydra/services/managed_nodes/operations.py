@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Protocol
 
 from hydra.contracts.managed_node_installation import InstallPlan, InstallRequest
 from hydra.contracts.managed_node_models import CascadeDefinition, Operation, ProtocolAssignment
-from hydra.contracts.managed_node_observations import ProtocolOption
+from hydra.contracts.managed_node_observations import DiagnosticReport, NodeView, ProtocolOption, SyncReport
+from hydra.core.host import HostBackend
 from hydra.core.state_models import AppState, User
-from hydra.contracts.managed_node_observations import DiagnosticReport, NodeView, SyncReport
-from hydra.services.managed_nodes.cascade_runtime import CascadeRuntime
+from hydra.services.managed_nodes.cascade_overlay import CascadeSecretStore
 from hydra.services.managed_nodes.cascades import ManagedNodeCascadeService
 from hydra.services.managed_nodes.credentials import ManagementCredentialStore, SshPasswordChannel
 from hydra.services.managed_nodes.enrollment import ManagementStateClient, NodeEnrollmentService
-from hydra.services.managed_nodes.installation import InstallationService
 from hydra.services.managed_nodes.identity import ManagementIdentity
+from hydra.services.managed_nodes.installation import InstallationService
+from hydra.services.managed_nodes.observations import ManagedNodeObservationStore
+from hydra.services.managed_nodes.profile_store import ManagedNodeProfileStore
 from hydra.services.managed_nodes.records import ManagedNodeRecords
 from hydra.services.managed_nodes.removal import NodeRemovalService
 from hydra.services.managed_nodes.ssh import ManagedNodeSSH
@@ -32,8 +35,8 @@ class ManagedNodeOperations(Protocol):
     def configure_protocol(self, node_id: str, assignment: ProtocolAssignment, confirmed: bool) -> SyncReport | None: ...
     def remove_protocol(self, node_id: str, protocol: str, confirmed: bool) -> SyncReport: ...
     def rename_cascade(self, cascade_id: str, name: str) -> None: ...
-    def remove_cascade(self, cascade_id: str, confirmed: bool, progress=None) -> Operation: ...
-    def resume_cascade(self, operation_id: str, progress=None) -> Operation: ...
+    def remove_cascade(self, cascade_id: str, confirmed: bool, force: bool = False, progress=None) -> Operation: ...
+    def check_cascade(self, cascade_id: str) -> dict[str, Any]: ...
     def list_cascades(self) -> list[CascadeDefinition]: ...
     def plan(self, request: InstallRequest, ssh_auth: SshPasswordChannel | None) -> InstallPlan: ...
     def install(
@@ -50,6 +53,12 @@ class ManagedNodeOperations(Protocol):
         ssh_auth: SshPasswordChannel | None,
         progress: Callable[[dict[str, str]], None] | None = None,
     ) -> Operation: ...
+    def upgrade(
+        self,
+        node_id: str,
+        ssh_auth: SshPasswordChannel | None = None,
+        progress: Callable[[dict[str, str]], None] | None = None,
+    ) -> dict[str, Any]: ...
     def list(self) -> list[NodeView]: ...
     def sync(
         self, node_id: str | None = None, progress: Callable[[dict[str, str]], None] | None = None
@@ -65,6 +74,13 @@ class ManagedNodeOperations(Protocol):
         node_id: str,
         confirmed: bool,
         ssh_auth: SshPasswordChannel | None,
+        progress: Callable[[dict[str, str]], None] | None = None,
+    ) -> Operation: ...
+    def forget(
+        self,
+        node_id: str,
+        confirmed: bool,
+        remove_cascades: bool = False,
         progress: Callable[[dict[str, str]], None] | None = None,
     ) -> Operation: ...
 
@@ -95,10 +111,10 @@ class UnavailableManagedNodeOperations:
     def rename_cascade(self, cascade_id: str, name: str) -> None:
         raise RuntimeError("managed-node cascades are unavailable")
 
-    def remove_cascade(self, cascade_id: str, confirmed: bool, progress=None) -> Operation:
+    def remove_cascade(self, cascade_id: str, confirmed: bool, force: bool = False, progress=None) -> Operation:
         raise RuntimeError("managed-node cascades are unavailable")
 
-    def resume_cascade(self, operation_id: str, progress=None) -> Operation:
+    def check_cascade(self, cascade_id: str) -> dict[str, Any]:
         raise RuntimeError("managed-node cascades are unavailable")
 
     def list_cascades(self) -> list[CascadeDefinition]:
@@ -123,6 +139,14 @@ class UnavailableManagedNodeOperations:
         ssh_auth: SshPasswordChannel | None,
         progress: Callable[[dict[str, str]], None] | None = None,
     ) -> Operation:
+        raise RuntimeError("managed-node operations are unavailable")
+
+    def upgrade(
+        self,
+        node_id: str,
+        ssh_auth: SshPasswordChannel | None = None,
+        progress: Callable[[dict[str, str]], None] | None = None,
+    ) -> dict[str, Any]:
         raise RuntimeError("managed-node operations are unavailable")
 
     def list(self) -> list[NodeView]:
@@ -150,6 +174,15 @@ class UnavailableManagedNodeOperations:
     ) -> Operation:
         raise RuntimeError("managed-node operations are unavailable")
 
+    def forget(
+        self,
+        node_id: str,
+        confirmed: bool,
+        remove_cascades: bool = False,
+        progress: Callable[[dict[str, str]], None] | None = None,
+    ) -> Operation:
+        raise RuntimeError("managed-node operations are unavailable")
+
 
 class ManagedNodeOperationsService:
     def __init__(
@@ -166,10 +199,15 @@ class ManagedNodeOperationsService:
         cascade_service: ManagedNodeCascadeService | None = None,
         local_identity_reader: Callable[[], ManagementIdentity | None] | None = None,
         profile_reader: Callable[[User, AppState], tuple[Any, ...]] | None = None,
-        cascade_participant_owner: Any | None = None,
+        profile_store: ManagedNodeProfileStore | None = None,
+        observations: ManagedNodeObservationStore | None = None,
+        known_hosts_root: Path | None = None,
+        host: HostBackend | None = None,
+        cascade_secrets: CascadeSecretStore | None = None,
     ) -> None:
         self._records = records
         self._ssh = ssh
+        self._revision_resolver = revision_resolver
         self._new_operation_id = operation_id_factory
         self._installation = InstallationService(
             records=records,
@@ -184,8 +222,7 @@ class ManagedNodeOperationsService:
         )
         self._sync_service = sync_service
         self._status_service = status_service
-        self._cascade_service = cascade_service or ManagedNodeCascadeService(records=records, runtime=None)
-        self._cascade_participant_owner = cascade_participant_owner
+        self._cascade_service = cascade_service or ManagedNodeCascadeService(records=records)
         self._local_identity_reader = local_identity_reader
         self._profile_reader = profile_reader
         self._removal = NodeRemovalService(
@@ -193,16 +230,18 @@ class ManagedNodeOperationsService:
             ssh=ssh,
             credentials=credentials,
             operation_id_factory=operation_id_factory,
+            profile_store=profile_store,
+            observations=observations,
+            known_hosts_root=known_hosts_root,
+            host=host,
+            cascade_secrets=cascade_secrets,
+            after_forget=lambda _cascades: self._cascade_service.sync_base_overlay(),
         )
 
     def profiles_for_user(self, user: User, state: AppState) -> tuple[Any, ...]:
         if self._profile_reader is None:
             return ()
         return self._profile_reader(user, state)
-
-    def management_agent_cascade_owner(self) -> Any | None:
-        """Expose the typed participant owner only to the production management adapter."""
-        return self._cascade_participant_owner
 
     def local_identity(self) -> ManagementIdentity | None:
         if self._local_identity_reader is None:
@@ -240,11 +279,15 @@ class ManagedNodeOperationsService:
     def rename_cascade(self, cascade_id: str, name: str) -> None:
         self._cascade_service.rename_cascade(cascade_id, name)
 
-    def remove_cascade(self, cascade_id: str, confirmed: bool, progress=None) -> Operation:
-        return self._cascade_service.remove_cascade(cascade_id, confirmed=confirmed, progress=progress)
+    def remove_cascade(
+        self, cascade_id: str, confirmed: bool, force: bool = False, progress=None
+    ) -> Operation:
+        return self._cascade_service.remove_cascade(
+            cascade_id, confirmed=confirmed, force=force, progress=progress
+        )
 
-    def resume_cascade(self, operation_id: str, progress=None) -> Operation:
-        return self._cascade_service.resume_cascade(operation_id, progress=progress)
+    def check_cascade(self, cascade_id: str) -> dict[str, Any]:
+        return self._cascade_service.check_cascade(cascade_id)
 
     def plan(self, request: InstallRequest, ssh_auth: SshPasswordChannel | None) -> InstallPlan:
         return self._installation.plan(request, ssh_auth)
@@ -278,9 +321,45 @@ class ManagedNodeOperationsService:
         if operation.kind == "install":
             operation = self._installation.resume(operation_id, ssh_auth=ssh_auth, progress=progress)
             return self._finish_install_apply(operation, progress)
-        if operation.kind == "remove":
+        if operation.kind in {"remove", "forget"}:
             return self._removal.resume(operation_id, ssh_auth=ssh_auth, progress=progress)
         raise ValueError("managed-node operation kind is unsupported")
+
+    def upgrade(
+        self,
+        node_id: str,
+        ssh_auth: SshPasswordChannel | None = None,
+        progress: Callable[[dict[str, str]], None] | None = None,
+    ) -> dict[str, Any]:
+        definition = self._records.find_definition(node_id)
+        if definition is None:
+            raise KeyError(f"unknown managed node {node_id}")
+        target_revision = self._revision_resolver(definition.branch)
+        install_op = next(
+            (
+                item
+                for item in reversed(self._records.list_operations())
+                if item.kind == "install" and item.target_id == node_id and isinstance(item.plan, dict)
+            ),
+            None,
+        )
+        use_sudo = (
+            bool(install_op.plan.get("use_sudo"))
+            if install_op and isinstance(install_op.plan, dict) and "use_sudo" in install_op.plan
+            else definition.ssh_user != "root"
+        )
+        if target_revision != definition.revision:
+            self._ssh.upgrade_node(definition, target_revision, ssh_auth, use_sudo=use_sudo)
+            self._records.update_definition_revision(node_id, target_revision)
+        sync_report = self.sync(node_id, progress=progress) if self._sync_service is not None else None
+        return {
+            "node_id": node_id,
+            "branch": definition.branch,
+            "previous_revision": definition.revision,
+            "revision": target_revision,
+            "updated": target_revision != definition.revision,
+            "sync_status": sync_report.nodes.get(node_id, {}).get("status") if sync_report else "skipped",
+        }
 
     def list(self) -> list[NodeView]:
         if self._status_service is not None:
@@ -303,7 +382,10 @@ class ManagedNodeOperationsService:
     def sync(self, node_id: str | None = None, progress: Callable[[dict[str, str]], None] | None = None) -> SyncReport:
         if self._sync_service is None:
             raise RuntimeError("managed-node sync is unavailable")
-        return self._sync_service.sync(node_id, progress)
+        report = self._sync_service.sync(node_id, progress)
+        if node_id is None:
+            self._cascade_service.sync_base_overlay()
+        return report
 
     def check(
         self, node_id: str, deep: bool, progress: Callable[[dict[str, str]], None] | None = None
@@ -317,7 +399,9 @@ class ManagedNodeOperationsService:
     ) -> tuple[AppState, dict[str, str], list[str]]:
         if self._sync_service is None:
             return local_sync()
-        return self._sync_service.run_cycle(local_sync)
+        state, blocked, errors = self._sync_service.run_cycle(local_sync)
+        self._cascade_service.sync_base_overlay()
+        return state, blocked, errors
 
     def _finish_install_apply(self, operation: Operation, progress) -> Operation:
         if (
@@ -342,6 +426,20 @@ class ManagedNodeOperationsService:
             node_id,
             confirmed=confirmed,
             ssh_auth=ssh_auth,
+            progress=progress,
+        )
+
+    def forget(
+        self,
+        node_id: str,
+        confirmed: bool,
+        remove_cascades: bool = False,
+        progress: Callable[[dict[str, str]], None] | None = None,
+    ) -> Operation:
+        return self._removal.forget(
+            node_id,
+            confirmed=confirmed,
+            remove_cascades=remove_cascades,
             progress=progress,
         )
 

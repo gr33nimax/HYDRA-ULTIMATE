@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import inspect
 import secrets
 import time
 from collections.abc import Callable
 
+from hydra.contracts.managed_node_cascade import CascadeOverlay
 from hydra.contracts.managed_node_models import ApplyReceipt, NodeDesired, Operation
 from hydra.services.managed_nodes.client import ManagedNodeError
 from hydra.services.managed_nodes.observations import ManagedNodeObservationStore
@@ -57,7 +59,13 @@ class ManagedNodeSyncOperations:
             raise ValueError("active operation does not match its immutable apply intent")
         return desired
 
-    def operation_for(self, node_id: str, desired: NodeDesired) -> Operation | None:
+    def operation_for(
+        self,
+        node_id: str,
+        desired: NodeDesired,
+        *,
+        overlay_digest: str | None = None,
+    ) -> Operation | None:
         operations = [item for item in self._records.list_operations() if item.target_id == node_id]
         active = next(
             (item for item in reversed(operations) if item.state in _ACTIVE or item.active_step is not None),
@@ -83,9 +91,18 @@ class ManagedNodeSyncOperations:
             None,
         )
         observation = self._observations.read(node_id)
+        overlay_matches = (
+            overlay_digest is None
+            or (
+                observation is not None
+                and observation.sample is not None
+                and observation.sample.runtime.get("cascade_overlay_digest") == overlay_digest
+            )
+        )
         if (
             previous
             and previous.desired_digest == desired.digest
+            and overlay_matches
             and observation
             and observation.sample
             and observation.sample.receipt == previous
@@ -108,6 +125,7 @@ class ManagedNodeSyncOperations:
         *,
         deadline: float,
         progress=None,
+        cascade_overlay: CascadeOverlay | None = None,
     ) -> tuple[Operation | None, str]:
         try:
             if self._clock() >= deadline:
@@ -123,7 +141,16 @@ class ManagedNodeSyncOperations:
                     result = None
                 else:
                     try:
-                        result = client.submit(operation.id, desired, self._request_deadline(deadline))
+                        submit_sig = inspect.signature(client.submit)
+                        if cascade_overlay is not None and "cascade_overlay" in submit_sig.parameters:
+                            result = client.submit(
+                                operation.id,
+                                desired,
+                                self._request_deadline(deadline),
+                                cascade_overlay=cascade_overlay,
+                            )
+                        else:
+                            result = client.submit(operation.id, desired, self._request_deadline(deadline))
                     except ManagedNodeError as send_error:
                         if send_error.kind not in {"timeout", "tcp_failed", "http_failed"}:
                             raise

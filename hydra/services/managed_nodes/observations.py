@@ -104,6 +104,12 @@ class ManagedNodeObservationStore:
             raise ValueError("managed-node observation exceeds the size limit")
         self._host.atomic_write(path, payload, mode=0o600, durable=True)
 
+    def cleanup(self, node_id: str) -> None:
+        path = self._path(node_id)
+        if self._root.is_symlink() or path.is_symlink():
+            raise ValueError("managed-node observation path is unsafe")
+        self._host.remove_file(path, missing_ok=True)
+
     def checked_at(self) -> str:
         return datetime.now(timezone.utc).isoformat()
 

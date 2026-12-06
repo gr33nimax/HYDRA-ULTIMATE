@@ -25,11 +25,10 @@ from hydra.services.sync_agent import run_sync
 from hydra.services.sync_ports import default_sync_operations, subscription_certificate_renewal
 from hydra.services.plugin_actions import PluginActionService
 from hydra.services.plugin_queries import PluginQueryService
-from hydra.services.managed_nodes.apply_gate import ManagedNodeApplyGate
 from hydra.services.orchestration_service import OrchestrationService
 
 
-def production_orchestration(plugins: Any, apply_gate: ManagedNodeApplyGate) -> tuple[OrchestrationService, Any]:
+def production_orchestration(plugins: Any) -> tuple[OrchestrationService, Any]:
     certificates = CertificateProvisioner(cast(Any, HOST))
     orchestration = OrchestrationService(
         plugins=plugins,
@@ -42,7 +41,6 @@ def production_orchestration(plugins: Any, apply_gate: ManagedNodeApplyGate) -> 
         traffic_daemon_service=Path("/etc/systemd/system/hydra-traffic-daemon.service"),
         apply_journal=Path("/var/log/hydra/apply.jsonl"),
         apply_lock_file=Path(os.environ.get("HYDRA_APPLY_LOCK_FILE", "/run/lock/hydra-apply.lock")),
-        managed_node_apply_gate=apply_gate,
     )
     return orchestration, certificates
 

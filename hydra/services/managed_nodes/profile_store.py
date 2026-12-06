@@ -97,6 +97,20 @@ class ManagedNodeProfileStore:
                 continue
         return None
 
+    def cleanup(self, node_id: str) -> None:
+        directory = self._directory(node_id)
+        if self._root.is_symlink() or directory.is_symlink():
+            raise ValueError("managed-node profile directory is unsafe")
+        if not directory.is_dir():
+            return
+        for entry in list(directory.iterdir()):
+            if entry.is_symlink() or entry.is_file():
+                self._host.remove_file(entry, missing_ok=True)
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
+
     def _directory(self, node_id: str) -> Path:
         if not isinstance(node_id, str) or not _NODE_ID.fullmatch(node_id):
             raise ValueError("managed-node profile identity is invalid")

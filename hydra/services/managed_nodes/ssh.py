@@ -15,6 +15,7 @@ from hydra.contracts.managed_node_models import NodeDefinition, Operation
 from hydra.core.host import HostBackend
 from hydra.core.uninstall import CRON_PATHS, DATA_PATHS, PROGRAM_PATHS, SYSTEM_SERVICES
 from hydra.services.managed_nodes.credentials import SshPasswordChannel
+from hydra.services.managed_nodes.diagnostics import parse_listening_ports as _parse_listening_ports, ssh_failure_reason
 from hydra.utils.commands import bounded_reason, redact_text
 
 _REPO_URL = "https://github.com/gr33nimax/HYDRA-ULTIMATE"
@@ -22,7 +23,6 @@ _MAX_BOOTSTRAP_BYTES = 2 * 1024 * 1024
 _MAX_CERTIFICATE_BYTES = 64 * 1024
 _MAX_PROVISION_REQUEST_BYTES = 16 * 1024
 _FINGERPRINT = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
-_PORT = re.compile(r"(?<!\d)(\d{1,5})$")
 _REMOTE_OS = (
     "import json,pathlib\n"
     "d={}\n"
@@ -87,6 +87,9 @@ class ManagedNodeSSH(Protocol):
     ) -> bytes: ...
     def read_public_certificate(self, plan: InstallPlan, auth: SshPasswordChannel | None) -> bytes | None: ...
     def remove_node(self, plan: InstallPlan, auth: SshPasswordChannel | None) -> None: ...
+    def upgrade_node(
+        self, definition: NodeDefinition, target_revision: str, auth: SshPasswordChannel | None, *, use_sudo: bool = False
+    ) -> None: ...
     def reconcile_install_step(
         self, plan: InstallPlan, operation: Operation, auth: SshPasswordChannel | None
     ) -> Literal["done", "retry", "unknown"]: ...
@@ -425,6 +428,32 @@ class OpenSshManagedNodeSSH:
             raise SshOperationError("host-key", "SSH fingerprint could not be verified", outcome_unknown=False)
         return values
 
+    def upgrade_node(
+        self,
+        definition: NodeDefinition,
+        target_revision: str,
+        auth: SshPasswordChannel | None,
+        *,
+        use_sudo: bool = False,
+    ) -> None:
+        url = f"https://raw.githubusercontent.com/gr33nimax/HYDRA-ULTIMATE/{target_revision}/updater.sh"
+        try:
+            result = self._host.run(["curl", "-fsSL", "--connect-timeout", "15", "--max-time", "120", url], timeout=130)
+        except Exception as exc:
+            raise SshOperationError("upgrade-download", _safe(exc), outcome_unknown=False) from exc
+        script = result.stdout if isinstance(result.stdout, bytes) else str(result.stdout).encode("utf-8")
+        if result.returncode != 0 or not script or len(script) > _MAX_BOOTSTRAP_BYTES:
+            raise SshOperationError("upgrade-download", "pinned updater source is unavailable or too large", outcome_unknown=False)
+        prefix = "sudo -n " if use_sudo else ""
+        env = f"HYDRA_REF={definition.branch} HYDRA_TARGET_REV={target_revision}"
+        self._execute(definition, f"{prefix}env {env} /bin/bash -s", auth, timeout=900, input=script, stage="node-upgrade")
+        check = self._execute(
+            definition, "python3 -c " + shlex.quote(_REMOTE_BOOTSTRAP_STATUS), auth, timeout=15, stage="upgrade-verify"
+        )
+        status = json.loads(check.stdout)
+        if status.get("installed") is not True or status.get("revision") != target_revision:
+            raise SshOperationError("upgrade-verify", "remote node did not switch to the target revision", outcome_unknown=True)
+
     def _execute(
         self,
         definition: NodeDefinition,
@@ -438,56 +467,21 @@ class OpenSshManagedNodeSSH:
     ):
         known_hosts = self._known_hosts_root / definition.id
         args = [
-            "ssh",
-            "-p",
-            str(definition.ssh_port),
-            "-l",
-            definition.ssh_user,
-            "-oStrictHostKeyChecking=yes",
-            f"-oUserKnownHostsFile={known_hosts}",
-            "-oGlobalKnownHostsFile=/dev/null",
-            "-oIdentitiesOnly=yes",
-            "-oConnectTimeout=10",
-            "-oConnectionAttempts=1",
-            "-oNumberOfPasswordPrompts=1",
-            "-oLogLevel=ERROR",
-            "-oBatchMode=no" if auth is not None else "-oBatchMode=yes",
-            definition.address,
-            remote_command,
+            "ssh", "-p", str(definition.ssh_port), "-l", definition.ssh_user,
+            "-oStrictHostKeyChecking=yes", f"-oUserKnownHostsFile={known_hosts}",
+            "-oGlobalKnownHostsFile=/dev/null", "-oIdentitiesOnly=yes",
+            "-oConnectTimeout=10", "-oConnectionAttempts=1", "-oNumberOfPasswordPrompts=1",
+            "-oLogLevel=ERROR", "-oBatchMode=no" if auth is not None else "-oBatchMode=yes",
+            definition.address, remote_command,
         ]
         environment = auth.environment() if auth is not None else None
         try:
             result = self._host.run(args, timeout=timeout, input=input, env=environment, text=False)
         except Exception as exc:
-            raise SshOperationError(
-                stage, _safe(exc), outcome_unknown=stage not in {"ssh-preflight", "host-key"}
-            ) from exc
+            raise SshOperationError(stage, _safe(exc), outcome_unknown=stage not in {"ssh-preflight", "host-key"}) from exc
         if result.returncode != 0 and not allow_failure:
-            raise SshOperationError(
-                stage,
-                bounded_reason(result) or "SSH operation failed",
-                outcome_unknown=stage not in {"ssh-preflight", "host-key"},
-            )
+            raise SshOperationError(stage, ssh_failure_reason(result), outcome_unknown=stage not in {"ssh-preflight", "host-key"})
         return result
-
-
-def _parse_listening_ports(output: str | bytes) -> set[int]:
-    if isinstance(output, bytes):
-        output = output.decode("utf-8", "strict")
-    ports: set[int] = set()
-    for line in output.splitlines():
-        fields = line.split()
-        if len(fields) < 5:
-            raise ValueError("ss output is incomplete")
-        endpoint = fields[4]
-        match = _PORT.search(endpoint)
-        if match is None:
-            raise ValueError("ss returned an invalid local endpoint")
-        port = int(match.group(1))
-        if not 1 <= port <= 65535:
-            raise ValueError("ss returned an invalid listening port")
-        ports.add(port)
-    return ports
 
 
 def _safe(value: object) -> str:

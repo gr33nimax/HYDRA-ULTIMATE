@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import hashlib
 import threading
 from pathlib import Path
@@ -19,12 +20,14 @@ class ManagedNodeRuntime:
         host: HostBackend,
         config_path: Path,
         unit: str = "sing-box.service",
+        cascade_overlay_digest: Callable[[], str] | None = None,
     ) -> None:
         if not config_path.is_absolute() or not unit.endswith(".service"):
             raise ValueError("managed-node runtime target is invalid")
         self._host = host
         self._config_path = config_path
         self._unit = unit
+        self._cascade_overlay_digest = cascade_overlay_digest
         self._cpu_lock = threading.Lock()
         self._cpu_previous: tuple[int, int] | None = None
 
@@ -51,7 +54,7 @@ class ManagedNodeRuntime:
                 service_uptime = max(0.0, vps_uptime - int(facts["active_since"]) / 1_000_000)
             except (TypeError, ValueError):
                 service_uptime = None
-        return {
+        payload = {
             "engine": "sing-box",
             "engine_active": active,
             "engine_pid": facts["main_pid"] if active else None,
@@ -62,6 +65,9 @@ class ManagedNodeRuntime:
             "runtime_id": runtime_id or None,
             "apply_generation": apply_generation or None,
         }
+        if self._cascade_overlay_digest is not None:
+            payload["cascade_overlay_digest"] = self._cascade_overlay_digest()
+        return payload
 
     def confirms(self, runtime_id: str) -> bool:
         if not isinstance(runtime_id, str) or not runtime_id:

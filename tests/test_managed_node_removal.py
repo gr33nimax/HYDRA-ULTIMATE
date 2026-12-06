@@ -292,3 +292,114 @@ def test_incomplete_node_removal_does_not_change_sibling_node_or_users(tmp_path:
     assert records.find_operation(sibling_install.id) == sibling_install
     after = state_backend.load_state()
     assert after.users == before.users and after.install == before.install
+
+
+def test_forget_offline_node_with_cascades_cleans_all_local_artifacts(tmp_path: Path):
+    from hydra.contracts.managed_node_models import ApplyReceipt, NodeDesired
+    from hydra.contracts.managed_node_observations import CheckResult, ConfirmedProfiles
+    from hydra.services.managed_nodes.cascade_overlay import CascadeSecretStore
+    from hydra.services.managed_nodes.observations import ManagedNodeObservationStore, NodeObservation
+    from hydra.services.managed_nodes.profile_store import ManagedNodeProfileStore
+
+    remote = RemovalRemote(online=False)
+    host = HostBackend()
+    records = ManagedNodeRecords(state_reader=state_backend.load_state, state_updater=state_backend.update_state)
+    plan = installed_node(records, complete=True)
+    definition = plan.definition
+    records.put_cascade(CascadeDefinition("route-1", "Route 1", "base", definition.id, ["vless"]))
+    desired = NodeDesired(definition.id, 1, [], [])
+
+    credentials = ManagementCredentialStore(host=host, root=tmp_path / "credentials")
+    cleaned_creds = []
+    orig_cleanup = credentials.cleanup
+    credentials.cleanup = lambda ref: cleaned_creds.append(ref) or orig_cleanup(ref)
+    profile_store = ManagedNodeProfileStore(host=host, root=tmp_path / "profiles")
+    profiles_sha = canonical_digest([])
+    receipt = ApplyReceipt("apply-committed", 1, desired.digest, "run-1", "c" * 64, profiles_sha)
+    records.begin_operation(Operation("apply-committed", "apply", definition.id, desired.digest, "running"))
+    records.update_operation(Operation("apply-committed", "apply", definition.id, desired.digest, "succeeded", ["apply"], receipt=receipt))
+    profile_store.commit(ConfirmedProfiles(definition.id, receipt, [], profiles_sha), expected_users=set())
+    records.begin_operation(Operation("apply-pending", "apply", definition.id, desired.digest, "pending"))
+    records.store_apply_intent("apply-pending", desired)
+
+    observations = ManagedNodeObservationStore(host=host, root=tmp_path / "observations")
+    observations.write(NodeObservation(definition.id, CheckResult("management", definition.id, "ok", "2026-01-01T00:00:00Z")))
+
+    known_hosts = tmp_path / "known-hosts"
+    known_hosts.mkdir()
+    (known_hosts / definition.id).write_text("ssh-ed25519 AAAA\n", encoding="utf-8")
+
+    cascade_secrets = CascadeSecretStore(host=host, root=tmp_path / "cascade-secrets")
+    cascade_secrets.ensure("route-1")
+    overlay_syncs: list[bool] = []
+    cascade_stub = type(
+        "Cascades",
+        (),
+        {"sync_base_overlay": staticmethod(lambda: overlay_syncs.append(True) or True)},
+    )()
+
+    service = ManagedNodeOperationsService(
+        records=records,
+        ssh=remote,
+        credentials=credentials,
+        revision_resolver=lambda _branch: _SHA,
+        operation_id_factory=lambda: "forget-1",
+        profile_store=profile_store,
+        observations=observations,
+        known_hosts_root=known_hosts,
+        host=host,
+        cascade_secrets=cascade_secrets,
+        cascade_service=cascade_stub,
+    )
+
+    with pytest.raises(ValueError, match="cascades must be removed"):
+        service.forget(definition.id, True, remove_cascades=False)
+
+    op = service.forget(definition.id, True, remove_cascades=True)
+    assert op.state == "succeeded"
+    assert remote.calls == 0
+    assert records.find_definition(definition.id) is None
+    assert records.find_cascade("route-1") is None
+    assert records.find_apply_intent("apply-pending") is None
+    assert profile_store.read(definition.id) is None
+    assert observations.read(definition.id) is None
+    assert not (known_hosts / definition.id).exists()
+    assert cascade_secrets.read("route-1") is None
+    assert cleaned_creds == [definition.identity_ref]
+    assert overlay_syncs == [True]
+
+
+def test_upgrade_updates_definition_revision_and_syncs(tmp_path: Path):
+    new_rev = "b" * 40
+    remote = RemovalRemote(online=True)
+    upgraded_calls = []
+    remote.upgrade_node = lambda definition, revision, auth, use_sudo=True: (
+        upgraded_calls.append((definition.id, revision, use_sudo)) or revision
+    )
+
+    records = ManagedNodeRecords(state_reader=state_backend.load_state, state_updater=state_backend.update_state)
+    installed_node(records, complete=True)
+    credentials = ManagementCredentialStore(host=HostBackend(), root=tmp_path / "credentials")
+    sync_calls = []
+    sync_stub = type(
+        "Sync",
+        (),
+        {"sync": staticmethod(lambda node_id, _progress=None: sync_calls.append(node_id) or type("R", (), {"nodes": {node_id: {"status": "ok"}}})())},
+    )()
+
+    service = ManagedNodeOperationsService(
+        records=records,
+        ssh=remote,
+        credentials=credentials,
+        revision_resolver=lambda _branch: new_rev,
+        operation_id_factory=lambda: "op-1",
+        sync_service=sync_stub,
+    )
+    outcome = service.upgrade("de-1", None)
+    assert outcome["updated"] is True
+    assert outcome["revision"] == new_rev
+    assert outcome["sync_status"] == "ok"
+    assert upgraded_calls == [("de-1", new_rev, True)]
+    assert sync_calls == ["de-1"]
+    assert records.find_definition("de-1").revision == new_rev
+

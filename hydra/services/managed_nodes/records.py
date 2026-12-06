@@ -19,13 +19,8 @@ from hydra.core.state_managed_nodes import (
     store_managed_nodes,
 )
 from hydra.core.state_models import AppState
-from hydra.services.managed_nodes import cascade_leases
-from hydra.services.managed_nodes.cascade_participant_records import (
-    complete_removal as _complete_removal,
-    release_participant_operation as _release_participant_operation,
-)
-from hydra.services.managed_nodes.removal_records import begin_removal as _begin_removal
-from hydra.utils.commands import redact_text
+from hydra.services.managed_nodes import removal_records
+from hydra.services.managed_nodes.diagnostics import safe_reason as _safe_reason
 
 T = TypeVar("T")
 StateReader = Callable[[], AppState]
@@ -48,17 +43,16 @@ class ManagedNodeRecords:
     def find_definition(self, node_id: str) -> NodeDefinition | None:
         return next((copy.deepcopy(item) for item in self.read_namespace().definitions if item.id == node_id), None)
 
-    def find_cascade(self, cascade_id: str):
+    def find_cascade(self, cascade_id: str) -> CascadeDefinition | None:
         return next((copy.deepcopy(item) for item in self.read_namespace().cascades if item.id == cascade_id), None)
 
-    def put_cascade(self, cascade):
+    def put_cascade(self, cascade: CascadeDefinition) -> CascadeDefinition:
         cascade.validate()
         if cascade.id == "base":
             raise ValueError("cascade id 'base' is reserved")
 
-        def mutate(state: AppState):
+        def mutate(state: AppState) -> CascadeDefinition:
             namespace = managed_nodes_from_extensions(state.feature_extensions)
-            cascade_leases.assert_cascade_definition_unleased(namespace, cascade)
             if cascade.entry_id != "base" and not any(item.id == cascade.entry_id for item in namespace.definitions):
                 raise ValueError("cascade entry is not an enrolled managed node")
             if cascade.exit_id != "base" and not any(item.id == cascade.exit_id for item in namespace.definitions):
@@ -78,7 +72,20 @@ class ManagedNodeRecords:
         _, result = self._state_updater(mutate)
         return result
 
-    def rename_cascade(self, cascade_id: str, name: str):
+    def remove_cascade(self, cascade_id: str) -> CascadeDefinition | None:
+        def mutate(state: AppState) -> CascadeDefinition | None:
+            namespace = managed_nodes_from_extensions(state.feature_extensions)
+            existing = next((item for item in namespace.cascades if item.id == cascade_id), None)
+            if existing is None:
+                return None
+            namespace.cascades.remove(existing)
+            store_managed_nodes(state.feature_extensions, namespace)
+            return copy.deepcopy(existing)
+
+        _, result = self._state_updater(mutate)
+        return result
+
+    def rename_cascade(self, cascade_id: str, name: str) -> CascadeDefinition:
         from dataclasses import replace
 
         current = self.find_cascade(cascade_id)
@@ -88,53 +95,11 @@ class ManagedNodeRecords:
         updated.validate()
         return self.put_cascade(updated)
 
-    def commit_cascade_operation(self, operation_id: str, cascade) -> Operation:
-        """Atomically persist cascade desired state and its confirmed operation."""
-
-        def mutate(state: AppState) -> Operation:
-            namespace = managed_nodes_from_extensions(state.feature_extensions)
-            operation = next((item for item in namespace.operations if item.id == operation_id), None)
-            if operation is None or operation.kind not in {"cascade_save", "cascade_remove"}:
-                raise KeyError(f"unknown managed-node cascade operation {operation_id}")
-            candidate = cascade_leases.cascade_candidate(operation)
-            if candidate != cascade:
-                raise ValueError("cascade commit differs from its immutable operation intent")
-            cascade_leases.assert_cascade_commit_ready(operation)
-            if cascade is None:
-                namespace.cascades[:] = [item for item in namespace.cascades if item.id != operation.target_id]
-            else:
-                existing = next((item for item in namespace.cascades if item.id == cascade.id), None)
-                if existing is None:
-                    namespace.cascades.append(copy.deepcopy(cascade))
-                else:
-                    namespace.cascades[namespace.cascades.index(existing)] = copy.deepcopy(cascade)
-            result = Operation(
-                operation.id,
-                operation.kind,
-                operation.target_id,
-                operation.desired_digest,
-                "succeeded",
-                list(operation.completed_steps) + ["confirmed"],
-                None,
-                operation.receipt,
-                operation.plan,
-                operation.remote_removal_confirmed,
-                None,
-                operation.existing_reinstall_confirmed,
-            )
-            namespace.operations[namespace.operations.index(operation)] = result
-            store_managed_nodes(state.feature_extensions, namespace)
-            return copy.deepcopy(result)
-
-        _, result = self._state_updater(mutate)
-        return result
-
     def put_definition(self, definition: NodeDefinition) -> NodeDefinition:
         definition.validate()
 
         def mutate(state: AppState) -> NodeDefinition:
             namespace = managed_nodes_from_extensions(state.feature_extensions)
-            cascade_leases.assert_node_unleased(namespace, definition.id)
             existing = next((item for item in namespace.definitions if item.id == definition.id), None)
             if existing is None:
                 namespace.definitions.append(copy.deepcopy(definition))
@@ -142,6 +107,23 @@ class ManagedNodeRecords:
                 namespace.definitions[namespace.definitions.index(existing)] = copy.deepcopy(definition)
             store_managed_nodes(state.feature_extensions, namespace)
             return copy.deepcopy(definition)
+
+        _, result = self._state_updater(mutate)
+        return result
+
+    def update_definition_revision(self, node_id: str, revision: int | str) -> NodeDefinition:
+        from dataclasses import replace
+
+        def mutate(state: AppState) -> NodeDefinition:
+            namespace = managed_nodes_from_extensions(state.feature_extensions)
+            existing = next((item for item in namespace.definitions if item.id == node_id), None)
+            if existing is None:
+                raise KeyError(f"unknown managed node {node_id}")
+            updated = replace(existing, revision=str(revision))
+            updated.validate()
+            namespace.definitions[namespace.definitions.index(existing)] = copy.deepcopy(updated)
+            store_managed_nodes(state.feature_extensions, namespace)
+            return copy.deepcopy(updated)
 
         _, result = self._state_updater(mutate)
         return result
@@ -262,7 +244,6 @@ class ManagedNodeRecords:
             if existing != operation or namespace.apply_intents.get(operation.id) != desired:
                 raise ValueError("same operation id cannot be reused with different apply content")
             return
-        cascade_leases.assert_operation_unleased(namespace, operation)
         if any(
             item.target_id == operation.target_id
             and (item.state in {"pending", "running", "recovery_required"} or item.active_step is not None)
@@ -287,7 +268,6 @@ class ManagedNodeRecords:
                 ):
                     raise ValueError("same operation id cannot be reused with different content")
                 return copy.deepcopy(existing)
-            cascade_leases.assert_operation_unleased(namespace, operation)
             if any(
                 item.target_id == operation.target_id
                 and (item.state in {"pending", "running", "recovery_required"} or item.active_step is not None)
@@ -301,13 +281,8 @@ class ManagedNodeRecords:
         _, result = self._state_updater(mutate)
         return result
 
-    def release_participant_operation(
-        self, operation_id: str, plan_digest: str, participant_id: str, *, terminal_state: str
-    ) -> None:
-        _release_participant_operation(self._state_updater, operation_id, plan_digest, participant_id, terminal_state)
-
     def begin_removal(self, operation: Operation, *, installation: Operation) -> Operation:
-        return _begin_removal(self._state_updater, operation, installation=installation)
+        return removal_records.begin_removal(self._state_updater, operation, installation=installation)
 
     def find_operation(self, operation_id: str) -> Operation | None:
         return next((copy.deepcopy(item) for item in self.read_namespace().operations if item.id == operation_id), None)
@@ -330,7 +305,6 @@ class ManagedNodeRecords:
                 raise ValueError("apply intent must match an install or apply operation")
             if operation.state not in {"pending", "running", "recovery_required"}:
                 raise ValueError("managed-node apply operation is not active")
-            cascade_leases.assert_node_unleased(namespace, desired.node_id)
             current = namespace.apply_intents.get(operation_id)
             if current is not None and current != desired:
                 raise ValueError("install apply intent is immutable")
@@ -353,7 +327,6 @@ class ManagedNodeRecords:
             if existing is None:
                 raise KeyError(f"unknown managed-node operation {operation.id}")
             self._validate_operation_progress(existing, operation)
-            cascade_leases.assert_cascade_transition(existing, operation)
             namespace.operations[namespace.operations.index(existing)] = copy.deepcopy(operation)
             store_managed_nodes(state.feature_extensions, namespace)
             return copy.deepcopy(operation)
@@ -488,12 +461,17 @@ class ManagedNodeRecords:
         return self.update_operation(updated)
 
     def complete_removal(self, operation_id: str) -> bool:
-        return _complete_removal(self._state_updater, operation_id)
+        return removal_records.complete_removal(self._state_updater, operation_id)
 
+    def begin_forget(self, operation: Operation, *, remove_cascades: bool = False) -> Operation:
+        return removal_records.begin_forget(self._state_updater, operation, remove_cascades=remove_cascades)
 
-def _safe_reason(reason: str) -> str:
-    text = redact_text(str(reason))
-    return "".join(char for char in text if char.isprintable())[:256]
+    def complete_forget(
+        self, operation_id: str, *, remove_cascades: bool = False
+    ) -> tuple[Operation, list[str]]:
+        return removal_records.complete_forget(
+            self._state_updater, operation_id, remove_cascades=remove_cascades
+        )
 
 
 __all__ = ["ManagedNodeRecords", "StateReader", "StateUpdater"]

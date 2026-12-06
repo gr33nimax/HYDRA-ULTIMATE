@@ -149,7 +149,7 @@ class ManagedNodeCheckService:
         if bundle is None or bundle.receipt != receipt:
             return CheckResult("subscription", node_id, "error", checked_at, stage="profiles", reason="no confirmed profile bundle matches the applied receipt")
         expected = expected_profile_pairs(desired.users, desired.protocols)
-        actual = {(item.user_uuid, item.protocol) for item in bundle.profiles}
+        actual = {(item.user_uuid, item.protocol) for item in bundle.profiles if not item.route_id.startswith("cascade-")}
         ok = actual == expected
         return CheckResult("subscription", node_id, "ok" if ok else "error", checked_at, stage="coverage", reason="" if ok else "confirmed profiles do not cover current users and protocols")
 

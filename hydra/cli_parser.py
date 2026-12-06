@@ -267,6 +267,49 @@ def _add_antidpi(root: argparse._SubParsersAction) -> None:
     )
 
 
+def _add_node(root: argparse._SubParsersAction) -> None:
+    node = root.add_parser("node", aliases=["nodes"], help="Manage remote nodes")
+    commands = _subcommands(node, dest="node_action", title="nodes")
+    _command(commands, "list", "List enrolled managed nodes", "node.list")
+    sync = _command(commands, "sync", "Synchronize users and settings to managed nodes", "node.sync")
+    sync.add_argument("node_id", nargs="?", default="")
+    check = _command(commands, "check", "Check node health and protocols", "node.check")
+    check.add_argument("node_id")
+    check.add_argument("--deep", action="store_true")
+    upgrade = _command(commands, "upgrade", "Upgrade a managed node via SSH", "node.upgrade")
+    upgrade.add_argument("node_id")
+    upgrade.add_argument("--yes", action="store_true", help="Confirm remote upgrade")
+    remove = _command(commands, "remove", "Uninstall HYDRA from a node over SSH and delete it", "node.remove")
+    remove.add_argument("node_id")
+    remove.add_argument("--yes", action="store_true", help="Confirm remote uninstall")
+    forget = _command(commands, "forget", "Remove an offline node locally without SSH", "node.forget")
+    forget.add_argument("node_id")
+    forget.add_argument("--remove-cascades", action="store_true", help="Also remove local cascades using this node")
+    forget.add_argument("--yes", action="store_true", help="Confirm local-only removal")
+
+
+def _add_cascade(root: argparse._SubParsersAction) -> None:
+    cascade = root.add_parser("cascade", aliases=["cascades"], help="Manage two-hop cascades")
+    commands = _subcommands(cascade, dest="cascade_action", title="cascades")
+    _command(commands, "list", "List configured cascades", "cascade.list")
+    check = _command(commands, "check", "Run an end-to-end probe through a cascade", "cascade.check")
+    check.add_argument("cascade_id")
+    create = _command(commands, "create", "Create and deploy a two-hop cascade", "cascade.create")
+    create.add_argument("name")
+    create.add_argument("--id", default="")
+    create.add_argument("--entry", required=True)
+    create.add_argument("--exit", required=True)
+    create.add_argument("--protocol", action="append", required=True, choices=("vless", "anytls"))
+    create.add_argument("--yes", action="store_true", help="Confirm cascade creation")
+    rename = _command(commands, "rename", "Rename a cascade profile label", "cascade.rename")
+    rename.add_argument("cascade_id")
+    rename.add_argument("name")
+    remove = _command(commands, "remove", "Remove a cascade", "cascade.remove")
+    remove.add_argument("cascade_id")
+    remove.add_argument("--force", action="store_true", help="Remove locally even if a node is unreachable")
+    remove.add_argument("--yes", action="store_true", help="Confirm cascade removal")
+
+
 def parser() -> CliArgumentParser:
     root = CliArgumentParser(
         prog="hydra",
@@ -329,6 +372,8 @@ def parser() -> CliArgumentParser:
     uninstall.add_argument("--dry-run", action="store_true", help="Show removal plan")
     uninstall.add_argument("--keep-data", action="store_true", help="Keep state and logs")
     _add_antidpi(commands)
+    _add_node(commands)
+    _add_cascade(commands)
     return root
 
 

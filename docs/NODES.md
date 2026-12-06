@@ -40,15 +40,18 @@ enrollment и при наличии сохранённого неизменяе�
 Для этого исправления обновлять нужно и основу, и установленную ноду.
 
 Рабочая management surface — ограниченный mTLS `/v1` agent с закреплённой identity
-ноды. Она предоставляет состояние, durable operation lookup, apply и подтверждённые
-профили; это не публичная административная панель. Дополнительные typed cascade endpoints
-`/v1/cascades/{snapshot,prepare,material,status,apply,rollback,finalize}` принимают только
-operation/plan/route/protocol/receiver-bound DTO. Server принимает только закреплённую base
-client identity; receiver ID берётся из локального protected identity, не из запроса. Route
-seed и transit outbound передаются только по этому каналу и сохраняются как protected
-operation-scoped material; произвольные config/path/command RPC не предоставляются.
+ноды. Она предоставляет состояние (`/v1/state`), durable operation lookup
+(`/v1/operations/<id>`), apply (`/v1/apply`), подтверждённые профили (`/v1/profiles`)
+и клиентские outbound-описания каскадов (`/v1/cascade-outbounds`), это не публичная
+административная панель. Секреты каскадов (`transit_uuid`, `probe_uuid`, `entry_seed`)
+хранятся на основе в `/var/lib/hydra/managed-nodes/cascade-secrets` (`0600`), а на
+участниках применяется только декларативный `CascadeOverlay` (`cascade-overlay.json`).
 Локальная роль ноды определяется маркером `/etc/hydra/managed-node/identity.json`; роль
 открывает только аварийную read-only диагностику и ограниченный CLI.
+
+Также доступны локальное удаление оффлайн-ноды (`forget`, в том числе со связанными
+каскадами без SSH), обновление кода ноды по SSH (`upgrade`) и полный CLI (`hydra node ...`,
+`hydra cascade ...`).
 
 ## Apply, recovery и sync
 
@@ -70,14 +73,12 @@ digest неизменяемого задания. Успех показывае�
 автоматическая синхронизация проверяет результат позже без нового задания.
 
 Node-side apply сохраняет snapshot до host effects, подтверждает runtime и локально
-сохранённые profile bundles до выдачи `ApplyReceipt`; при ошибке использует rollback
-и durable recovery state. Обычный Sync Agent использует тот же per-node coordinator
-раз в пять минут. Синхронизация конкретного node ID не запускает base-wide maintenance.
-Обычный production apply сверяет актуальные persisted cascade-операции до preflight и
-держит локального base/node participant вне изменений до освобождения lease; отдельный
-participant apply идёт через canonical configuration owner и sealed operation-bound
-авторизацию. Participant snapshots и transaction receipts защищены checksummed storage и
-остаются до подтверждённого rollback/finalize; неизвестный результат не переигрывается.
+сохранённые profile bundles до выдачи `ApplyReceipt`; при ошибке откатывает состояние,
+включая staged `cascade-overlay.json`. Обычный Sync Agent использует тот же per-node
+coordinator раз в пять минут, синхронизируя и актуальный `CascadeOverlay` при изменении
+его digest. Синхронизация конкретного node ID не запускает base-wide maintenance.
+На основе `CascadeOverlayStore` подключается как стандартный `RuntimeContribution`
+профилей транзита/входа, auth_user routing rules и fail-closed reject rule.
 
 Apply proof и учёт трафика используют разные идентификаторы:
 
@@ -126,16 +127,20 @@ Desktop и Mobile экспортируются отдельными sing-box д�
 обновляет sync; GET подписки не делает сетевых запросов для геолокации. Если данных
 нет, показывается 🌐. В собственное имя можно включить нужный флаг вручную.
 
-## Ограничения
+## Каскады и проверки
 
-Production participant runtime теперь подключает локального owner и удалённых участников
-через существующий закреплённый mTLS transport; remote nodes не требуют копии base inventory
-и не открывают management-доступ друг к другу. Это подтверждает только transaction protocol:
-production capability reporting пока намеренно пуст, real installed-engine auth-user
-capability и whole-path proof не предоставлены, поэтому двух-hop activation остаётся
-недоступна. Final profile publication и единственный cascade billing/accounting owner тоже
-не реализованы. Unit/loopback TLS проверки не доказывают реальную маршрутизацию. Нужны
-отдельные Linux integration/client tests; локальные Windows unit-тесты их не заменяют. Не
-выполняйте setup, installer, systemd или firewall-команды на рабочем VPS ради проверки.
+Двух-hop каскады (`vless`, `anytls`) работают между `base -> node`, `node -> base` и
+`node -> node` поверх штатного Sing-Box `auth_user` routing: входной сервер выдаёт
+пользователям детерминированные entry UUID на основе `entry_seed`, перенаправляет их
+трафик в outbound выходного сервера (`cascade-<id>-<proto>-out`) с fail-closed
+`reject`-фоллбеком, а выходной сервер принимает только `transit_uuid` каскада.
+Поддерживается сквозная проверка живого маршрута (`check_cascade` / «Проверить маршрут» /
+`hydra cascade check`), переименование без пересоздания ключей и принудительное
+локальное удаление (`force=True`) при недоступности одного из участников.
+
+Unit-тесты и loopback-проверки подтверждают контракты, оркестрацию, откат, экспорт
+подписок, CLI и TUI; для проверки реального прохождения трафика между отдельными VPS
+по-прежнему требуется live test с двумя серверами. Не выполняйте setup, installer,
+systemd или firewall-команды на рабочем VPS ради проверки.
 
 Сопоставление удалённых legacy-тестов и сохранённых гарантий: [legacy retirement map](superpowers/specs/2026-10-01-managed-nodes-v2-legacy-retirement-map.md).

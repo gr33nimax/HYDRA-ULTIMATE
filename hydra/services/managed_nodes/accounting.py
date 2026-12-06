@@ -124,9 +124,11 @@ def reset_managed_node_traffic(state: AppState, user: User) -> int:
 
 
 def retire_node_traffic(state: AppState, node_id: str) -> None:
-    nodes = state.install.setdefault(_NODE_TOTALS, {})
+    nodes = state.install.get(_NODE_TOTALS)
+    if not isinstance(nodes, dict) or node_id not in nodes:
+        return
     retired = state.install.setdefault(_RETIRED_TOTALS, {})
-    if not isinstance(nodes, dict) or not isinstance(retired, dict):
+    if not isinstance(retired, dict):
         raise ValueError("managed-node traffic accounting state is invalid")
     by_user = nodes.pop(node_id, {})
     current_epochs = {user.uuid: traffic_reset_epoch(state, user) for user in state.users}

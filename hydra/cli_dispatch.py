@@ -413,6 +413,14 @@ def dispatch(
         return _uninstall_command(args, state, app, require_root)
     if domain == "antidpi":
         return _antidpi_command(args, state, app, require_root)
+    if domain == "node":
+        from hydra.cli_nodes import node_command
+
+        return _result(node_command(args, app, require_root))
+    if domain == "cascade":
+        from hydra.cli_nodes import cascade_command
+
+        return _result(cascade_command(args, app, require_root))
     raise ValueError(f"unsupported command: {args.command_id}")
 
 

@@ -1,40 +1,55 @@
-"""Durable two-participant cascade orchestration and capability gates."""
+"""Clean, direct two-hop cascade orchestration (Entry -> Exit) over Sing-Box."""
 
 from __future__ import annotations
 
 import secrets
+import time
 from collections.abc import Callable, Mapping
-from threading import RLock
 from typing import Any
 
+from hydra.contracts.managed_node_cascade import CASCADE_PROTOCOLS, CascadeOverlay
 from hydra.contracts.managed_node_models import CascadeDefinition, Operation, canonical_digest
-from hydra.contracts.managed_node_observations import ProtocolOption
-from hydra.services.managed_nodes.cascade_runtime import CascadeRuntime
-from hydra.services.managed_nodes.cascade_credentials import CascadeCredentialStore
+from hydra.contracts.managed_node_observations import CheckResult, ProtocolOption
+from hydra.contracts.managed_node_probe import ProbeMaterial
+from hydra.core.state_managed_nodes import managed_nodes_from_extensions
+from hydra.core.state_models import AppState, User
+from hydra.services.managed_nodes.cascade_overlay import (
+    CascadeOverlayStore,
+    CascadeSecretStore,
+    build_participant_overlay,
+    extract_client_outbound,
+)
+from hydra.services.managed_nodes.diagnostics import safe_reason
 from hydra.services.managed_nodes.records import ManagedNodeRecords
-
-_REQUIRED_CAPABILITIES = frozenset({"client", "server", "probe"})
-_PROTOCOLS = ("vless", "anytls")
 
 
 class ManagedNodeCascadeService:
-    """Keep cascade effects behind a snapshot/apply/probe/profile-commit runtime port."""
+    """Manage VLESS/AnyTLS cascades across base and enrolled managed nodes."""
 
     def __init__(
         self,
         *,
         records: ManagedNodeRecords,
-        runtime: CascadeRuntime | None,
-        credentials: CascadeCredentialStore | None = None,
-        preparation_owner: Any | None = None,
+        state_reader: Callable[[], AppState] | None = None,
+        secrets_store: CascadeSecretStore | None = None,
+        base_overlay: CascadeOverlayStore | None = None,
+        protocols: Any | None = None,
+        apply_base_config: Callable[[AppState], bool] | None = None,
+        sync_node: Callable[[str], Any] | None = None,
+        client_factory: Callable[[Any], Any] | None = None,
+        probe_client: Any | None = None,
         operation_id_factory: Callable[[], str] = lambda: secrets.token_hex(16),
     ) -> None:
         self._records = records
-        self._runtime = runtime
-        self._credentials = credentials
-        self._preparation_owner = preparation_owner
+        self._state_reader = state_reader
+        self._secrets = secrets_store
+        self._base_overlay = base_overlay
+        self._protocols = protocols
+        self._apply_base_config = apply_base_config
+        self._sync_node = sync_node
+        self._client_factory = client_factory
+        self._probe_client = probe_client
         self._new_operation_id = operation_id_factory
-        self._lock = RLock()
 
     @staticmethod
     def validate_node_id(node_id: str) -> None:
@@ -47,23 +62,8 @@ class ManagedNodeCascadeService:
             raise ValueError("cascade protocol names are invalid")
         if entry_protocol != exit_protocol:
             raise ValueError("cascade participants must use the same protocol")
-        if entry_protocol not in _PROTOCOLS:
+        if entry_protocol not in CASCADE_PROTOCOLS:
             raise ValueError("cascade protocol is not supported")
-
-    @classmethod
-    def options_for_capabilities(
-        cls,
-        entry: Mapping[str, Mapping[str, bool]],
-        exit: Mapping[str, Mapping[str, bool]],
-    ) -> list[ProtocolOption]:
-        """Require client, server and real-path probe evidence on both participants."""
-        result = []
-        for name in _PROTOCOLS:
-            left, right = entry.get(name), exit.get(name)
-            supported = _proven(left) and _proven(right)
-            reason = "" if supported else "transport client, server and probe support is not proven on both hops"
-            result.append(ProtocolOption(name, supported, reason))
-        return result
 
     @classmethod
     def validate_definition(cls, definition: CascadeDefinition) -> None:
@@ -81,12 +81,47 @@ class ManagedNodeCascadeService:
 
     def cascade_options(self, entry_id: str, exit_id: str) -> list[ProtocolOption]:
         self._validate_participants(entry_id, exit_id)
-        if self._runtime is None:
-            return self.options_for_capabilities({}, {})
-        return self.options_for_capabilities(
-            self._runtime.capabilities(entry_id),
-            self._runtime.capabilities(exit_id),
+        entry_enabled = self._enabled_protocols(entry_id)
+        exit_enabled = self._enabled_protocols(exit_id)
+        options: list[ProtocolOption] = []
+        for name in sorted(CASCADE_PROTOCOLS):
+            on_entry = name in entry_enabled
+            on_exit = name in exit_enabled
+            if on_entry and on_exit:
+                options.append(ProtocolOption(name, True, ""))
+            elif not on_entry and not on_exit:
+                options.append(ProtocolOption(name, False, "протокол не включён ни на входе, ни на выходе"))
+            elif not on_entry:
+                options.append(ProtocolOption(name, False, "протокол не включён на входном сервере"))
+            else:
+                options.append(ProtocolOption(name, False, "протокол не включён на выходном сервере"))
+        return options
+
+    def overlay_for_participant(self, participant_id: str, state: AppState) -> CascadeOverlay:
+        if self._secrets is None:
+            return CascadeOverlay.empty(participant_id)
+        namespace = managed_nodes_from_extensions(state.feature_extensions)
+        return build_participant_overlay(
+            participant_id,
+            namespace,
+            secrets_store=self._secrets,
+            outbound_resolver=lambda cascade, protocol: self._resolve_exit_outbound(state, cascade, protocol),
         )
+
+    def sync_base_overlay(self) -> bool:
+        """Rebuild and apply the base server's cascade overlay if base participates in any cascade."""
+        if self._base_overlay is None or self._state_reader is None or self._apply_base_config is None:
+            return True
+        state = self._state_reader()
+        overlay = self.overlay_for_participant("base", state)
+        previous = self._base_overlay.read()
+        if overlay == previous:
+            return True
+        self._base_overlay.write(overlay)
+        if not self._apply_base_config(state):
+            self._base_overlay.write(previous)
+            return False
+        return True
 
     def save_cascade(
         self,
@@ -99,14 +134,48 @@ class ManagedNodeCascadeService:
         if type(confirmed) is not bool or not confirmed:
             raise ValueError("cascade changes require explicit confirmation")
         self._validate_participants(definition.entry_id, definition.exit_id)
-        self._require_capabilities(definition)
+        self._require_supported(definition)
         previous = self._records.find_cascade(definition.id)
-        plan = _plan(definition.id, previous, definition)
-        operation = self._begin("cascade_save", definition.id, plan)
-        return self._execute(operation, previous, definition, progress)
+        plan = {
+            "cascade_id": definition.id,
+            "previous": previous.to_document() if previous else None,
+            "cascade": definition.to_document(),
+        }
+        operation = self._records.begin_operation(
+            Operation(
+                self._new_operation_id(),
+                "cascade_save",
+                definition.id,
+                canonical_digest(plan),
+                "pending",
+                plan=plan,
+            )
+        )
+        created_secret = bool(self._secrets is not None and self._secrets.read(definition.id) is None)
+        if self._secrets is not None:
+            self._secrets.ensure(definition.id)
+        self._records.put_cascade(definition)
+        try:
+            self._sync_participant(definition.exit_id, progress=progress, operation_id=operation.id, step="exit")
+            self._sync_participant(definition.entry_id, progress=progress, operation_id=operation.id, step="entry")
+            return self._succeed(operation)
+        except Exception as exc:
+            if previous is None:
+                self._records.remove_cascade(definition.id)
+                if created_secret and self._secrets is not None:
+                    self._secrets.remove(definition.id)
+            else:
+                self._records.put_cascade(previous)
+            for participant in (definition.entry_id, definition.exit_id):
+                try:
+                    self._sync_participant(participant)
+                except Exception:
+                    pass
+            return self._records.fail_operation(
+                operation.id, stage="cascade", reason=safe_reason(str(exc)), recovery_required=False
+            )
 
     def rename_cascade(self, cascade_id: str, name: str) -> None:
-        """Rename only the subscription label; keep IDs and route materials stable."""
         self._records.rename_cascade(cascade_id, name)
 
     def remove_cascade(
@@ -114,6 +183,7 @@ class ManagedNodeCascadeService:
         cascade_id: str,
         *,
         confirmed: bool,
+        force: bool = False,
         progress: Callable[[dict[str, str]], None] | None = None,
     ) -> Operation:
         if type(confirmed) is not bool or not confirmed:
@@ -121,156 +191,160 @@ class ManagedNodeCascadeService:
         previous = self._records.find_cascade(cascade_id)
         if previous is None:
             raise KeyError(f"unknown managed-node cascade {cascade_id}")
-        self._require_runtime()
-        plan = _plan(cascade_id, previous, None)
-        operation = self._begin("cascade_remove", cascade_id, plan)
-        return self._execute(operation, previous, None, progress)
+        plan = {
+            "cascade_id": cascade_id,
+            "previous": previous.to_document(),
+            "cascade": None,
+        }
+        operation = self._records.begin_operation(
+            Operation(
+                self._new_operation_id(),
+                "cascade_remove",
+                cascade_id,
+                canonical_digest(plan),
+                "pending",
+                plan=plan,
+            )
+        )
+        self._records.remove_cascade(cascade_id)
+        errors: list[str] = []
+        for step, participant in (("entry", previous.entry_id), ("exit", previous.exit_id)):
+            try:
+                self._sync_participant(participant, progress=progress, operation_id=operation.id, step=step)
+            except Exception as exc:
+                errors.append(f"{participant}: {safe_reason(str(exc))}")
+        if errors and not force:
+            self._records.put_cascade(previous)
+            for participant in (previous.entry_id, previous.exit_id):
+                try:
+                    self._sync_participant(participant)
+                except Exception:
+                    pass
+            return self._records.fail_operation(
+                operation.id,
+                stage="remove",
+                reason="; ".join(errors),
+                recovery_required=False,
+            )
+        if self._secrets is not None:
+            self._secrets.remove(cascade_id)
+        return self._succeed(operation)
 
-    def resume_cascade(
+    def check_cascade(self, cascade_id: str) -> dict[str, Any]:
+        cascade = self._records.find_cascade(cascade_id)
+        if cascade is None:
+            raise KeyError(f"unknown managed-node cascade {cascade_id}")
+        if self._probe_client is None or self._state_reader is None:
+            raise RuntimeError("cascade probe client is unavailable")
+        state = self._state_reader()
+        outbounds = self._entry_probe_outbounds(state, cascade.entry_id)
+        results: dict[str, dict[str, Any]] = {}
+        all_ok = True
+        deadline = time.monotonic() + 20.0
+        for protocol in cascade.protocols:
+            key = f"probe:{cascade.id}:{protocol}"
+            outbound = outbounds.get(key)
+            if outbound is None:
+                all_ok = False
+                results[protocol] = CheckResult(
+                    "connection",
+                    cascade.id,
+                    "error",
+                    stage="probe_material",
+                    reason="cascade probe outbound is unavailable; sync entry node first",
+                ).to_document()
+                continue
+            material = ProbeMaterial(protocol, outbound)
+            check = self._probe_client.probe_client(material, node_id=cascade.id, deadline=deadline)
+            if check.outcome != "ok":
+                all_ok = False
+            results[protocol] = check.to_document()
+        return {"ok": all_ok, "cascade_id": cascade.id, "name": cascade.name, "protocols": results}
+
+    def _entry_probe_outbounds(self, state: AppState, entry_id: str) -> dict[str, dict[str, Any]]:
+        if entry_id == "base":
+            if self._base_overlay is None or self._protocols is None:
+                return {}
+            return self._base_overlay.exported_outbounds(state, self._protocols)
+        if self._client_factory is None:
+            return {}
+        definition = self._records.find_definition(entry_id)
+        if definition is None:
+            return {}
+        return self._client_factory(definition).cascade_outbounds(time.monotonic() + 10.0)
+
+    def _resolve_exit_outbound(self, state: AppState, cascade: CascadeDefinition, protocol: str) -> dict[str, Any]:
+        if self._secrets is None:
+            raise RuntimeError("cascade secret store is unavailable")
+        secret = self._secrets.ensure(cascade.id)
+        if cascade.exit_id == "base":
+            if self._protocols is None:
+                raise RuntimeError("protocol service is unavailable")
+            email = f"cascade-transit-{cascade.id}-{protocol}@invalid.hydra"
+            outbound = extract_client_outbound(
+                self._protocols, state, protocol, User(email=email, uuid=secret["transit_uuid"])
+            )
+            if outbound is None:
+                raise RuntimeError(f"base protocol {protocol} did not produce a client outbound")
+            return outbound
+        if self._client_factory is None:
+            raise RuntimeError("managed-node client factory is unavailable")
+        definition = self._records.find_definition(cascade.exit_id)
+        if definition is None:
+            raise RuntimeError(f"cascade exit node {cascade.exit_id!r} is not enrolled")
+        outbounds = self._client_factory(definition).cascade_outbounds(time.monotonic() + 10.0)
+        outbound = outbounds.get(f"transit:{cascade.id}:{protocol}")
+        if outbound is None:
+            raise RuntimeError(f"exit node {cascade.exit_id} has not exported {protocol} transit outbound yet")
+        return outbound
+
+    def _sync_participant(
         self,
-        operation_id: str,
+        participant_id: str,
         *,
         progress: Callable[[dict[str, str]], None] | None = None,
-    ) -> Operation:
-        operation = self._records.find_operation(operation_id)
-        if operation is None or operation.kind not in {"cascade_save", "cascade_remove"}:
-            raise KeyError(f"unknown managed-node cascade operation {operation_id}")
-        if operation.state == "succeeded":
-            self._finalize_participants(operation, _from_plan(operation, "previous"), _from_plan(operation, "cascade"))
-            return operation
-        if operation.state == "failed":
-            return operation
-        if not isinstance(operation.plan, dict):
-            raise ValueError("cascade operation has no immutable plan")
-        previous_raw, candidate_raw = operation.plan.get("previous"), operation.plan.get("cascade")
-        previous = CascadeDefinition.from_document(previous_raw) if previous_raw is not None else None
-        candidate = CascadeDefinition.from_document(candidate_raw) if candidate_raw is not None else None
-        return self._execute(operation, previous, candidate, progress)
+        operation_id: str = "",
+        step: str = "",
+    ) -> None:
+        if progress and operation_id and step:
+            try:
+                progress({"operation_id": operation_id, "step": step, "state": "started"})
+            except Exception:
+                pass
+        if participant_id == "base":
+            if not self.sync_base_overlay():
+                raise RuntimeError("base server apply failed while updating cascade")
+        else:
+            if self._sync_node is None:
+                raise RuntimeError("managed-node sync is unavailable")
+            report = self._sync_node(participant_id)
+            node_status = getattr(report, "nodes", {}).get(participant_id, {})
+            if node_status.get("status") != "ok":
+                raise RuntimeError(str(node_status.get("error") or f"node {participant_id} sync did not complete"))
+        if progress and operation_id and step:
+            try:
+                progress({"operation_id": operation_id, "step": step, "state": "succeeded"})
+            except Exception:
+                pass
 
-    def _execute(self, operation, previous, candidate, progress):
-        runtime = self._require_runtime()
-        participants = _participants(previous, candidate)
-        applied: list[str] = []
-        created_credentials = False
-        try:
-            self._step(operation.id, "snapshot", "started", progress)
-            for participant in participants:
-                runtime.ensure_snapshot(operation.id, participant, previous)
-            self._step(operation.id, "snapshot", "succeeded", progress)
-            if candidate is not None and self._credentials is not None:
-                created_credentials = not self._credentials.exists(candidate.id)
-                self._credentials.prepare(candidate.id)
-            if candidate is not None:
-                prepare_participants = getattr(runtime, "prepare_participants", None)
-                if callable(prepare_participants):
-                    prepare_participants(operation.id, candidate)
-                elif self._preparation_owner is not None and self._preparation_owner.should_prepare(candidate):
-                    for protocol in candidate.protocols:
-                        self._preparation_owner.prepare(operation.id, protocol)
-            self._step(operation.id, "apply", "started", progress)
-            for participant in participants:
-                status = runtime.participant_status(operation.id, participant)
-                if status == "applied":
-                    applied.append(participant)
-                    continue
-                if status != "not_applied":
-                    raise _CascadeRecoveryError(f"{participant}: apply result is unknown; refusing request replay")
-                try:
-                    runtime.apply_participant(operation.id, participant, candidate)
-                except Exception:
-                    outcome = runtime.participant_status(operation.id, participant)
-                    if outcome == "applied":
-                        applied.append(participant)
-                    if outcome == "unknown":
-                        raise _CascadeRecoveryError(f"{participant}: apply result is unknown; refusing request replay")
-                    raise
-                if runtime.participant_status(operation.id, participant) != "applied":
-                    raise _CascadeRecoveryError(f"{participant}: apply receipt was not confirmed")
-                applied.append(participant)
-            self._step(operation.id, "apply", "succeeded", progress)
-            if candidate is not None:
-                self._step(operation.id, "probe", "started", progress)
-                if runtime.verify_path(operation.id, candidate) is not True:
-                    raise RuntimeError("whole-path client verification failed")
-                self._step(operation.id, "probe", "succeeded", progress)
-            self._step(operation.id, "profiles", "started", progress)
-            runtime.commit_profiles(operation.id, candidate)
-            self._step(operation.id, "profiles", "succeeded", progress)
-            result = self._records.commit_cascade_operation(operation.id, candidate)
-            self._finalize_participants(result, previous, candidate)
-            if candidate is None and previous is not None and self._credentials is not None:
-                try:
-                    self._credentials.remove(previous.id, cleanup_confirmed=True)
-                except (OSError, ValueError):
-                    # A protected orphan is safer than failing after durable route removal.
-                    pass
-            return result
-        except Exception as exc:
-            rollback_failures = []
-            if not isinstance(exc, _CascadeRecoveryError):
-                for participant in reversed(participants):
-                    try:
-                        if runtime.rollback_participant(operation.id, participant) is not True:
-                            rollback_failures.append(participant)
-                    except Exception:
-                        rollback_failures.append(participant)
-            recovery = isinstance(exc, _CascadeRecoveryError) or bool(rollback_failures)
-            if (
-                created_credentials
-                and candidate is not None
-                and previous is None
-                and not recovery
-                and self._credentials is not None
-            ):
-                try:
-                    self._credentials.remove(candidate.id, cleanup_confirmed=True)
-                except (OSError, ValueError):
-                    pass
-            current = self._records.find_operation(operation.id)
-            if current is None:
-                raise
-            error = {"stage": current.active_step or "cascade", "reason": _bounded(str(exc))}
-            if rollback_failures:
-                error["rollback_reason"] = _bounded("rollback failed for " + ", ".join(rollback_failures))
-            result = Operation(
-                current.id,
-                current.kind,
-                current.target_id,
-                current.desired_digest,
-                "recovery_required" if recovery else "failed",
-                list(current.completed_steps),
-                error,
-                current.receipt,
-                current.plan,
-                current.remote_removal_confirmed,
-                current.active_step if recovery else None,
-                current.existing_reinstall_confirmed,
-            )
-            self._records.update_operation(result)
-            _notify(progress, operation.id, current.active_step or "cascade", result.state, error["reason"])
-            return result
-
-    def _begin(self, kind: str, cascade_id: str, plan: dict[str, Any]) -> Operation:
-        operation = Operation(
-            self._new_operation_id(),
-            kind,
-            cascade_id,
-            canonical_digest(plan),
-            "pending",
-            plan=plan,
+    def _succeed(self, operation: Operation) -> Operation:
+        self._records.begin_step(operation.id, "apply")
+        current = self._records.complete_step(operation.id, "apply")
+        finished = Operation(
+            current.id,
+            current.kind,
+            current.target_id,
+            current.desired_digest,
+            "succeeded",
+            list(current.completed_steps),
+            None,
+            current.receipt,
+            current.plan,
+            current.remote_removal_confirmed,
+            None,
+            current.existing_reinstall_confirmed,
         )
-        return self._records.begin_operation(operation)
-
-    def _step(self, operation_id, step, state, progress):
-        current = self._records.find_operation(operation_id)
-        if current is None:
-            raise KeyError(operation_id)
-        if state == "started":
-            if step not in current.completed_steps:
-                self._records.begin_step(operation_id, step)
-        elif step not in current.completed_steps:
-            self._records.complete_step(operation_id, step)
-        _notify(progress, operation_id, step, state)
+        return self._records.update_operation(finished)
 
     def _validate_participants(self, entry_id: str, exit_id: str) -> None:
         if entry_id == exit_id:
@@ -279,77 +353,27 @@ class ManagedNodeCascadeService:
             if node_id != "base" and self._records.find_definition(node_id) is None:
                 raise ValueError(f"cascade participant {node_id!r} is not enrolled")
 
-    def _require_capabilities(self, definition: CascadeDefinition) -> None:
+    def _enabled_protocols(self, participant_id: str) -> set[str]:
+        if participant_id == "base":
+            if self._state_reader is None:
+                return set()
+            state = self._state_reader()
+            return {
+                name
+                for name in CASCADE_PROTOCOLS
+                if state.protocols.get(name) is not None and state.protocols[name].enabled
+            }
+        definition = self._records.find_definition(participant_id)
+        if definition is None:
+            return set()
+        return {item.name for item in definition.protocols if item.name in CASCADE_PROTOCOLS}
+
+    def _require_supported(self, definition: CascadeDefinition) -> None:
         options = {item.name: item for item in self.cascade_options(definition.entry_id, definition.exit_id)}
         for protocol in definition.protocols:
             option = options.get(protocol)
             if option is None or not option.supported:
                 raise ValueError(option.reason if option is not None else f"unsupported cascade protocol: {protocol}")
-
-    def _finalize_participants(self, operation, previous, candidate) -> None:
-        runtime = self._runtime
-        finalize = getattr(runtime, "finalize_participant", None) if runtime is not None else None
-        if not callable(finalize):
-            return
-        for participant in reversed(_participants(previous, candidate)):
-            try:
-                finalize(operation.id, participant, candidate)
-            except Exception:
-                # The durable coordinator commit is already authoritative; leave failed
-                # participant leases and snapshots for resume to finalize idempotently.
-                continue
-
-    def _require_runtime(self) -> CascadeRuntime:
-        if self._runtime is None:
-            raise RuntimeError("cascade apply, real-path probe and profile commit are not wired")
-        return self._runtime
-
-
-def _from_plan(operation: Operation, key: str) -> CascadeDefinition | None:
-    if not isinstance(operation.plan, dict):
-        return None
-    raw = operation.plan.get(key)
-    return CascadeDefinition.from_document(raw) if raw is not None else None
-
-
-def _plan(cascade_id: str, previous, candidate) -> dict[str, Any]:
-    return {
-        "cascade_id": cascade_id,
-        "previous": previous.to_document() if previous else None,
-        "cascade": candidate.to_document() if candidate else None,
-    }
-
-
-def _participants(previous, candidate) -> list[str]:
-    values = set()
-    for definition in (previous, candidate):
-        if definition is not None:
-            values.update((definition.entry_id, definition.exit_id))
-    return sorted(values)
-
-
-def _proven(capabilities: Mapping[str, bool] | None) -> bool:
-    return isinstance(capabilities, Mapping) and all(capabilities.get(name) is True for name in _REQUIRED_CAPABILITIES)
-
-
-def _bounded(value: str) -> str:
-    return "".join(char for char in value if char.isprintable())[:256] or "cascade operation failed"
-
-
-def _notify(callback, operation_id: str, step: str, state: str, reason: str = "") -> None:
-    if callback is None:
-        return
-    event = {"operation_id": operation_id, "step": step, "state": state}
-    if reason:
-        event["reason"] = _bounded(reason)
-    try:
-        callback(event)
-    except Exception:
-        return
-
-
-class _CascadeRecoveryError(RuntimeError):
-    """An uncertain remote result cannot be replayed safely."""
 
 
 __all__ = ["ManagedNodeCascadeService"]

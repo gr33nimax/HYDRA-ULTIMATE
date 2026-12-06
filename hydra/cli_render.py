@@ -54,6 +54,17 @@ COMMAND_TITLES = {
     "antidpi.selftest": "AntiDPI self-test",
     "antidpi.capture": "AntiDPI capture",
     "antidpi.sync": "AntiDPI synchronization",
+    "node.list": "Managed nodes",
+    "node.sync": "Managed node synchronization",
+    "node.check": "Managed node check",
+    "node.upgrade": "Managed node upgrade",
+    "node.remove": "Managed node removal",
+    "node.forget": "Local managed node removal",
+    "cascade.list": "Cascades",
+    "cascade.check": "Cascade route check",
+    "cascade.create": "Cascade creation",
+    "cascade.rename": "Cascade rename",
+    "cascade.remove": "Cascade removal",
     "version": "HYDRA version",
 }
 
@@ -323,6 +334,49 @@ def _render_error(payload: Mapping[str, object], *, color: bool) -> str:
     return "\n".join(lines)
 
 
+def _render_nodes(payload: Mapping[str, object]) -> list[str]:
+    nodes = payload.get("nodes")
+    if not isinstance(nodes, Sequence):
+        return _generic_lines(payload, skip=frozenset({"ok"}))
+    if not nodes:
+        return ["  No managed nodes registered."]
+    rows = []
+    for raw in nodes:
+        if not isinstance(raw, Mapping):
+            continue
+        rows.append(
+            (
+                raw.get("id", "-"),
+                raw.get("name", "-"),
+                raw.get("address", "-"),
+                raw.get("management", "unknown"),
+                _scalar(raw.get("protocols", [])),
+            )
+        )
+    return _table(("ID", "Name", "Address", "Health", "Protocols"), rows)
+
+
+def _render_cascades(payload: Mapping[str, object]) -> list[str]:
+    cascades = payload.get("cascades")
+    if not isinstance(cascades, Sequence):
+        return _generic_lines(payload, skip=frozenset({"ok"}))
+    if not cascades:
+        return ["  No cascades configured."]
+    rows = []
+    for raw in cascades:
+        if not isinstance(raw, Mapping):
+            continue
+        rows.append(
+            (
+                raw.get("id", "-"),
+                raw.get("name", "-"),
+                f"{raw.get('entry_id', '-')} -> {raw.get('exit_id', '-')}",
+                _scalar(raw.get("protocols", [])),
+            )
+        )
+    return _table(("ID", "Name", "Path", "Protocols"), rows)
+
+
 def render_human(
     command_id: str,
     payload: object,
@@ -345,6 +399,10 @@ def render_human(
         lines.extend(_render_users(mapping))
     elif command_id == "plugin.list":
         lines.extend(_render_plugins(mapping))
+    elif command_id == "node.list":
+        lines.extend(_render_nodes(mapping))
+    elif command_id == "cascade.list":
+        lines.extend(_render_cascades(mapping))
     elif command_id == "version":
         lines.append(_scalar(mapping.get("version")))
     else:
