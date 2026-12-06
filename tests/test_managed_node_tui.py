@@ -204,3 +204,48 @@ def test_awg_card_reports_configuration_when_native_connection_probe_is_unavaila
     view = ManagedNodeStatusService(records=records, observations=observations, state_reader=lambda: state).list()[0]
     assert view.protocol_checks["amneziawg"] == configuration
     assert "AmneziaWG: ✅ (конфигурация)" in render_node_card(view, now=now)
+
+
+def test_tui_upgrade_node_and_offline_forget_and_cascade_actions(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from hydra.contracts.managed_node_models import CascadeDefinition
+    from hydra.ui._menus import managed_nodes
+
+    definition = NodeDefinition("uk-1", "UK", "203.0.113.4", "root", "dev", "a" * 40, 24443, [], "node/uk-1")
+    view = SimpleNamespace(definition=definition, operation=None)
+    cascade = CascadeDefinition("c1", "EU", "base", "uk-1", ["vless"])
+    app = MagicMock()
+    app.nodes.upgrade.return_value = {"updated": True, "revision": "b" * 40, "sync_status": "ok"}
+    app.nodes.list_cascades.return_value = [cascade]
+    app.nodes.forget.return_value = Operation("op-f", "forget", "uk-1", "a" * 64, "succeeded")
+    app.nodes.check_cascade.return_value = {"ok": True, "protocols": {"vless": {"outcome": "ok", "reason": ""}}}
+    app.nodes.remove_cascade.side_effect = [
+        Operation("op-r1", "cascade_remove", "c1", "a" * 64, "failed", error={"stage": "remove", "reason": "offline"}),
+        Operation("op-r2", "cascade_remove", "c1", "a" * 64, "succeeded"),
+    ]
+
+    messages = []
+    monkeypatch.setattr(managed_nodes, "confirm", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(managed_nodes, "ask_secret", lambda *_args, **_kwargs: "")
+    monkeypatch.setattr(managed_nodes, "info", lambda msg: messages.append(msg))
+    monkeypatch.setattr(managed_nodes, "success", lambda msg: messages.append(msg))
+    monkeypatch.setattr(managed_nodes, "panel", lambda *_args, **_kwargs: None)
+
+    managed_nodes._upgrade_node(view, app)
+    app.nodes.upgrade.assert_called_once_with("uk-1", None)
+    assert any("обновлена" in m for m in messages)
+
+    monkeypatch.setattr(managed_nodes, "menu", lambda *_args, **_kwargs: "2")
+    assert managed_nodes._remove_node(view, app) is True
+    app.nodes.forget.assert_called_once_with("uk-1", True, remove_cascades=True)
+
+    monkeypatch.setattr(managed_nodes, "menu", lambda *_args, **_kwargs: "1")
+    managed_nodes._cascade_card(cascade, app)
+    app.nodes.check_cascade.assert_called_once_with("c1")
+
+    monkeypatch.setattr(managed_nodes, "menu", lambda *_args, **_kwargs: "3")
+    managed_nodes._cascade_card(cascade, app)
+    assert app.nodes.remove_cascade.call_count == 2
+    assert app.nodes.remove_cascade.call_args_list[1].kwargs == {"confirmed": True, "force": True}
+

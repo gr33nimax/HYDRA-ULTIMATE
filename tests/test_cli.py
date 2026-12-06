@@ -249,3 +249,40 @@ def test_antidpi_sync_reinstalls_and_reports_health(capsys):
     output = capsys.readouterr().out
     assert '"ok": true' in output
     assert '"udp": true' in output
+
+
+def test_node_and_cascade_cli_commands_dispatch_properly(capsys):
+    from hydra.contracts.managed_node_models import CascadeDefinition, NodeDefinition, Operation, ProtocolAssignment
+    from hydra.contracts.managed_node_observations import CheckResult, NodeView
+
+    node_def = NodeDefinition("n1", "EU", "203.0.113.5", "root", "main", "a" * 40, 25555, [ProtocolAssignment("vless")], "node/n1")
+    app = MagicMock()
+    app.nodes.list.return_value = [NodeView(node_def, management_check=CheckResult("management", "n1", "ok", "2026-01-01T00:00:00Z"), users_applied=2, users_total=2, sub_state="ready")]
+    app.nodes.upgrade.return_value = {"updated": True, "revision": "b" * 40, "sync_status": "ok"}
+    app.nodes.forget.return_value = Operation("op-f", "forget", "n1", "a" * 64, "succeeded")
+    app.nodes.list_cascades.return_value = [CascadeDefinition("c1", "Relay", "base", "n1", ["vless"])]
+    app.nodes.check_cascade.return_value = {"ok": True, "cascade_id": "c1", "protocols": {"vless": {"outcome": "ok"}}}
+    app.nodes.remove_cascade.return_value = Operation("op-r", "cascade_remove", "c1", "a" * 64, "succeeded")
+
+    with patch.object(cli, "load_state", return_value=AppState()), \
+         patch.object(cli, "production_application", return_value=app), \
+         patch.object(cli, "_require_root") as require_root:
+        assert cli.main(["node", "list"]) == 0
+        assert cli.main(["cascade", "list"]) == 0
+        assert cli.main(["cascade", "check", "c1"]) == 0
+        require_root.assert_not_called()
+
+        # Mutating commands require --yes
+        assert cli.main(["node", "upgrade", "n1"]) == 1
+        assert cli.main(["node", "forget", "n1"]) == 1
+        assert cli.main(["cascade", "remove", "c1"]) == 1
+
+        assert cli.main(["node", "upgrade", "n1", "--yes"]) == 0
+        assert cli.main(["node", "forget", "n1", "--remove-cascades", "--yes"]) == 0
+        assert cli.main(["cascade", "remove", "c1", "--force", "--yes"]) == 0
+
+    app.nodes.upgrade.assert_called_once_with("n1", None)
+    app.nodes.forget.assert_called_once_with("n1", True, remove_cascades=True)
+    app.nodes.remove_cascade.assert_called_once_with("c1", confirmed=True, force=True)
+    capsys.readouterr()
+

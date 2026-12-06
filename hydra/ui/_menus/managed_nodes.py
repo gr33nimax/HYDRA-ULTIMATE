@@ -139,10 +139,11 @@ def _node_card(view: NodeView, app: ApplicationService) -> None:
             ("1", "Протоколы", "настройки, названия конфигураций и удаление"),
             ("2", "Синхронизировать", "обновить пользователей и настройки этой ноды"),
             ("3", "Диагностика", "проверить связь, протоколы и подписки"),
-            ("4", "Удалить ноду", "удалить HYDRA с сервера и убрать ноду из подписок"),
+            ("4", "Обновить ноду", "обновить HYDRA на сервере по SSH"),
+            ("5", "Удалить ноду", "с очисткой сервера или только из панели, без SSH"),
         ]
         if _can_resume_install(view):
-            options.append(("5", "Продолжить установку", "проверить незавершённый этап и применить конфигурацию"))
+            options.append(("6", "Продолжить установку", "проверить незавершённый этап и применить конфигурацию"))
         options.append(("0", "Назад", ""))
         choice = menu(options, "КАРТОЧКА НОДЫ")
         if choice == "0":
@@ -158,9 +159,11 @@ def _node_card(view: NodeView, app: ApplicationService) -> None:
                 report = app.nodes.check(view.definition.id, deep=True)
                 _show_report("ДИАГНОСТИКА", report)
             elif choice == "4":
+                _upgrade_node(view, app)
+            elif choice == "5":
                 if _remove_node(view, app):
                     return
-            elif choice == "5" and _can_resume_install(view):
+            elif choice == "6" and _can_resume_install(view):
                 _resume_install(view, app)
         except Exception as exc:
             error(f"Операция не завершена: {_reason(exc)}")
@@ -189,6 +192,24 @@ def _resume_install(view: NodeView, app: ApplicationService) -> None:
     _show_report("ПРОДОЛЖЕНИЕ УСТАНОВКИ", result)
 
 
+def _upgrade_node(view: NodeView, app: ApplicationService) -> None:
+    from contextlib import nullcontext
+    from hydra.services.managed_nodes.credentials import SshPasswordChannel
+
+    if not confirm(f"Обновить HYDRA на ноде {view.definition.name} (ветка {view.definition.branch})?", default=False):
+        return
+    password = ask_secret("Пароль SSH для обновления (пусто — SSH-ключ)")
+    if password is None:
+        return
+    info("Обновляю ноду по SSH и синхронизирую конфигурацию...")
+    with SshPasswordChannel(password) if password else nullcontext(None) as auth:
+        outcome = app.nodes.upgrade(view.definition.id, auth)
+    if outcome.get("updated"):
+        success(f"Нода обновлена до {outcome.get('revision', '')[:12]} (синк: {outcome.get('sync_status', '')}).")
+    else:
+        info(f"Нода уже на актуальной ревизии (синк: {outcome.get('sync_status', '')}).")
+
+
 def _protocols(view: NodeView, app: ApplicationService) -> None:
     from hydra.ui._menus.node_protocols import manage_node_protocols
     manage_node_protocols(view, app, _show_report)
@@ -198,6 +219,33 @@ def _remove_node(view: NodeView, app: ApplicationService) -> bool:
     cascades = [
         cascade for cascade in app.nodes.list_cascades() if view.definition.id in {cascade.entry_id, cascade.exit_id}
     ]
+    mode = menu(
+        [
+            ("1", "Удалить HYDRA с сервера и ноду", "требуется SSH-доступ к серверу"),
+            ("2", "Удалить только из панели и подписок", "без SSH; подходит для недоступного сервера"),
+            ("0", "Отмена", ""),
+        ],
+        "УДАЛЕНИЕ НОДЫ",
+    )
+    if mode == "2":
+        if cascades:
+            panel("СВЯЗАННЫЕ КАСКАДЫ", [f"{item.name}: {item.entry_id} → {item.exit_id}" for item in cascades])
+        prompt_text = (
+            f"Убрать ноду {view.definition.name} и {len(cascades)} каскад(ов) из панели и подписок? "
+            "HYDRA на сервере останется."
+            if cascades
+            else f"Убрать ноду {view.definition.name} из панели и подписок? "
+            "HYDRA и пользователи на её сервере останутся; для очистки нужен доступ к серверу."
+        )
+        if not confirm(prompt_text, default=False):
+            return False
+        result = app.nodes.forget(view.definition.id, True, remove_cascades=bool(cascades))
+        _show_report("УДАЛЕНИЕ ИЗ ПАНЕЛИ", result)
+        if result.state == "succeeded":
+            info("Нода удалена из панели и подписок. Очистка сервера не выполнялась.")
+        return result.state == "succeeded"
+    if mode != "1":
+        return False
     if cascades:
         panel("СНАЧАЛА УДАЛИТЕ КАСКАДЫ", [f"{item.name}: {item.entry_id} → {item.exit_id}" for item in cascades])
         error("Нода используется в каскадах. Сначала удалите их, затем повторите удаление ноды.")
@@ -217,6 +265,8 @@ def _remove_node(view: NodeView, app: ApplicationService) -> bool:
     with auth_context as auth:
         result = app.nodes.remove(view.definition.id, True, auth)
     _show_report("УДАЛЕНИЕ НОДЫ", result)
+    if result.state != "succeeded":
+        info("Нода сохранена. Для удаления без SSH выберите «Удалить только из панели и подписок».")
     return result.state == "succeeded"
 
 
@@ -251,7 +301,7 @@ def _create_cascade(app: ApplicationService, nodes: list[NodeView]) -> None:
     options = app.nodes.cascade_options(entry, exit)
     supported = [item for item in options if item.supported]
     if not supported:
-        error("Нет транспорта с подтверждённой совместимостью клиента, сервера и сквозной проверки на обоих узлах")
+        error("Нет общих включённых протоколов (VLESS/AnyTLS) на обоих узлах")
         for item in options:
             error(f"{protocol_label(item.name)}: {item.reason or 'не поддержан'}")
         return
@@ -286,19 +336,32 @@ def _create_cascade(app: ApplicationService, nodes: list[NodeView]) -> None:
 def _cascade_card(definition: CascadeDefinition, app: ApplicationService) -> None:
     choice = menu(
         [
-            ("1", "Переименовать", "ID и ключи не меняются"),
-            ("2", "Удалить каскад", "убрать маршрут и его профили из подписок"),
+            ("1", "Проверить маршрут", "реальная сквозная проверка через вход и выход"),
+            ("2", "Переименовать", "ID и ключи не меняются"),
+            ("3", "Удалить каскад", "убрать маршрут и его профили из подписок"),
             ("0", "Назад", ""),
         ],
         f"{definition.name} · {definition.entry_id} → {definition.exit_id}",
     )
     if choice == "1":
+        report = app.nodes.check_cascade(definition.id)
+        lines = [
+            f"{protocol_label(name)}: {item.get('outcome', 'unknown')} {item.get('reason', '')}".strip()
+            for name, item in report.get("protocols", {}).items()
+        ]
+        panel("ПРОВЕРКА КАСКАДА", lines or ["Нет данных"], wrap=True)
+    elif choice == "2":
         name = ask("Новое имя каскада", definition.name)
         if name and name.strip() and name.strip() != definition.name:
             app.nodes.rename_cascade(definition.id, name.strip())
             success("Имя профиля изменено; маршрут и ключи сохранены")
-    elif choice == "2" and confirm(f"Удалить каскад {definition.name}?", default=False):
-        _show_report("УДАЛЕНИЕ КАСКАДА", app.nodes.remove_cascade(definition.id, confirmed=True))
+    elif choice == "3" and confirm(f"Удалить каскад {definition.name}?", default=False):
+        result = app.nodes.remove_cascade(definition.id, confirmed=True)
+        _show_report("УДАЛЕНИЕ КАСКАДА", result)
+        if result.state != "succeeded" and confirm(
+            "Участник недоступен. Удалить каскад только из панели и подписок?", default=False
+        ):
+            _show_report("УДАЛЕНИЕ КАСКАДА", app.nodes.remove_cascade(definition.id, confirmed=True, force=True))
 
 
 def _choose_participant(header: str, participants: list[tuple[str, str]]) -> str | None:

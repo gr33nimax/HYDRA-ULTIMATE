@@ -193,9 +193,17 @@ class ManagedNodeProbeClient:
         tag = str(material.client_config.get("tag") or material.protocol)
         configuration = {
             "log": {"level": "error"},
+            "dns": {
+                "servers": [{"type": "udp", "tag": "dns-direct", "server": "1.1.1.1"}],
+                "strategy": "ipv4_only",
+            },
             "inbounds": [{"type": "mixed", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": port}],
             "outbounds": [material.client_config, {"type": "direct", "tag": "direct"}],
-            "route": {"final": tag, "auto_detect_interface": True},
+            "route": {
+                "final": tag,
+                "auto_detect_interface": True,
+                "default_domain_resolver": "dns-direct",
+            },
         }
         process = None
         config_path: Path | None = None

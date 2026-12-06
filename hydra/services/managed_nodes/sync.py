@@ -46,6 +46,7 @@ class ManagedNodeSyncService:
         apply_timeout_seconds: float = 60.0,
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
+        overlay_provider: Callable[[Any, AppState], Any] | None = None,
     ) -> None:
         if type(max_parallel_nodes) is not int or not 1 <= max_parallel_nodes <= 8:
             raise ValueError("managed-node sync concurrency must be 1..8")
@@ -66,6 +67,7 @@ class ManagedNodeSyncService:
         self._observations = observations
         self._checks = checks
         self._local_user_sync = local_user_sync
+        self._overlay_provider = overlay_provider
         self._apply_operations = ManagedNodeSyncOperations(
             records=records,
             observations=observations,
@@ -228,13 +230,23 @@ class ManagedNodeSyncService:
             client = self._client_factory(definition)
             deadline = self._clock() + self._apply_timeout
             while True:
-                desired = build_node_desired(definition, self._state_reader(), self._records)
-                operation = self._apply_operations.operation_for(definition.id, desired)
+                current_state = self._state_reader()
+                desired = build_node_desired(definition, current_state, self._records)
+                overlay = self._overlay_provider(definition, current_state) if self._overlay_provider is not None else None
+                overlay_digest = overlay.digest if overlay is not None else None
+                operation = self._apply_operations.operation_for(
+                    definition.id, desired, overlay_digest=overlay_digest
+                )
                 if operation is None:
                     receipt = sample.receipt
+                    overlay_matches = (
+                        overlay_digest is None
+                        or sample.runtime.get("cascade_overlay_digest") == overlay_digest
+                    )
                     if (
                         receipt
                         and receipt.desired_digest == desired.digest
+                        and overlay_matches
                         and receipt.runtime_id == sample.runtime.get("apply_generation")
                         and sample.runtime.get("engine_active") is True
                     ):
@@ -244,7 +256,13 @@ class ManagedNodeSyncService:
                     operation = self._apply_operations.new_operation(definition.id, desired)
                 apply_desired = self._apply_operations.operation_desired(operation, desired)
                 result, error = self._apply_operations.remote_apply(
-                    client, definition.id, operation, apply_desired, deadline=deadline, progress=progress
+                    client,
+                    definition.id,
+                    operation,
+                    apply_desired,
+                    deadline=deadline,
+                    progress=progress,
+                    cascade_overlay=overlay,
                 )
                 if error:
                     status = (
@@ -333,7 +351,11 @@ class ManagedNodeSyncService:
 
 def _validate_profile_coverage(bundle, desired: NodeDesired) -> None:
     expected = expected_profile_pairs(desired.users, desired.protocols)
-    actual = {(item.user_uuid, item.protocol) for item in bundle.profiles}
+    actual = {
+        (item.user_uuid, item.protocol)
+        for item in bundle.profiles
+        if not item.route_id.startswith("cascade-")
+    }
     if actual != expected:
         raise ValueError("confirmed profile bundle does not cover the desired users and protocols")
 

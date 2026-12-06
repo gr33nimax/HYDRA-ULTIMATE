@@ -48,6 +48,17 @@ PUBLIC_COMMAND_IDS = {
     "antidpi.selftest",
     "antidpi.capture",
     "antidpi.sync",
+    "node.list",
+    "node.sync",
+    "node.check",
+    "node.upgrade",
+    "node.remove",
+    "node.forget",
+    "cascade.list",
+    "cascade.check",
+    "cascade.create",
+    "cascade.rename",
+    "cascade.remove",
     "version",
 }
 

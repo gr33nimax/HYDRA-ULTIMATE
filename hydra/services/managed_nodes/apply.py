@@ -8,9 +8,11 @@ import os
 import threading
 from collections.abc import Callable
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Iterator, Protocol
 
+from hydra.contracts.managed_node_cascade import CascadeOverlay
 from hydra.contracts.managed_node_models import (
     ApplyReceipt,
     NodeDesired,
@@ -18,9 +20,11 @@ from hydra.contracts.managed_node_models import (
     canonical_digest,
 )
 from hydra.contracts.managed_node_observations import ConfirmedProfiles
+from hydra.core.state_managed_nodes import managed_nodes_from_extensions, store_managed_nodes
 from hydra.core.state_models import AppState, PluginState, User
 from hydra.services.configuration import restore_state_in_place
 from hydra.services.managed_nodes.access import user_from_assignment
+from hydra.services.managed_nodes.cascade_overlay import CascadeOverlayStore, build_entry_profiles
 from hydra.services.managed_nodes.profile_store import ManagedNodeProfileStore
 from hydra.services.managed_nodes.profiles import (
     ManagedNodeProfileBuilder,
@@ -57,6 +61,7 @@ class ManagedNodeApplyService:
         snapshots: ManagedNodeSnapshotStore,
         lock_path: Path,
         operation_executor: Any | None = None,
+        cascade_overlay: CascadeOverlayStore | None = None,
     ) -> None:
         if not lock_path.is_absolute():
             raise ValueError("managed-node apply lock path must be absolute")
@@ -76,11 +81,20 @@ class ManagedNodeApplyService:
         self._future_lock = threading.Lock()
         self._futures: dict[str, Any] = {}
         self._executor = operation_executor
+        self._cascade_overlay = cascade_overlay
 
-    def submit(self, operation_id: str, desired: NodeDesired) -> Operation:
+    def submit(
+        self,
+        operation_id: str,
+        desired: NodeDesired,
+        *,
+        cascade_overlay: CascadeOverlay | None = None,
+    ) -> Operation:
         desired.validate()
         if desired.node_id != self.node_id:
             raise ValueError("apply desired node identity does not match this agent")
+        if cascade_overlay is not None and self._cascade_overlay is not None:
+            self._cascade_overlay.stage(operation_id, cascade_overlay)
         operation = Operation(
             id=operation_id,
             kind="apply",
@@ -154,10 +168,16 @@ class ManagedNodeApplyService:
             self._records.begin_step(operation_id, "apply")
             current_state = self._state_reader()
             effect_attempted = False
+            previous_overlay: CascadeOverlay | None = None
             try:
                 self._validate_protocols(desired)
                 users = self._project_users(desired, current_state)
                 self._project_protocols(desired, current_state)
+                if self._cascade_overlay is not None:
+                    previous_overlay = self._cascade_overlay.read()
+                    staged = self._cascade_overlay.read_staged(operation_id)
+                    if staged is not None:
+                        self._cascade_overlay.write(staged)
                 effect_attempted = True
                 self._reconcile_users(current_state, users)
                 applied_state = self._state_reader()
@@ -167,9 +187,11 @@ class ManagedNodeApplyService:
                     raise RuntimeError("configured Sing-Box runtime could not be confirmed")
                 profiles = self._profile_builder.build(applied_state, self.node_id)
                 expected = expected_profile_pairs(applied_state.users, desired.protocols)
-                actual = {(profile.user_uuid, profile.protocol) for profile in profiles}
+                actual = {(profile.user_uuid, profile.protocol) for profile in profiles if not profile.route_id.startswith("cascade-")}
                 if actual != expected:
                     raise RuntimeError("confirmed profile export does not cover the applied users and protocols")
+                if self._cascade_overlay is not None:
+                    profiles.extend(build_entry_profiles(applied_state, self._cascade_overlay.read(), self._protocols))
                 expected_users = expected_profile_users(expected)
                 profiles_digest = canonical_digest([item.to_document() for item in profiles])
                 receipt = ApplyReceipt(
@@ -190,11 +212,15 @@ class ManagedNodeApplyService:
                 )
                 self._records.update_operation(result)
                 self._snapshots.remove(operation_id)
+                if self._cascade_overlay is not None:
+                    self._cascade_overlay.clear_staged(operation_id)
                 return result
             except Exception as exc:
                 rollback_reason = ""
                 if effect_attempted:
                     try:
+                        if previous_overlay is not None and self._cascade_overlay is not None:
+                            self._cascade_overlay.write(previous_overlay)
                         restored = self._restore_state(snapshot)
                         restore_state_in_place(current_state, restored)
                         if not self._apply_config(current_state):
@@ -238,6 +264,8 @@ class ManagedNodeApplyService:
                 raise ValueError(f"unsupported managed-node transport: {assignment.name}")
 
     def _project_protocols(self, desired: NodeDesired, state: AppState) -> None:
+        namespace = managed_nodes_from_extensions(state.feature_extensions)
+        store_managed_nodes(state.feature_extensions, replace(namespace, cascades=list(desired.cascades)))
         assignments = {item.name: item for item in desired.protocols}
         for plugin in self._protocols.list():
             if plugin.meta.category.value != "transport":

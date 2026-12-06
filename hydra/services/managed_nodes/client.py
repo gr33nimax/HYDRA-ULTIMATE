@@ -11,16 +11,10 @@ import time
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
-from hydra.contracts.managed_node_cascade import (
-    CascadeParticipantReceipt,
-    CascadeParticipantRequest,
-    CascadeParticipantStatus,
-    CascadeTechnicalMaterial,
-)
+from hydra.contracts.managed_node_cascade import CascadeOverlay
 from hydra.contracts.managed_node_models import NodeDefinition, NodeDesired, Operation
 from hydra.contracts.managed_node_observations import ConfirmedProfiles, NodeSample
 from hydra.contracts.managed_node_probe import ProbeMaterials
-from hydra.services.managed_nodes.cascade_credentials import CascadeCredentialTransfer
 from hydra.services.managed_nodes.identity import (
     CertificateIdentityError,
     certificate_fingerprint,
@@ -88,19 +82,24 @@ class ManagedNodeClient:
     def sync_sample(self, deadline: float) -> NodeSample:
         return self._request("POST", "/v1/sync/sample", {}, deadline, NodeSample.from_document)
 
-    def submit(self, operation_id: str, desired: NodeDesired, deadline: float) -> Operation:
+    def submit(
+        self,
+        operation_id: str,
+        desired: NodeDesired,
+        deadline: float,
+        *,
+        cascade_overlay: CascadeOverlay | None = None,
+    ) -> Operation:
         desired.validate()
         if desired.node_id != self.node_id:
             raise ValueError("desired node identity does not match this client")
         if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 64:
             raise ValueError("operation id is invalid")
-        return self._request(
-            "POST",
-            "/v1/apply",
-            {"operation_id": operation_id, "desired": desired.to_document()},
-            deadline,
-            Operation.from_document,
-        )
+        payload: dict[str, Any] = {"operation_id": operation_id, "desired": desired.to_document()}
+        if cascade_overlay is not None:
+            cascade_overlay.validate()
+            payload["cascade_overlay"] = cascade_overlay.to_document()
+        return self._request("POST", "/v1/apply", payload, deadline, Operation.from_document)
 
     def operation(self, operation_id: str, deadline: float) -> Operation:
         if (
@@ -120,114 +119,18 @@ class ManagedNodeClient:
     def probe_materials(self, deadline: float) -> ProbeMaterials:
         return self._request("GET", "/v1/probe-material", None, deadline, ProbeMaterials.from_document)
 
-    def cascade_snapshot(self, request: CascadeParticipantRequest, deadline: float) -> CascadeParticipantReceipt:
-        return self._cascade_receipt("snapshot", request, deadline)
+    def cascade_outbounds(self, deadline: float) -> dict[str, dict[str, Any]]:
+        def _decode(raw: object) -> dict[str, dict[str, Any]]:
+            if not isinstance(raw, dict) or set(raw) != {"outbounds"} or not isinstance(raw["outbounds"], dict):
+                raise ValueError("cascade outbounds response has an invalid shape")
+            result: dict[str, dict[str, Any]] = {}
+            for key, value in raw["outbounds"].items():
+                if not isinstance(key, str) or not isinstance(value, dict):
+                    raise ValueError("cascade outbound entry is invalid")
+                result[key] = value
+            return result
 
-    def cascade_prepare(
-        self,
-        request: CascadeParticipantRequest,
-        transfer: CascadeCredentialTransfer,
-        material: CascadeTechnicalMaterial | None,
-        deadline: float,
-    ) -> CascadeParticipantReceipt:
-        request.validate()
-        transfer.validate()
-        if transfer.cascade_id != request.target_id:
-            raise ValueError("cascade credential transfer does not match the request route")
-        if request.kind != "cascade_save":
-            raise ValueError("cascade technical preparation requires a save operation")
-        if request.role == "entry":
-            if material is None:
-                raise ValueError("entry participant requires authenticated transit material")
-            transit_request = CascadeParticipantRequest(
-                request.operation_id,
-                request.kind,
-                request.target_id,
-                request.plan_digest,
-                request.plan,
-                request.route.exit_id,
-                "transit",
-                request.route,
-                request.protocol,
-            )
-            material.validate_for(transit_request)
-        elif material is not None:
-            raise ValueError("transit preparation must not contain peer material")
-        payload = {
-            "request": request.to_document(),
-            "credential_transfer": transfer.to_document(),
-            "material": material.to_document() if material is not None else None,
-        }
-        return self._request(
-            "POST",
-            "/v1/cascades/prepare",
-            payload,
-            deadline,
-            lambda raw: _cascade_receipt(raw, request),
-        )
-
-    def cascade_material(self, request: CascadeParticipantRequest, deadline: float) -> CascadeTechnicalMaterial:
-        request.validate()
-        material = self._request(
-            "POST",
-            "/v1/cascades/material",
-            {"request": request.to_document()},
-            deadline,
-            CascadeTechnicalMaterial.from_document,
-        )
-        material.validate_for(request)
-        return material
-
-    def cascade_status(self, request: CascadeParticipantRequest, deadline: float) -> CascadeParticipantStatus:
-        request.validate()
-        status = self._request(
-            "POST",
-            "/v1/cascades/status",
-            {"request": request.to_document()},
-            deadline,
-            CascadeParticipantStatus.from_document,
-        )
-        status.validate_for(request)
-        return status
-
-    def cascade_apply(self, request: CascadeParticipantRequest, deadline: float) -> CascadeParticipantReceipt:
-        return self._cascade_receipt("apply", request, deadline)
-
-    def cascade_rollback(self, request: CascadeParticipantRequest, deadline: float) -> CascadeParticipantReceipt:
-        return self._cascade_receipt("rollback", request, deadline)
-
-    def cascade_finalize(
-        self,
-        request: CascadeParticipantRequest,
-        commit_digest: str,
-        deadline: float,
-    ) -> CascadeParticipantReceipt:
-        if (
-            not isinstance(commit_digest, str)
-            or len(commit_digest) != 64
-            or any(char not in "0123456789abcdef" for char in commit_digest)
-        ):
-            raise ValueError("cascade coordinator commit digest is invalid")
-        return self._request(
-            "POST",
-            "/v1/cascades/finalize",
-            {"request": request.to_document(), "commit_digest": commit_digest},
-            deadline,
-            lambda raw: _cascade_receipt(raw, request),
-        )
-
-    def _cascade_receipt(
-        self, action: str, request: CascadeParticipantRequest, deadline: float
-    ) -> CascadeParticipantReceipt:
-        request.validate()
-        result = self._request(
-            "POST",
-            f"/v1/cascades/{action}",
-            {"request": request.to_document()},
-            deadline,
-            lambda raw: _cascade_receipt(raw, request),
-        )
-        return result
+        return self._request("GET", "/v1/cascade-outbounds", None, deadline, _decode)
 
     def _request(
         self,
@@ -389,15 +292,9 @@ def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
-def _cascade_receipt(raw: object, request: CascadeParticipantRequest) -> CascadeParticipantReceipt:
-    receipt = CascadeParticipantReceipt.from_document(raw)
-    receipt.validate_for(request)
-    return receipt
-
-
 def _reason(value: str) -> str:
     printable = "".join(char for char in redact_text(value) if char.isprintable())
     return printable[:160] or "management request failed"
 
 
-__all__ = ["ManagedNodeClient", "ManagedNodeError"]
+__all__ = ["ManagedNodeClient", "ManagedNodeError", "client_from_credentials"]
