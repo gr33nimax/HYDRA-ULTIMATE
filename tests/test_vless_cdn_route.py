@@ -318,3 +318,12 @@ def test_other_protocols_are_untouched_by_our_route():
         "inbound чужого протокола с сертификатом: TLS на этом плече остаётся"
     )
     assert vless_tunnel["headers"]["request"]["set"]["Host"] == ["xhttp.example.com"]
+
+
+def test_vless_cdn_alone_enables_sni_multiplexer():
+    from hydra.core.sni_router import needs_mux
+
+    state = _state(with_vless=False)
+    assert "domain" not in state.protocols[PROTOCOL_NAME].config
+    assert needs_mux(state) is True
+

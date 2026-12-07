@@ -324,7 +324,22 @@ def _preserve_node_material(previous: dict[str, Any], requested: dict[str, Any])
 
 def _is_private_material_key(key: str) -> bool:
     lowered = key.casefold().replace("-", "_")
-    return any(part in lowered for part in ("private_key", "secret", "password", "token", "credential", "uuid"))
+    return any(
+        part in lowered
+        for part in (
+            "private_key",
+            "public_key",
+            "cert_file",
+            "key_file",
+            "uplink_data_key",
+            "core_port",
+            "secret",
+            "password",
+            "token",
+            "credential",
+            "uuid",
+        )
+    )
 
 
 __all__ = ["ManagedNodeApplyService"]

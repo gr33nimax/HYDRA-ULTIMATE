@@ -117,9 +117,9 @@ def profile(user: User, config: Mapping[str, object]) -> str:
 
 def share_link(user: User, config: Mapping[str, object]) -> str:
     """Ссылка `vless://` на публичный домен с настройками XHTTP в блоке `extra`."""
-    cdn, path, _mode, public_key = _settings(config)
+    cdn, path, mode, public_key = _settings(config)
     parameters: dict[str, str] = {
-        "encryption": client_encryption_value(public_key),
+        "encryption": client_encryption_value(public_key, mode=mode),
         "security": "tls",
         "sni": cdn,
         "alpn": "h2",

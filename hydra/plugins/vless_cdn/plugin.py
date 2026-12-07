@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import socket
 from collections.abc import Callable
 
 from hydra.contracts import JsonObject, JsonValue
@@ -27,16 +28,19 @@ from hydra.contracts.vless_cdn import (
     DECOY_ROUTE,
     DEFAULT_ENCRYPTION_MODE,
     DEFAULT_XHTTP_PATH,
+    ENCRYPTION_MODES,
     PROTOCOL_NAME,
     as_int,
     as_int_or,
+    generate_encryption_keypair,
+    generate_uplink_data_key,
     normalize_hostname,
     normalize_media_mode,
     normalize_media_source,
     normalize_path,
+    normalize_uplink_data_key,
     resolve_host,
     server_encryption_value,
-    normalize_uplink_data_key,
 )
 
 # Имя функции берётся из модуля, а не из пакета: пакет реэкспортирует плагин,
@@ -46,6 +50,12 @@ from hydra.plugins.vless_cdn.client import share_link as client_share_link
 from hydra.plugins.vless_cdn.profile import xhttp_transport
 
 INBOUND_TAG = "vless-cdn-in"
+
+
+def _pick_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return int(probe.getsockname()[1])
 
 
 class VlessCdnPlugin(BasePlugin):
@@ -101,6 +111,49 @@ class VlessCdnPlugin(BasePlugin):
     # ═════════════════════════════════════════════════════════════════════
     #  configure
     # ═════════════════════════════════════════════════════════════════════
+
+    def prepare_configuration(self, state: PluginStateAccess) -> None:
+        """Автоматически подготовить локальный порт, ключи шифрования и XHTTP-заголовок на основе или ноде."""
+        protocol = state.protocols.get(PROTOCOL_NAME)
+        if protocol is None:
+            return
+        config = protocol.config
+        raw_cdn = str(config.get("cdn_domain", "") or "").strip()
+        raw_origin = str(config.get("origin_host", "") or "").strip()
+        if not raw_cdn or not raw_origin:
+            return
+        cdn = normalize_hostname(raw_cdn, field="CDN-домен")
+        origin = normalize_hostname(raw_origin, field="Origin-имя")
+        if cdn == origin:
+            raise ValueError("CDN-домен и origin-имя должны быть разными именами")
+        path = normalize_path(config.get("xhttp_path") or DEFAULT_XHTTP_PATH)
+        config["cdn_domain"] = cdn
+        config["origin_host"] = origin
+        config["xhttp_path"] = path
+        if as_int(config.get("core_port")) <= 0:
+            config["core_port"] = _pick_local_port()
+        mode = str(config.get("encryption_mode") or DEFAULT_ENCRYPTION_MODE).strip() or DEFAULT_ENCRYPTION_MODE
+        if mode not in ENCRYPTION_MODES:
+            raise ValueError(f"режим шифрования не поддерживается: {mode}")
+        config["encryption_mode"] = mode
+        private_key = str(config.get("encryption_private_key", "") or "").strip()
+        public_key = str(config.get("encryption_public_key", "") or "").strip()
+        if not private_key or not public_key:
+            private_key, public_key = generate_encryption_keypair()
+            config["encryption_private_key"] = private_key
+            config["encryption_public_key"] = public_key
+        try:
+            data_key = normalize_uplink_data_key(config.get("uplink_data_key"))
+        except ValueError:
+            data_key = ""
+        if not data_key:
+            config["uplink_data_key"] = generate_uplink_data_key()
+
+    def certificate_requirements(self, state: PluginStateAccess) -> tuple[tuple[str, str, str], ...]:
+        """Запросить выпуск/проверку сертификата для origin_host при включении или применении на ноде."""
+        protocol = state.protocols.get(PROTOCOL_NAME)
+        origin = str(protocol.config.get("origin_host", "") or "").strip() if protocol else ""
+        return ((origin, "cert_file", "key_file"),) if origin else ()
 
     def on_enable(self, state: PluginStateAccess) -> None:
         """Не дать включить протокол, который не установлен.
@@ -171,7 +224,10 @@ class VlessCdnPlugin(BasePlugin):
         port = as_int(config.get("core_port"))
         private_key = str(config.get("encryption_private_key", "")).strip()
         mode = str(config.get("encryption_mode", DEFAULT_ENCRYPTION_MODE)).strip()
-        data_key = normalize_uplink_data_key(config.get("uplink_data_key"))
+        try:
+            data_key = normalize_uplink_data_key(config.get("uplink_data_key"))
+        except ValueError:
+            data_key = ""
         users: list[JsonValue] = [{"name": user.email, "uuid": user.uuid} for user in state.users if not user.blocked]
         if not (cdn and origin and path and port and private_key and users):
             return ConfigFragment()
