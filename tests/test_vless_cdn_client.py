@@ -88,7 +88,7 @@ def test_profile_dials_the_cdn_and_never_the_origin():
 def test_hydrabox_profile_sets_packet_upload_interval():
     connection = json.loads(profile(USER, _config()))["outbounds"][0]
 
-    assert connection["transport"]["sc_max_each_post_bytes"] == "1000-20000"
+    assert connection["transport"]["sc_max_each_post_bytes"] == "1000-6000"
     assert connection["transport"]["sc_min_posts_interval_ms"] == "1-20"
 
 
@@ -142,15 +142,17 @@ def test_share_link_carries_every_setting_it_claims():
     extra = json.loads(query["extra"])
     assert extra == link_extra()
     assert extra["uplinkHTTPMethod"] == "GET"
-    assert extra["xPaddingBytes"] == "100-1000"
+    assert extra["xPaddingBytes"] == "32-128"
     assert extra["sessionIDKey"] == "X-Upload-Token"
     assert extra["seqKey"] == "chunk_id"
-    assert extra["scMaxEachPostBytes"] == "1000-20000"
+    assert extra["scMaxEachPostBytes"] == "1000-6000"
+    assert extra["scMaxBufferedPosts"] == 50
     assert extra["scMinPostsIntervalMs"] == "1-20"
     assert extra["xmux"]["maxConcurrency"] == 0
-    assert extra["xmux"]["maxConnections"] == 2
-    assert extra["xmux"]["hMaxReusableSecs"] == "300-600"
-    assert extra["xmux"]["hKeepAlivePeriod"] == 20
+    assert extra["xmux"]["maxConnections"] == 4
+    assert extra["xmux"]["hMaxRequestTimes"] == "200-400"
+    assert extra["xmux"]["hMaxReusableSecs"] == "60-120"
+    assert extra["xmux"]["hKeepAlivePeriod"] == 15
 
     # Клиентский JSON и импортируемая ссылка должны задавать тот же пул и интервалы.
     transport = outbound(USER, config)["transport"]

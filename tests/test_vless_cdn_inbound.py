@@ -97,7 +97,7 @@ def test_inbound_carries_the_profile_the_core_expects():
     assert transport["path"] == DEFAULT_XHTTP_PATH
     assert transport["host"] == CDN, "ядро должно видеть тот же публичный Host, что Caddy и клиент"
 
-    assert transport["x_padding_bytes"] == "100-1000", "ядро не умеет выключать padding"
+    assert transport["x_padding_bytes"] == "32-128", "ядро не умеет выключать padding"
     assert transport["x_padding_obfs_mode"] is True
     assert transport["x_padding_key"] == "hash"
     assert transport["x_padding_header"] == "X-Client-Version"
@@ -110,8 +110,8 @@ def test_inbound_carries_the_profile_the_core_expects():
     assert transport["seq_placement"] == "query"
     assert transport["seq_key"] == "chunk_id"
     assert transport["uplink_data_placement"] == "auto"
-    assert transport["sc_max_each_post_bytes"] == "1000-20000"
-    assert transport["sc_max_buffered_posts"] == 30
+    assert transport["sc_max_each_post_bytes"] == "1000-6000"
+    assert transport["sc_max_buffered_posts"] == 50
     assert transport["sc_min_posts_interval_ms"] == "1-20"
     assert transport["server_max_header_bytes"] == 32768
     assert transport["no_sse_header"] is False
@@ -137,9 +137,10 @@ def test_client_side_differs_only_by_its_own_fields():
 
     assert client["uplink_http_method"] == UPLINK_METHOD == "GET"
     assert client["xmux"]["max_concurrency"] == 0
-    assert client["xmux"]["max_connections"] == 2
-    assert client["xmux"]["h_max_reusable_secs"] == "300-600"
-    assert client["xmux"]["h_keep_alive_period"] == 20, "Hydracore читает keep-alive в секундах"
+    assert client["xmux"]["max_connections"] == 4
+    assert client["xmux"]["h_max_request_times"] == "200-400"
+    assert client["xmux"]["h_max_reusable_secs"] == "60-120"
+    assert client["xmux"]["h_keep_alive_period"] == 15, "Hydracore читает keep-alive в секундах"
 
     shared = {key for key in server if key in client}
     for key in (

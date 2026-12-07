@@ -25,7 +25,7 @@ from hydra.contracts.vless_cdn import (
 MODE = "packet-up"
 UPLINK_METHOD = "GET"
 
-X_PADDING_BYTES = "100-1000"
+X_PADDING_BYTES = "32-128"
 X_PADDING_KEY = "hash"
 X_PADDING_HEADER = MEDIA_PADDING_HEADER
 X_PADDING_PLACEMENT = "queryInHeader"
@@ -48,10 +48,10 @@ UPLINK_DATA_ACCEPT = "auto"
 
 # Имя заголовка данных приходит из состояния: своё у каждой установки.
 
-# При header-аплинке Base64 увеличивает данные примерно на треть. Пакет до 20 КБ
-# оставляет место для метаданных и padding внутри серверного лимита в 32 КиБ.
-SC_MAX_EACH_POST_BYTES = "1000-20000"
-SC_MAX_BUFFERED_POSTS = 30
+# При header-аплинке Base64 увеличивает данные примерно на треть: до 6 КБ (~8 КиБ
+# в заголовке) укладывается в буферы заголовков edge CDN без обрывов на всплесках.
+SC_MAX_EACH_POST_BYTES = "1000-6000"
+SC_MAX_BUFFERED_POSTS = 50
 SC_MIN_POSTS_INTERVAL_MS = "1-20"
 SERVER_MAX_HEADER_BYTES = 32768
 NO_SSE_HEADER = False
@@ -59,13 +59,14 @@ NO_GRPC_HEADER = False
 
 XMUX: dict[str, Any] = {
     # Hydracore запрещает одновременно положительные max_connections и
-    # max_concurrency: выбираем пул из двух соединений.
+    # max_concurrency: выбираем пул из четырёх соединений с умеренным TTL,
+    # чтобы ротация шла раньше таймаутов edge CDN и мобильного NAT.
     "max_concurrency": 0,
-    "max_connections": 2,
+    "max_connections": 4,
     "c_max_reuse_times": 1000,
-    "h_max_request_times": "600-900",
-    "h_max_reusable_secs": "300-600",
-    "h_keep_alive_period": 20,
+    "h_max_request_times": "200-400",
+    "h_max_reusable_secs": "60-120",
+    "h_keep_alive_period": 15,
 }
 
 
