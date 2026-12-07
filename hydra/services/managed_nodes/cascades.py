@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from hydra.contracts.managed_node_cascade import CASCADE_PROTOCOLS, CascadeOverlay

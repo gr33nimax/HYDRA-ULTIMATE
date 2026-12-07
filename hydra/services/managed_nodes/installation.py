@@ -13,7 +13,10 @@ from hydra.contracts.managed_node_models import NodeDefinition, Operation, canon
 from hydra.core.host import HostBackend
 from hydra.services.managed_nodes.credentials import SshPasswordChannel
 from hydra.services.managed_nodes.enrollment import NodeEnrollmentService
-from hydra.services.managed_nodes.records import ManagedNodeRecords
+from hydra.services.managed_nodes.records import (
+    ManagedNodeRecords,
+    notify_operation_step as _notify,
+)
 from hydra.services.managed_nodes.ssh import ManagedNodeSSH, SshFacts, SshOperationError
 from hydra.utils.commands import redact_text
 
@@ -307,24 +310,6 @@ class InstallationService:
         minimum = (22, 4) if facts.os_id == "ubuntu" else (12, 0)
         if version < minimum:
             raise ValueError("remote OS is older than the supported Ubuntu 22.04/Debian 12 baseline")
-
-
-def _notify(
-    callback: Callable[[dict[str, str]], None] | None,
-    operation_id: str,
-    step: str,
-    state: str,
-    reason: str = "",
-) -> None:
-    if callback is None:
-        return
-    event = {"operation_id": operation_id, "step": step, "state": state}
-    if reason:
-        event["reason"] = redact_text(reason)[:160]
-    try:
-        callback(event)
-    except Exception:
-        return
 
 
 __all__ = ["InstallationService"]

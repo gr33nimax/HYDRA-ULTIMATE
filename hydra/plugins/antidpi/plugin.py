@@ -27,30 +27,11 @@ from hydra.plugins.antidpi.diagnostic_actions import (
 from hydra.plugins.antidpi.lifecycle import AntiDPILifecycleMixin
 from hydra.plugins.antidpi.management import AntiDPIManagementMixin
 from hydra.plugins.antidpi.model import (
-    BAN_DURATIONS,
-    BAN_NOTIFICATION_COOLDOWN,
-    DEFAULT_TRUSTED_NETWORKS,
-    LEGACY_BAN_DURATION,
     MAX_SCORE_ENTRIES,
-    active_bans,
-    ban_duration,
-    expire_bans,
-    get_ban_duration,
-    get_whitelisted_networks,
     is_whitelisted,
     prune_runtime_state as _prune_runtime_state,
 )
-from hydra.plugins.antidpi.normalization import normalize_decoy_record
-from hydra.plugins.antidpi.firewall_rules import (
-    OBSOLETE_LOG_PREFIXES,
-    OBSOLETE_RULE_COMMENTS,
-    OBSOLETE_UDP_PROBE_CHAIN,
-    RULE_COMMENT,
-    SET_V4,
-    SET_V6,
-)
 from hydra.plugins.antidpi.runtime import (
-    AWG_DEBUG_FUNCTIONS,
     AntiDPIRuntime,
     RuntimePaths,
 )
@@ -115,17 +96,6 @@ def _run(command: list[str], *, text: bool = False, timeout: int = 20):
             stdout="" if text else b"",
             stderr=str(exc),
         )
-
-
-def _lock_state_file():
-    """Compatibility lock seam that follows a patched ``STATE_FILE``."""
-    return lock_state_file(STATE_FILE)
-
-
-def _get_whitelisted_networks(
-    raw_list: list[str],
-) -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
-    return get_whitelisted_networks(raw_list)
 
 
 def prune_runtime_state(data: dict, *, now: float | None = None) -> None:
@@ -198,16 +168,6 @@ class AntiDPIPlugin(
         self._security_context = security_context or _security_context_disabled
         self._init_notification_delivery()
         self._thread_state_lock = threading.RLock()
-
-    def bind_security_adapters(
-        self,
-        *,
-        notifier: SecurityNotifier,
-        security_context: SecurityContextProvider,
-    ) -> None:
-        """Bind outbound security ports from the application composition root."""
-        self._notify_security_event = notifier
-        self._security_context = security_context
 
     def configure(self, state: PluginStateAccess) -> ConfigFragment:
         del state

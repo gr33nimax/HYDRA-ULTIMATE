@@ -13,7 +13,10 @@ from hydra.services.managed_nodes.cascade_overlay import CascadeSecretStore
 from hydra.services.managed_nodes.credentials import ManagementCredentialStore, SshPasswordChannel
 from hydra.services.managed_nodes.observations import ManagedNodeObservationStore
 from hydra.services.managed_nodes.profile_store import ManagedNodeProfileStore
-from hydra.services.managed_nodes.records import ManagedNodeRecords
+from hydra.services.managed_nodes.records import (
+    ManagedNodeRecords,
+    notify_operation_step as _notify,
+)
 from hydra.services.managed_nodes.removal_records import forget_definition
 from hydra.services.managed_nodes.ssh import ManagedNodeSSH, SshOperationError
 from hydra.utils.commands import redact_text
@@ -274,24 +277,6 @@ class NodeRemovalService:
         )
         _notify(progress, operation_id, stage, operation.state, reason)
         return operation
-
-
-def _notify(
-    callback: Callable[[dict[str, str]], None] | None,
-    operation_id: str,
-    step: str,
-    state: str,
-    reason: str = "",
-) -> None:
-    if callback is None:
-        return
-    event = {"operation_id": operation_id, "step": step, "state": state}
-    if reason:
-        event["reason"] = redact_text(reason)[:160]
-    try:
-        callback(event)
-    except Exception:
-        return
 
 
 def _plan_from_operation(operation: Operation) -> InstallPlan:

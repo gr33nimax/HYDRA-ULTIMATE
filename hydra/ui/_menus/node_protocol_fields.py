@@ -15,7 +15,6 @@ Hysteria2 UDP, VK Tunnel UDP and qWDTT DTLS.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 
 from hydra.contracts.utls import UTLS_FINGERPRINTS
@@ -306,10 +305,10 @@ def _ask(item: NodeField, current: object) -> tuple[bool, object]:
 
 def _applies(item: NodeField, config: dict) -> bool:
     """Whether a parameter means anything for the configuration collected so far."""
-    for key, allowed in item.show_if:
-        if str(config.get(key, "") or "") not in allowed:
-            return False
-    return True
+    return all(
+        str(config.get(key, "") or "") in allowed
+        for key, allowed in item.show_if
+    )
 
 
 def collect_protocol_config(name: str, previous: dict) -> dict | None:
@@ -418,5 +417,3 @@ __all__ = [
 ]
 
 
-def supports_fields(name: str) -> bool:
-    return name in PROTOCOL_FIELDS

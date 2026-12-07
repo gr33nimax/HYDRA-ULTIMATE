@@ -13,10 +13,8 @@ from hydra.core.host import HOST
 from hydra.core.state_models import get_protocol
 from hydra.plugins.base import (
     BasePlugin,
-    ConfigFragment,
     PluginCategory,
     PluginMeta,
-    PluginStatus,
 )
 from hydra.plugins.context import PluginStateAccess
 from hydra.plugins.fail2ban import configuration, observation, runtime

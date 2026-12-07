@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from hydra.contracts.coercion import positive_int as _positive_int
 from hydra.plugins.antidpi.model import ban_duration
 from hydra.utils.format_ru import format_duration
 
@@ -155,22 +156,6 @@ def _number(value: object) -> float:
         except (TypeError, ValueError):
             return 0.0
     return 0.0
-
-
-def _positive_int(value: object, *, default: int = 0) -> int:
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return max(0, int(value))
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return max(0, int(value.strip()))
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 __all__ = [

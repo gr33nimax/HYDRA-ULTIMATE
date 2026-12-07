@@ -77,8 +77,19 @@ def progress_bar(value: object, *, maximum: object, width: int = 10) -> str:
     return "█" * filled + "░" * (cells - filled)
 
 
+def format_bytes(total: int) -> str:
+    """Format a byte count using compact binary IEC units."""
+    size = float(total)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024.0:
+            return f"{int(size)} B" if unit == "B" else f"{size:.2f} {unit}"
+        size /= 1024.0
+    return f"{size:.2f} PB"
+
+
 __all__ = [
     "format_age",
+    "format_bytes",
     "format_count",
     "format_duration",
     "plural",

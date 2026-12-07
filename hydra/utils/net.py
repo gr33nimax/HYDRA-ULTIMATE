@@ -100,12 +100,6 @@ def detect_arch() -> str:
     return machine
 
 
-def command_exists(cmd: str) -> bool:
-    """Проверяет, доступна ли команда."""
-    import shutil
-    return shutil.which(cmd) is not None
-
-
 # ── Совместимость ──────────────────────────────────────────────────────────
 # Старый код мог импортировать get_public_ip из network.py.
 get_public_ip = public_ip

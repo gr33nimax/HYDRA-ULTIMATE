@@ -264,15 +264,6 @@ def collect_traffic(
     return {user.email: user.traffic_used_bytes for user in state.users}
 
 
-def update_user_traffic(
-    state: AppState,
-    *,
-    protocols: TrafficProtocolAccess,
-) -> None:
-    """Backward-compatible in-memory refresh."""
-    refresh_user_traffic(state, protocols=protocols)
-
-
 def protocol_totals(state: AppState) -> dict[str, int]:
     reports = state.install.get("traffic_report_totals")
     if isinstance(reports, dict):

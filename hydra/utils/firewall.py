@@ -7,11 +7,9 @@ hydra/utils/firewall.py — Менеджер firewall: авто-выбор UFW/i
 
 from __future__ import annotations
 
-import shutil
 import subprocess
 import re
 from contextlib import contextmanager
-from pathlib import Path
 from hydra.utils.commands import DEFAULT_TIMEOUT
 from hydra.core.host import HOST
 

@@ -58,16 +58,15 @@ def probe_handshake_sni(
         with socket_module.create_connection(
             (handshake_sni, 443),
             timeout=timeout,
-        ) as raw:
-            with context.wrap_socket(
-                raw,
-                server_hostname=handshake_sni,
-            ) as tls:
-                if tls.version() != "TLSv1.3":
-                    raise ValueError(
-                        f"SNI {handshake_sni} "
-                        "не согласовал TLS 1.3"
-                    )
+        ) as raw, context.wrap_socket(
+            raw,
+            server_hostname=handshake_sni,
+        ) as tls:
+            if tls.version() != "TLSv1.3":
+                raise ValueError(
+                    f"SNI {handshake_sni} "
+                    "не согласовал TLS 1.3"
+                )
     except ValueError:
         raise
     except (OSError, ssl_module.SSLError) as exc:

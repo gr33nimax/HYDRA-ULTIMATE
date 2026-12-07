@@ -16,7 +16,6 @@ from hydra.contracts import (
     BackupResource,
     ConfigFragment,
     RuntimeRenderContributions,
-    RuntimeSubject,
     validate_fragment,
 )
 from hydra.core.runtime_users import ProtectedRuntimeUser

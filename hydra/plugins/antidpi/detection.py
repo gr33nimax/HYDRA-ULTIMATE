@@ -22,6 +22,7 @@ from hydra.plugins.antidpi.model import (
     get_ban_duration,
     prune_runtime_state,
 )
+from hydra.contracts.coercion import as_int as _as_int
 
 MAX_EVENT_TIME_SKEW = 5.0
 
@@ -109,23 +110,6 @@ class Observation:
     entry: dict
     active_ban: bool
     should_ban: bool
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from untrusted persisted state, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def _evidence_signal(event: dict) -> str:

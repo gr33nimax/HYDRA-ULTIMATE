@@ -14,7 +14,6 @@ import time
 import urllib
 import urllib.error
 import urllib.request
-from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlparse
 
@@ -66,13 +65,6 @@ def _filtered_getaddrinfo(
 _FILTER_LOCK = threading.RLock()
 _FILTER_DEPTH = 0
 _FILTER_PREVIOUS: Any = None
-
-
-def install_address_filter() -> None:
-    """Install the selector once; owning the process mutation in infrastructure."""
-
-    if socket.getaddrinfo is not _filtered_getaddrinfo:
-        socket.getaddrinfo = _filtered_getaddrinfo
 
 
 class _ScopedAddressFilter:

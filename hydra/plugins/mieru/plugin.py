@@ -188,7 +188,6 @@ class MieruPlugin(BasePlugin):
 
     def _get_total_traffic(self) -> int:
         """Считает суммарный трафик на портах Mieru через iptables accounting."""
-        import subprocess
         total_bytes = 0
         for chain in ("INPUT", "OUTPUT"):
             r = HOST.run(
@@ -251,7 +250,6 @@ class MieruPlugin(BasePlugin):
     def connected_clients(self, state: PluginStateAccess | None = None) -> list[dict]:
         """Получает список подключённых клиентов через утилиту ss с группировкой по IP."""
         import shutil
-        import subprocess
         import time
         if not shutil.which("ss"):
             return []
@@ -323,7 +321,6 @@ class MieruPlugin(BasePlugin):
         open_range("tcp", DEFAULT_PORT_START, DEFAULT_PORT_END, "mieru")
         
         # Добавляем iptables правила для подсчёта трафика
-        import subprocess
         self._remove_iptables_rules()
         for p in range(DEFAULT_PORT_START, DEFAULT_PORT_END + 1):
             HOST.run([
@@ -345,7 +342,6 @@ class MieruPlugin(BasePlugin):
     # ═══════════════════════════════════════════════════════════════════
 
     def _remove_iptables_rules(self) -> None:
-        import subprocess
         for chain in ("INPUT", "OUTPUT"):
             r = HOST.run(["iptables", "-S", chain], capture_output=True, text=True)
             if r.returncode != 0:

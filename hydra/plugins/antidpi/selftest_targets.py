@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from hydra.core.state_models import AppState
+from hydra.contracts.coercion import as_int as _as_int
 
 SUPPORTED_PROTOCOLS = ("snell",)
 JOURNAL_UNITS = {
@@ -26,23 +27,6 @@ class Target:
     port: int
     host: str = "127.0.0.1"
     sni: str = ""
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from untrusted plugin config, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def targets(

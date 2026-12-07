@@ -15,7 +15,7 @@ from hydra.plugins.base import (
     HealthResult,
 )
 from hydra.core.state_models import User
-from hydra.utils.crypto import derive_key, derive_hex_key
+from hydra.utils.crypto import derive_hex_key
 from hydra.utils.net import public_ip
 from hydra.utils.tls import resolve_tls_material
 from hydra.plugins.anytls.presets import get_preset

@@ -15,25 +15,9 @@ from hydra.utils.format_ru import (
     format_age,
     format_count,
 )
+from hydra.contracts.coercion import as_int as _as_int
 
 COUNTER_ROWS = 3
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from untrusted projection data, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def _is_false(value: object) -> bool:

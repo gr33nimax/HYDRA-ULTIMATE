@@ -6,7 +6,6 @@ import os
 import platform
 import re
 import shutil
-import subprocess
 import tempfile
 import time
 import urllib.request
@@ -14,15 +13,11 @@ from pathlib import Path
 
 from hydra.contracts import BackupResource
 from hydra.core.host import HOST
-from hydra.core.state_models import User
 from hydra.plugins.base import (
     BasePlugin,
-    ConfigFragment,
     PluginCategory,
     PluginMeta,
-    PluginStatus,
 )
-from hydra.plugins.context import PluginStateAccess
 from hydra.plugins.wdtt import build, lifecycle, observation
 from hydra.plugins.wdtt.call_pool import WdttCallPoolMixin
 from hydra.plugins.wdtt.build import WdttBuildMixin
@@ -56,7 +51,6 @@ from hydra.plugins.wdtt.model import (
     WG_INTERFACE,
     WG_STATS_DIR,
     WdttEnvironment,
-    WdttRuntimeObservation,
 )
 from hydra.plugins.wdtt.observation import WdttObservationMixin
 from hydra.utils import firewall

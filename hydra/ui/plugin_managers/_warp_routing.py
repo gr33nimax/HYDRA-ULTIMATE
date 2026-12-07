@@ -142,7 +142,7 @@ def _menu_category_sources(
     keys = [str(key) for key in category["source_keys"]]
     while True:
         clear()
-        list_targets = _list_targets(ps)
+        _list_targets(ps)
         note = str(category.get("note") or "")
         panel(
             f"🔗 {str(category['label']).upper()}",
@@ -328,7 +328,7 @@ def _menu_routing_rules(
         active_rules = []
 
         # 1. Локальные списки
-        for name in local_lists.keys():
+        for name in local_lists:
             key = f"local:{name}"
             target = str(list_targets.get(key) or "none")
             active_rules.append((key, name + " (локал.)", target))

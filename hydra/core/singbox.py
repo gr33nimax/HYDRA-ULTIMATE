@@ -333,11 +333,6 @@ def write_config(config: dict) -> bool:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
-def _render_service_unit(bin_path: Path) -> str:
-    """Compatibility wrapper for the managed Sing-Box unit renderer."""
-    return singbox_units.render_service_unit(bin_path, SINGBOX_CONFIG)
-
-
 def _service_unit_needs_update() -> bool:
     """Compatibility wrapper for managed unit drift detection."""
     bin_path = _find_singbox()

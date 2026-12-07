@@ -18,6 +18,7 @@ from hydra.plugins.antidpi.labels import (
     source_label,
 )
 from hydra.plugins.antidpi.model import active_bans
+from hydra.contracts.coercion import as_float as _as_float, as_int as _as_int
 
 HISTORY_LIMIT = 200
 COUNTER_LIMIT = 6
@@ -25,40 +26,6 @@ COUNTER_LIMIT = 6
 # and ``subnets`` are written by earlier AntiDPI versions and are not evidence
 # under the contracted contract.
 _DERIVED_KEYS = ("banned", "scores", "history", "subnets")
-
-
-def _as_float(value: object, default: float = 0.0) -> float:
-    """Return a float from caller input, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return float(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return float(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from caller input, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def address_details(data: dict, address: str, *, now: float) -> dict:

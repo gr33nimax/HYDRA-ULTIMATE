@@ -84,4 +84,14 @@ def _unique(values: list[str], path: str) -> None:
         raise ValueError(f"{path} contains duplicate identifiers")
 
 
-__all__ = ["canonical_digest"]
+def unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Decode a JSON object while rejecting duplicate keys."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+__all__ = ["canonical_digest", "unique_json_pairs"]

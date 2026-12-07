@@ -181,7 +181,7 @@ class IPBanPlugin(BasePlugin):
             return False
         try:
             display, kind, cidrs = self._resolve_to_cidrs(raw)
-        except (ValueError, RuntimeError) as e:
+        except (ValueError, RuntimeError):
             return False
         configured = state.network.server_ip if state is not None else ""
         owned = [ipaddress.ip_address(value) for value in host_ip_addresses((configured,))]

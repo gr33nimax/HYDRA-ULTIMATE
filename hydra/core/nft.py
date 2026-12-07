@@ -9,7 +9,7 @@ from hydra.utils.commands import DEFAULT_TIMEOUT
 from hydra.core.host import HOST
 
 if TYPE_CHECKING:
-    from hydra.contracts import ConfigFragment
+    pass
 
 NFT_TABLE = "hydra-tproxy"
 
@@ -160,13 +160,6 @@ def apply_tproxy(fragments: dict, tproxy_port: int = 1081) -> None:
     _run_checked(["nft", "-f", "-"], input=ruleset.encode())
 
     _ensure_policy_routing()
-
-
-def clear_tproxy() -> None:
-    HOST.run(
-        ["nft", "delete", "table", "inet", NFT_TABLE],
-    )
-    _cleanup_policy_routing()
 
 
 def persist() -> None:

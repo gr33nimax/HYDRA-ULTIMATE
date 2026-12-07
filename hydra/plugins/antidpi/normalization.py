@@ -8,7 +8,6 @@ noise or legitimate clients, not a proven probe.
 
 from __future__ import annotations
 
-import ipaddress
 from collections.abc import Callable
 
 from hydra.core.yandex_cdn import contains_peer

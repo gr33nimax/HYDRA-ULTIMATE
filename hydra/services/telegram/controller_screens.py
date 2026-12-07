@@ -13,7 +13,6 @@ from hydra.services.application import ApplicationService
 from hydra.services.telegram import (
     dashboard_lists,
     dashboards,
-    navigation,
     security_actions,
 )
 

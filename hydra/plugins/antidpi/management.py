@@ -19,23 +19,7 @@ from hydra.plugins.antidpi.projection import (
 from hydra.plugins.antidpi.projection import management_projection
 from hydra.plugins.antidpi.state_store import AntiDPIStateCorruptError
 from hydra.plugins.context import PluginStateAccess
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from caller input, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
+from hydra.contracts.coercion import as_int as _as_int
 
 
 def _is_permanent(metadata: object) -> bool:

@@ -9,12 +9,12 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from hydra.core.state_models import AppState
 from hydra.plugins.antidpi.adapters import (
     decode_log_message,
     parse_protocol_line,
 )
 from hydra.utils.commands import CommandError
+from hydra.contracts.coercion import as_int as _as_int
 
 
 def all_journal(
@@ -151,23 +151,6 @@ def capture_event_summary(records: list[dict]) -> list[dict]:
             key=lambda item: (-item[1], item[0]),
         )
     ]
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from untrusted persisted state, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def runtime_delta(before: dict, after: dict) -> dict:

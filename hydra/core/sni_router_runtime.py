@@ -88,12 +88,11 @@ def probe_tls_route(
         with socket.create_connection(
             (address, port),
             timeout=timeout,
-        ) as connection:
-            with context.wrap_socket(
-                connection,
-                server_hostname=normalized,
-            ) as tls:
-                negotiated = tls.selected_alpn_protocol()
+        ) as connection, context.wrap_socket(
+            connection,
+            server_hostname=normalized,
+        ) as tls:
+            negotiated = tls.selected_alpn_protocol()
     except (OSError, ValueError) as exc:
         return False, f"TLS route probe failed for {normalized}: {exc}"
     if negotiated != "h2":

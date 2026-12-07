@@ -6,7 +6,7 @@ import json
 import uuid
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Callable
 
 from hydra.core.state_models import AppState, User, validate_state
 from hydra.core.status import public_user

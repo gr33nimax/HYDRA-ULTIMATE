@@ -4,7 +4,7 @@ hydra/plugins/amneziawg/presets.py — Carrier-пресеты и стратег�
 
 from __future__ import annotations
 import random
-from typing import Optional, Any
+from typing import Any
 from dataclasses import dataclass
 
 

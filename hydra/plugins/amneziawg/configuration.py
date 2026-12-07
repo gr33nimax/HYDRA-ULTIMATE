@@ -13,7 +13,6 @@ from hydra.plugins.base import ConfigFragment
 from hydra.plugins.context import PluginStateAccess
 
 from .constants import (
-    DEFAULT_NETWORK,
     DEFAULT_PORT,
     DEFAULT_PORT_1,
     KNOWN_SUBNETS,

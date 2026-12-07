@@ -10,6 +10,7 @@ from __future__ import annotations
 import ipaddress
 import time
 from collections.abc import Iterable
+from hydra.contracts.coercion import as_float as _as_float, as_int as _as_int
 
 # Progressive ban ladder.  Enforcement no longer consults a score: one proven
 # protocol reject or decoy scan starts the ladder at its first step.
@@ -32,40 +33,6 @@ DEFAULT_TRUSTED_NETWORKS = tuple(
         "fc00::/7",
     )
 )
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from untrusted state, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
-
-
-def _as_float(value: object, default: float = 0.0) -> float:
-    """Return a float from untrusted state, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return float(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return float(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def _is_permanent(metadata: object) -> bool:

@@ -21,6 +21,7 @@ from hydra.core.state_managed_nodes import (
 from hydra.core.state_models import AppState
 from hydra.services.managed_nodes import removal_records
 from hydra.services.managed_nodes.diagnostics import safe_reason as _safe_reason
+from hydra.utils.commands import redact_text
 
 T = TypeVar("T")
 StateReader = Callable[[], AppState]
@@ -474,4 +475,23 @@ class ManagedNodeRecords:
         )
 
 
-__all__ = ["ManagedNodeRecords", "StateReader", "StateUpdater"]
+def notify_operation_step(
+    callback: Callable[[dict[str, str]], None] | None,
+    operation_id: str,
+    step: str,
+    state: str,
+    reason: str = "",
+) -> None:
+    """Safely emit a redacted operation progress event."""
+    if callback is None:
+        return
+    event = {"operation_id": operation_id, "step": step, "state": state}
+    if reason:
+        event["reason"] = redact_text(reason)[:160]
+    try:
+        callback(event)
+    except Exception:
+        return
+
+
+__all__ = ["ManagedNodeRecords", "StateReader", "StateUpdater", "notify_operation_step"]

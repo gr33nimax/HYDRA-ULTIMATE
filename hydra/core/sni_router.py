@@ -205,10 +205,6 @@ def get_quic_owner(
     return _planning.get_quic_owner(state, prospective=prospective)
 
 
-def _has_sub_domain(state: AppState) -> bool:
-    return _planning.has_sub_domain(state)
-
-
 def _collect_backends(state: AppState) -> list[dict]:
     reserved_ports = {
         *_DECOY_HTTP_PORTS.values(),

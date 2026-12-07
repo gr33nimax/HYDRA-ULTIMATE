@@ -15,6 +15,7 @@ from hydra.plugins.antidpi.firewall import FirewallAdapter
 from hydra.plugins.antidpi.firewall_rules import SET_V4, SET_V6
 from hydra.plugins.antidpi.model import ban_duration, expire_bans
 from hydra.plugins.antidpi.state_store import AntiDPIStateStore, lock_state_file
+from hydra.contracts.coercion import as_int as _as_int
 
 # AmneziaWG kernel debug hooks owned by earlier versions.  AntiScan does not
 # observe AmneziaWG at all, so these names survive only to switch the hooks
@@ -29,23 +30,6 @@ AWG_DEBUG_FUNCTIONS = (
 def _is_true(value: object) -> bool:
     """Return True only for the JSON boolean ``true``."""
     return isinstance(value, bool) and value
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from untrusted state, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 class HostCommands(Protocol):

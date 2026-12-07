@@ -6,7 +6,6 @@ from __future__ import annotations
 from hydra.core.host import HOST
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 
@@ -138,10 +137,3 @@ def optimize_nic() -> dict:
     return result
 
 
-def hw_tune_all() -> dict:
-    """Применяет все hardware-оптимизации (sysctl + swap + NIC)."""
-    return {
-        "sysctl": sysctl_apply_idempotent(),
-        "swap": optimize_swap(),
-        "nic": optimize_nic(),
-    }

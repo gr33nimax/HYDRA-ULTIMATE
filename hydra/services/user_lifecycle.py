@@ -20,7 +20,7 @@ from hydra.core.state_models import (
     add_user as append_user,
     find_user,
 )
-from hydra.core.transaction_helpers import state_transaction
+from hydra.core.transaction_helpers import persisted_state_transaction
 from hydra.plugins.base import BasePlugin
 from hydra.plugins.invoker import PluginInvoker
 from hydra.services.configuration import restore_state_in_place
@@ -401,9 +401,10 @@ class UserLifecycleOperations:
         state: AppState,
         snapshot: AppState,
     ) -> ApplyTransaction:
-        return state_transaction(
-            lambda: self._restore_and_save(state, snapshot),
-            lambda: self._reapply_restored_state(state),
+        return persisted_state_transaction(
+            lambda: (restore_state_in_place(state, snapshot), self.save_state(state), None)[2],
+            lambda: self.apply_config(state),
+            self.last_apply_error,
         )
 
     def _commit(self, state: AppState, transaction: ApplyTransaction) -> None:
@@ -417,15 +418,6 @@ class UserLifecycleOperations:
             transaction.rollback(self.log_rollback_error)
             raise RuntimeError("Configuration apply failed; user change was rolled back")
         transaction.commit()
-
-    def _restore_and_save(self, state: AppState, snapshot: AppState) -> None:
-        restore_state_in_place(state, snapshot)
-        self.save_state(state)
-
-    def _reapply_restored_state(self, state: AppState) -> None:
-        if not self.apply_config(state):
-            detail = self.last_apply_error() or "restored configuration apply failed"
-            raise RuntimeError(detail)
 
     def _restore_plugin_identity(
         self,

@@ -6,7 +6,6 @@ from typing import Any
 
 from hydra.services.application import ApplicationService
 from hydra.services.security_notifications import send_admin_notification
-from hydra.services.telegram import dashboards, security_actions
 from hydra.services.telegram.controller_callbacks import (
     AdminBotCallbackMixin,
 )

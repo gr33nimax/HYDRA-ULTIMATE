@@ -74,19 +74,6 @@ class WdttHeadlessMixin:
             raise ValueError("refresh interval must be between 1 and 24 hours")
         raise RuntimeError(_MOVED)
 
-    @staticmethod
-    def headless_creator_status(**_kwargs) -> dict:
-        return {"configured": False, "moved_to": "ApplicationService.headless_creator"}
-
-    @staticmethod
-    def headless_creator_link() -> str:
-        return ""
-
-    @staticmethod
-    def headless_creator_due(**_kwargs) -> bool:
-        return False
-
-
 __all__ = [
     "HEADLESS_MAINTENANCE_TASKS",
     "MAX_REFRESH_INTERVAL",

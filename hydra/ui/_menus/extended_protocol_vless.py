@@ -76,7 +76,6 @@ def _menu_vless(
             if not isinstance(tuning_info, dict):
                 raise ValueError("VLESS XHTTP tuning query returned no data")
             preset_name = str(tuning_info.get("preset", "custom"))
-            preset_display = presets.preset_label(preset_name)
             details = [
                 (
                     "TLS-режим",

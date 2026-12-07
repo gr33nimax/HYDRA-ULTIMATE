@@ -10,6 +10,7 @@ data, so keyboards, views, and routing cannot disagree about it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hydra.contracts.coercion import as_int as _as_int
 
 PAGE_SIZE = 5
 MAX_PAGES = 99
@@ -107,23 +108,6 @@ def address_callback(address: object, origin: str = "antidpi") -> str:
     """Build the payload that opens one address card from a given screen."""
     code = _ORIGIN_BY_SCREEN.get(str(origin), "a")
     return f"{IP_PREFIX}:{code}:{str(address).strip()}"
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from callback payload data, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def parse_address(data: object) -> tuple[str, str]:

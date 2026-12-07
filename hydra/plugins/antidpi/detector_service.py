@@ -23,40 +23,7 @@ from hydra.plugins.antidpi.state_store import (
     AntiDPIStateCorruptError,
     AntiDPIStateStore,
 )
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from untrusted persisted state, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
-
-
-def _as_float(value: object, default: float = 0.0) -> float:
-    """Return a float from untrusted input, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return float(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return float(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
+from hydra.contracts.coercion import as_float as _as_float, as_int as _as_int
 
 
 def _duration_label(duration: int) -> str:

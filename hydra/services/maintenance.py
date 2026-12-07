@@ -68,7 +68,8 @@ def _exception_message(exc: Exception) -> str:
     return exc.__class__.__name__
 
 
-def _action_result(value: Any) -> tuple[bool, str]:
+def action_result(value: Any) -> tuple[bool, str]:
+    """Normalize a plugin maintenance action return value."""
     if isinstance(value, bool):
         return value, ""
     if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], bool):
@@ -159,7 +160,7 @@ class MaintenanceService:
                 forced=forced,
             ):
                 return MaintenanceOutcome(job, "fresh")
-            ok, message = _action_result(
+            ok, message = action_result(
                 self.plugin_actions.execute(
                     job.plugin_name,
                     job.action,

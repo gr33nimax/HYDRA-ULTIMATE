@@ -11,6 +11,7 @@ from hydra.services.maintenance import (
     MaintenanceJob,
     MaintenanceOperations,
     MaintenanceOutcome,
+    action_result as _action_result,
 )
 
 
@@ -96,16 +97,6 @@ def subscription_certificate_renewal(
         return ok, message
 
     return renew
-
-
-def _action_result(value: Any) -> tuple[bool, str]:
-    if isinstance(value, bool):
-        return value, ""
-    if isinstance(value, tuple) and len(value) == 2 and isinstance(value[0], bool):
-        return value[0], str(value[1] or "")
-    if isinstance(value, dict) and isinstance(value.get("ok"), bool):
-        return value["ok"], str(value.get("message") or "")
-    raise TypeError("plugin maintenance action returned an invalid result")
 
 
 def default_sync_operations(

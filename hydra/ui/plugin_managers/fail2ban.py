@@ -8,12 +8,11 @@ import ipaddress
 import json
 import sys
 
-from hydra.core.state_models import AppState, get_protocol
+from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
 from hydra.ui.plugin_managers._facade_bridge import bind_facade
 from hydra.ui.tui import (
-    clear, menu, prompt, confirm, panel, info, success, warn, error,
-    RED, GREEN, YELLOW, CYAN, BOLD, DIM, NC
+    warn
 )
 
 _F2B_LOG = "/var/log/fail2ban.log"
@@ -54,15 +53,6 @@ def _f2b_client(
         )
     except Exception:
         return None
-
-
-def _f2b_reload(app: ApplicationService) -> bool:
-    r = _f2b_client(app, "reload")
-    if r is not None and r.returncode == 0:
-        return True
-    app.admin.restart_unit("fail2ban")
-    app.monitoring.sleep(2)
-    return _f2b_active(app)
 
 
 def _f2b_list_jails(app: ApplicationService) -> list[str]:
@@ -168,17 +158,6 @@ def _f2b_unban_many(
 
 # ── Работа с jail-файлами конфигурации ───────────────────────────────────────
 # ── Селф-контейнед парсинг пользовательского ввода ───────────────────────────
-def _parse_ip(raw: str) -> list[str]:
-    net = ipaddress.ip_address(raw)
-    bits = 32 if net.version == 4 else 128
-    return [f"{net}/{bits}"]
-
-
-def _parse_cidr(raw: str) -> list[str]:
-    net = ipaddress.ip_network(raw, strict=False)
-    return [str(net)]
-
-
 def _parse_range(raw: str) -> list[str]:
     parts = raw.split("-", 1)
     if len(parts) != 2:

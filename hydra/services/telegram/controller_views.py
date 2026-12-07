@@ -153,13 +153,6 @@ class AdminBotViewMixin:
     ) -> None:
         await self.cmd_screen(update, context, name="antidpi")
 
-    async def cmd_antidpi_details(
-        self,
-        update: Update,
-        context: ContextTypes.DEFAULT_TYPE,
-    ) -> None:
-        await self.cmd_screen(update, context, name="antidpi_details")
-
     async def cmd_honeypot(
         self,
         update: Update,

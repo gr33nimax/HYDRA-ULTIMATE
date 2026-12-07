@@ -30,15 +30,12 @@ from hydra.plugins.antidpi.selftest_capture import (
 )
 from hydra.plugins.antidpi.selftest_probes import (
     PAYLOADS,
-    SINGBOX_CLIENT_PROTOCOLS,
     ClientConfigProvider,
     client_environment,
-    free_tcp_port,
     invalid_client_config,
     native_client_probe,
     native_naive_probe,
     probe,
-    socks_trigger,
 )
 from hydra.plugins.antidpi.selftest_report import (
     archive_path,
@@ -50,7 +47,6 @@ from hydra.plugins.antidpi.selftest_report import (
     record_summary,
     redactor,
     relevant_journal_record,
-    secret_values,
     write_selftest_archive,
 )
 from hydra.plugins.antidpi.selftest_targets import (
@@ -59,6 +55,7 @@ from hydra.plugins.antidpi.selftest_targets import (
     Target,
     targets,
 )
+from hydra.contracts.coercion import as_float as _as_float
 
 # Access logs owned by the decoy surfaces AntiScan still inspects.  The Caddy
 # L4 TLS JSON stream is gone with the observations that consumed it.
@@ -100,10 +97,6 @@ def _probe(
     return probe(target, timeout, extra_payloads)
 
 
-def _free_tcp_port() -> int:
-    return free_tcp_port()
-
-
 def _invalid_client_config(
     state: AppState,
     protocol: str,
@@ -117,10 +110,6 @@ def _invalid_client_config(
         listen_port,
         protocols=protocols,
     )
-
-
-def _socks_trigger(port: int) -> str:
-    return socks_trigger(port)
 
 
 def _client_environment() -> dict[str, str]:
@@ -185,10 +174,6 @@ def _new_log_lines(before: dict[Path, int]) -> dict[str, list[str]]:
     return new_log_lines(before)
 
 
-def _secret_values(state: AppState) -> set[str]:
-    return secret_values(state)
-
-
 def _redactor(state: AppState) -> Callable[[str], str]:
     return redactor(state)
 
@@ -222,23 +207,6 @@ def _protocol_report(enabled: bool) -> dict[str, Any]:
             "telegram_delivery": False,
         },
     }
-
-
-def _as_float(value: object, default: float = 0.0) -> float:
-    """Return a float from caller input, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return float(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return float(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def _exercise_protocol(

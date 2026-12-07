@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from hydra.core.apply_transaction import ApplyTransaction
 from hydra.core.state_models import AppState, PluginState
-from hydra.core.transaction_helpers import state_transaction
+from hydra.core.transaction_helpers import persisted_state_transaction
 from hydra.plugins.base import failure_stage
 from hydra.plugins.invoker import PluginInvoker
 from hydra.services.configuration import restore_state_in_place
@@ -240,19 +240,11 @@ class PluginLifecycleOperations:
         state: AppState,
         snapshot: AppState,
     ) -> ApplyTransaction:
-        return state_transaction(
-            lambda: self._restore_and_save(state, snapshot),
-            lambda: self._reapply_restored_state(state),
+        return persisted_state_transaction(
+            lambda: (restore_state_in_place(state, snapshot), self.save_state(state), None)[2],
+            lambda: self.apply_config(state),
+            self.last_apply_error,
         )
-
-    def _restore_and_save(self, state: AppState, snapshot: AppState) -> None:
-        restore_state_in_place(state, snapshot)
-        self.save_state(state)
-
-    def _reapply_restored_state(self, state: AppState) -> None:
-        if not self.apply_config(state):
-            detail = self.last_apply_error() or "restored configuration apply failed"
-            raise RuntimeError(detail)
 
     def _rollback_after_apply_failure(self, transaction: ApplyTransaction) -> None:
         failure = self.last_apply_error()

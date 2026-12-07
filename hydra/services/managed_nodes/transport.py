@@ -10,14 +10,13 @@ import ssl
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
 
+from hydra.contracts.managed_node_common import unique_json_pairs
 from hydra.contracts.managed_node_models import MANAGED_NODE_API_VERSION
 from hydra.services.managed_nodes.agent import ManagedNodeAgent
 from hydra.services.managed_nodes.identity import (
     CertificateIdentityError,
     ManagementIdentity,
-    certificate_fingerprint,
     validate_certificate_identity,
 )
 
@@ -240,7 +239,7 @@ def _read_request(connection: ssl.SSLSocket) -> HttpRequest:
         payload = None
     else:
         try:
-            payload = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_pairs)
+            payload = json.loads(body.decode("utf-8"), object_pairs_hook=unique_json_pairs)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             raise _HttpFailure(400, "request body is not valid JSON") from exc
     return HttpRequest(method, path, payload)
@@ -269,15 +268,6 @@ def _read_exact(connection: socket.socket, size: int, initial: bytes = b"") -> b
             raise _HttpFailure(400, "request body is incomplete")
         chunks.extend(chunk)
     return bytes(chunks)
-
-
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
 
 
 def _send_response(connection: ssl.SSLSocket, status: int, document: object) -> None:

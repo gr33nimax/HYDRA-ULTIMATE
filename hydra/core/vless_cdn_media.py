@@ -25,7 +25,6 @@ from hydra.contracts.vless_cdn import (
     GATE_PORT,
     STREAM_HLS_TIME_DEFAULT,
     STREAM_IDLE_TIMEOUT_DEFAULT,
-    STREAM_LIST_SIZE_DEFAULT,
     as_int,
 )
 from hydra.core import systemd, vless_cdn_stream

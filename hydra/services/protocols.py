@@ -386,20 +386,6 @@ class ProtocolService:
             for task in plugin.meta.capabilities.maintenance_tasks
         ]
 
-    def aggregate_traffic(self, state: AppState, name: str) -> int | None:
-        """Read an optional protocol-wide counter through the plugin boundary."""
-        plugin = self.require(name)
-        reader = getattr(plugin, "total_traffic", None)
-        if not callable(reader):
-            return None
-        value = self.invoker.query(plugin, "total_traffic", state=state)
-        if value is None:
-            return None
-        try:
-            return max(0, int(value))
-        except (TypeError, ValueError):
-            return None
-
     def notify_user_block(self, state: AppState, user) -> list[str]:
         failures: list[str] = []
         for plugin in self.enabled(state):

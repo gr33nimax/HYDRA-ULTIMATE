@@ -25,3 +25,18 @@ def state_transaction(
     transaction.add_rollback("application state", restore_state, priority=20)
     transaction.add_rollback("restored configuration", restore_config, priority=100)
     return transaction
+
+
+def persisted_state_transaction(
+    restore_and_save: Callable[[], None],
+    apply_restored: Callable[[], bool],
+    last_apply_error: Callable[[], str],
+) -> ApplyTransaction:
+    """Create a state transaction that restores persisted state and reapplies config."""
+
+    def _reapply() -> None:
+        if not apply_restored():
+            detail = last_apply_error() or "restored configuration apply failed"
+            raise RuntimeError(detail)
+
+    return state_transaction(restore_and_save, _reapply)

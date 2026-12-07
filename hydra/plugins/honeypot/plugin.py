@@ -9,18 +9,14 @@ import shutil
 import subprocess
 import textwrap
 import time
-from pathlib import Path
 
 from hydra.contracts import BackupResource
 from hydra.core.host import HOST
 from hydra.plugins.base import (
     BasePlugin,
-    ConfigFragment,
     PluginCategory,
     PluginMeta,
-    PluginStatus,
 )
-from hydra.plugins.context import PluginStateAccess
 from hydra.plugins.honeypot import configuration
 from hydra.plugins.honeypot.configuration import (
     HoneypotConfigurationMixin,

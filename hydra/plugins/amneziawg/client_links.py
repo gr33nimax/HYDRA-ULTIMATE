@@ -9,10 +9,8 @@ import struct
 import urllib.parse
 import zlib
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, TYPE_CHECKING
 
-from hydra.core.host import HOST
 from hydra.core.state_models import User
 from hydra.plugins.context import PluginStateAccess
 
@@ -21,7 +19,7 @@ from .constants import (
     OBFUSCATION_KEYS_EXTENDED,
     PROFILE_NETWORKS,
 )
-from .directives import GENERATION_DIRECTIVE_KEYS, canonical_mode
+from .directives import GENERATION_DIRECTIVE_KEYS
 from .endpoints import canonical_generation
 from .keys import public_key
 

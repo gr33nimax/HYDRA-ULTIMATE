@@ -318,7 +318,7 @@ def build_participant_overlay(
     transit_rules: list[CascadeTransitRule] = []
     entry_routes: list[CascadeEntryRoute] = []
     for cascade in namespace.cascades:
-        if cascade.exit_id != participant_id and cascade.entry_id != participant_id:
+        if participant_id not in {cascade.exit_id, cascade.entry_id}:
             continue
         secret = secrets_store.ensure(cascade.id)
         for protocol in cascade.protocols:

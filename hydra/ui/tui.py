@@ -472,11 +472,6 @@ def _bytes_auto(v: int) -> str:
     return f"{v / 1099511627776:.2f} TiB"
 
 
-def _bytes(v: int) -> str:
-    """Форматирует байты в GB (совместимость)."""
-    return f"{v / 1073741824:.2f} GiB"
-
-
 def _bar(value: float, maximum: float, width: int = 18) -> str:
     if maximum <= 0:
         return f"{GREEN}[{'█' * width}{NC}] ∞"

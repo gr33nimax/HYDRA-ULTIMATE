@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from hydra.contracts.vless_cdn import (
@@ -12,6 +12,7 @@ from hydra.contracts.vless_cdn import (
     MEDIA_PLAYLIST_PATH,
     MEDIA_SEGMENT_PATH_PREFIX,
 )
+from hydra.contracts.coercion import as_int as _as_int
 
 Backend = dict[str, Any]
 
@@ -21,27 +22,6 @@ PLAYLIST_CONTENT_TYPE = "application/vnd.apple.mpegurl"
 SEGMENT_CONTENT_TYPE = "video/mp2t"
 PLAYLIST_CACHE_CONTROL = "no-cache"
 SEGMENT_CACHE_CONTROL = "public, max-age=60"
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from rendered plugin config, or ``default``.
-
-    A listener port arrives from plugin configuration, so a malformed value
-    must not abort the whole Caddy document render.
-    """
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def _redirect_server() -> dict[str, Any]:

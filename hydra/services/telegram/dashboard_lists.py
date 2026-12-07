@@ -11,6 +11,7 @@ import html
 import ipaddress
 from dataclasses import dataclass, field
 
+from hydra.contracts.coercion import positive_int as _positive_int
 from hydra.services.application import ApplicationService
 from hydra.services.telegram import navigation
 from hydra.services.telegram.dashboard_common import (
@@ -248,23 +249,6 @@ def _honeypot_line(app: ApplicationService, address: str) -> str:
 def _is_not_false(value: object) -> bool:
     """Return False only for the JSON boolean ``false``."""
     return not (isinstance(value, bool) and not value)
-
-
-def _positive_int(value: object, *, default: int = 0) -> int:
-    """Return a non-negative integer from untrusted state, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return max(0, int(value))
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return max(0, int(value.strip()))
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 __all__ = [

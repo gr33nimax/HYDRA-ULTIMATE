@@ -59,14 +59,6 @@ class CreatorPoolStage:
     previous_room_count: int
 
 
-@dataclass(frozen=True)
-class CreatorSlotStage:
-    slot: int
-    generation: str
-    previous_metadata: dict[str, object]
-    hashes: list[str]
-
-
 class HeadlessCreatorPoolInfrastructureMixin:
     """Blue/green VK creator lifecycle owned outside protocol plugins."""
 

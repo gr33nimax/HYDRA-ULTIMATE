@@ -6,6 +6,7 @@ from collections.abc import Callable
 from hydra.core.state_models import PluginState
 from hydra.plugins.base import PluginStatus
 from hydra.plugins.context import PluginStateAccess
+from hydra.utils.format_ru import format_bytes as _format_bytes
 
 
 def status(
@@ -220,16 +221,3 @@ def total_traffic(state: PluginStateAccess) -> int:
         )
         for user in state.users
     )
-
-
-def _format_bytes(total: int) -> str:
-    size = float(total)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024.0:
-            return (
-                f"{int(size)} B"
-                if unit == "B"
-                else f"{size:.2f} {unit}"
-            )
-        size /= 1024.0
-    return f"{size:.2f} PB"

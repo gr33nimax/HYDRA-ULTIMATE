@@ -132,10 +132,7 @@ def query_primary_geoip(ip: str, service: str) -> str:
             elif service == "IPREGISTRY":
                 val = json.loads(data).get("location", {}).get("country", {}).get("code")
                 return val.upper() if val else "—"
-            elif service == "IPAPI_CO":
-                val = json.loads(data).get("country")
-                return val.upper() if val else "—"
-            elif service == "CLOUDFLARE":
+            elif service in {"IPAPI_CO", "CLOUDFLARE"}:
                 val = json.loads(data).get("country")
                 return val.upper() if val else "—"
             elif service == "IFCONFIG_CO":
@@ -144,10 +141,7 @@ def query_primary_geoip(ip: str, service: str) -> str:
             elif service == "IPAPI_COM":
                 val = json.loads(data).get("countryCode")
                 return val.upper() if val else "—"
-            elif service == "IPWHO_IS":
-                val = json.loads(data).get("country_code")
-                return val.upper() if val else "—"
-            elif service == "IP2LOCATION_IO":
+            elif service in {"IPWHO_IS", "IP2LOCATION_IO"}:
                 val = json.loads(data).get("country_code")
                 return val.upper() if val else "—"
             elif service == "RIPE":
