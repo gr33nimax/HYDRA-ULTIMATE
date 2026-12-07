@@ -231,6 +231,7 @@ def test_tui_upgrade_node_and_offline_forget_and_cascade_actions(monkeypatch):
     monkeypatch.setattr(managed_nodes, "info", lambda msg: messages.append(msg))
     monkeypatch.setattr(managed_nodes, "success", lambda msg: messages.append(msg))
     monkeypatch.setattr(managed_nodes, "panel", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(managed_nodes, "prompt", lambda *_args, **_kwargs: "")
 
     managed_nodes._upgrade_node(view, app)
     app.nodes.upgrade.assert_called_once_with("uk-1", None)
@@ -248,4 +249,53 @@ def test_tui_upgrade_node_and_offline_forget_and_cascade_actions(monkeypatch):
     managed_nodes._cascade_card(cascade, app)
     assert app.nodes.remove_cascade.call_count == 2
     assert app.nodes.remove_cascade.call_args_list[1].kwargs == {"confirmed": True, "force": True}
+
+
+def test_tui_cascade_soft_error_handling_and_exit_filtering(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from hydra.ui._menus import managed_nodes
+
+    definition = NodeDefinition("uk-1", "UK", "203.0.113.4", "root", "dev", "a" * 40, 24443, [], "node/uk-1")
+    view = SimpleNamespace(definition=definition, operation=None)
+    app = MagicMock()
+    app.nodes.list_cascades.return_value = []
+    app.nodes.list.return_value = [view]
+
+    # Case 1: _create_cascade must exclude chosen entry ('base') from exit candidates
+    captured_menus = []
+    errors = []
+    prompts = []
+    choices = iter(["1", "1"])
+
+    def fake_menu(options, header=""):
+        captured_menus.append((header, options))
+        return next(choices)
+
+    app.nodes.cascade_options.return_value = []
+    monkeypatch.setattr(managed_nodes, "menu", fake_menu)
+    monkeypatch.setattr(managed_nodes, "error", lambda msg: errors.append(msg))
+    monkeypatch.setattr(managed_nodes, "prompt", lambda msg="": prompts.append(msg) or "")
+
+    managed_nodes._create_cascade(app, [view])
+    exit_header, exit_options = captured_menus[1]
+    assert exit_header == "ВЫХОД"
+    assert all(desc != "основа" for _key, _label, desc in exit_options)
+    app.nodes.cascade_options.assert_called_once_with("base", "uk-1")
+    assert prompts
+
+    # Case 2: menu_cascades must catch ValueError softly without crashing
+    errors.clear()
+    prompts.clear()
+    menu_choices = iter(["A", "0"])
+    monkeypatch.setattr(managed_nodes, "menu", lambda *_args, **_kwargs: next(menu_choices))
+    monkeypatch.setattr(
+        managed_nodes,
+        "_create_cascade",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError("cascade participants must be different")),
+    )
+    managed_nodes.menu_cascades(app)
+    assert any("Вход и выход каскада должны быть разными серверами" in msg for msg in errors)
+    assert len(prompts) == 1
+
 
