@@ -7,6 +7,7 @@ import io
 import json
 import os
 import tarfile
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -138,15 +139,20 @@ def create_backup(
         destination = destination / _archive_name().name
     if destination.exists():
         raise FileExistsError(f"backup already exists: {destination}")
+    parent_existed = destination.parent.exists()
     destination.parent.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
+    if os.name != "nt" and (not parent_existed or destination.parent == BACKUP_DIR):
         destination.parent.chmod(0o700)
 
     sources = _source_files(active_policy)
     manifest_files: list[dict[str, str | int]] = []
-    temporary = destination.with_name(
-        f".{destination.name}.{os.getpid()}.tmp",
+    temp_fd, temp_name = tempfile.mkstemp(
+        prefix=f".{destination.name}.",
+        suffix=".tmp",
+        dir=destination.parent,
     )
+    os.close(temp_fd)
+    temporary = Path(temp_name)
     try:
         with tarfile.open(temporary, "w:gz") as archive:
             for source, resource in sources:
@@ -294,7 +300,7 @@ def inspect_backup(
                     from hydra.core.state import _validate_raw_state
 
                     _validate_raw_state(json.loads(payload.decode("utf-8")))
-    except (tarfile.TarError, OSError) as exc:
+    except (tarfile.TarError, OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise RestoreError(f"backup archive cannot be read: {exc}") from exc
     return {
         "valid": True,
@@ -303,6 +309,23 @@ def inspect_backup(
         "created_at": manifest.get("created_at", ""),
         "files": sorted(payload_names),
     }
+
+
+def _atomic_restore_bytes(target: Path, payload: bytes, mode: int) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp_fd, temp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".restore",
+        dir=target.parent,
+    )
+    os.close(temp_fd)
+    temporary = Path(temp_name)
+    try:
+        temporary.write_bytes(payload)
+        temporary.chmod(mode)
+        temporary.replace(target)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def restore_backup(
@@ -326,8 +349,12 @@ def restore_backup(
     written: list[Path] = []
     try:
         with tarfile.open(archive_path, "r:gz") as archive:
-            members = {member.name: member for member in _safe_members(archive, active_policy)}
+            safe = _safe_members(archive, active_policy)
+            manifest, members = _read_manifest(archive, safe)
+            expected = _manifest_index(manifest["files"])
             for name in plan["files"]:
+                if name not in members or name not in expected:
+                    raise RestoreError(f"backup manifest mismatch during restore: {name}")
                 target = RESTORE_ROOT / name
                 snapshots[target] = (target.read_bytes(), target.stat().st_mode & 0o777) if target.is_file() else None
                 handle = archive.extractfile(members[name])
@@ -335,19 +362,14 @@ def restore_backup(
                     raise RestoreError(
                         f"backup member cannot be read: {name}",
                     )
-                target.parent.mkdir(parents=True, exist_ok=True)
-                temporary = target.with_name(
-                    f".{target.name}.{os.getpid()}.restore",
-                )
-                try:
-                    temporary.write_bytes(handle.read())
-                    temporary.chmod(
-                        members[name].mode & 0o777 or 0o600,
-                    )
-                    temporary.replace(target)
-                    written.append(target)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                payload = handle.read()
+                item = expected[name]
+                if hashlib.sha256(payload).hexdigest() != item.get("sha256"):
+                    raise RestoreError(f"backup checksum mismatch: {name}")
+                if item.get("bytes") not in (None, len(payload)):
+                    raise RestoreError(f"backup size mismatch: {name}")
+                _atomic_restore_bytes(target, payload, members[name].mode & 0o777 or 0o600)
+                written.append(target)
     except Exception:
         for target in reversed(written):
             previous = snapshots[target]
@@ -355,8 +377,7 @@ def restore_backup(
                 target.unlink(missing_ok=True)
             else:
                 content, mode = previous
-                target.write_bytes(content)
-                target.chmod(mode)
+                _atomic_restore_bytes(target, content, mode)
         raise
     return {
         "ok": True,

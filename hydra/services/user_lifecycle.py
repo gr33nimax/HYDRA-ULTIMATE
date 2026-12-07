@@ -49,7 +49,7 @@ class UserLifecycleOperations:
                     user,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_add(plugin, user, state)
@@ -93,7 +93,7 @@ class UserLifecycleOperations:
                             old_user,
                             state,
                         ),
-                        priority=10 - index,
+                        priority=50 - index,
                     )
                     try:
                         self.invoker.user_remove(plugin, old_user, state)
@@ -110,7 +110,7 @@ class UserLifecycleOperations:
                             old_user,
                             user,
                         ),
-                        priority=10 - index,
+                        priority=50 - index,
                     )
                     try:
                         self.invoker.user_remove(plugin, old_user, state)
@@ -135,7 +135,7 @@ class UserLifecycleOperations:
                     transaction.add_rollback(
                         f"update {user.email} plugin {name}",
                         rollback,
-                        priority=10 - index,
+                        priority=50 - index,
                     )
                     try:
                         if user.blocked and not old_user.blocked:
@@ -168,7 +168,7 @@ class UserLifecycleOperations:
         transaction.add_rollback(
             f"user {user.email} plugin {plugin.meta.name}",
             lambda plugin=plugin, user=user: self.invoker.user_remove(plugin, user, state),
-            priority=10 - index,
+            priority=50 - index,
         )
 
     @staticmethod
@@ -198,7 +198,7 @@ class UserLifecycleOperations:
                     user,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_remove(plugin, user, state)
@@ -213,17 +213,18 @@ class UserLifecycleOperations:
         if not user:
             return
         snapshot = copy.deepcopy(state)
+        previous = copy.deepcopy(user)
         user.blocked = True
         transaction = self._new_transaction(state, snapshot)
         for index, plugin in self._enabled_transports(state):
             transaction.add_rollback(
-                f"block {user.email} plugin {plugin.meta.name}",
+                f"block {previous.email} plugin {plugin.meta.name}",
                 lambda plugin=plugin: self.invoker.user_add(
                     plugin,
-                    user,
+                    previous,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_block(plugin, user, state)
@@ -237,17 +238,18 @@ class UserLifecycleOperations:
         if not user:
             return
         snapshot = copy.deepcopy(state)
+        previous = copy.deepcopy(user)
         user.blocked = False
         transaction = self._new_transaction(state, snapshot)
         for index, plugin in self._enabled_transports(state):
             transaction.add_rollback(
-                f"unblock {user.email} plugin {plugin.meta.name}",
+                f"unblock {previous.email} plugin {plugin.meta.name}",
                 lambda plugin=plugin: self.invoker.user_block(
                     plugin,
-                    user,
+                    previous,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_add(plugin, user, state)
@@ -287,7 +289,7 @@ class UserLifecycleOperations:
                     previous,
                     renamed,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_remove(plugin, previous, state)
@@ -319,18 +321,29 @@ class UserLifecycleOperations:
         if was_enabled == enabled:
             return
         snapshot = copy.deepcopy(state)
+        previous = copy.deepcopy(user)
+        transaction = self._new_transaction(state, snapshot)
         if enabled:
             user.disabled_protocols.remove(name)
             if not user.blocked:
                 plugin = next(plugin for _, plugin in self._enabled_transports(state) if plugin.meta.name == name)
+                transaction.add_rollback(
+                    f"user_protocol {previous.email} plugin {plugin.meta.name}",
+                    lambda plugin=plugin: self.invoker.user_remove(
+                        plugin,
+                        previous,
+                        state,
+                    ),
+                    priority=50,
+                )
                 try:
                     self.invoker.user_add(plugin, user, state)
                 except Exception:
-                    self._restore_and_save(state, snapshot)
+                    transaction.rollback(self.log_rollback_error)
                     raise
         else:
             user.disabled_protocols.append(name)
-        self._commit(state, self._new_transaction(state, snapshot))
+        self._commit(state, transaction)
 
     def set_device_limit(
         self,
@@ -344,16 +357,21 @@ class UserLifecycleOperations:
         user = find_user(state, email)
         if not user:
             raise ValueError(f"User {email} not found")
-        if not isinstance(limit, int) or limit < 0:
+        if type(limit) is not int or limit < 0:
             raise ValueError("Device limit must be a non-negative integer")
 
+        snapshot = copy.deepcopy(state)
         user.device_limit = limit
         if reset:
             user.devices.clear()
             state.install.setdefault("_device_binding_resets", []).append(
                 user.uuid,
             )
-        self.save_state(state)
+        try:
+            self.save_state(state)
+        except Exception:
+            restore_state_in_place(state, snapshot)
+            raise
 
     def rotate_hydrabox_key(self, state: AppState, email: str) -> None:
         """Atomically replace the private key, invalidating every old link."""

@@ -15,13 +15,13 @@ def state_transaction(
 ) -> ApplyTransaction:
     """Create the canonical state/config rollback skeleton.
 
-    Lifecycle operations may add plugin-specific rollback actions around this
-    skeleton, but state restoration always precedes configuration re-apply.
-    ``ApplyTransaction`` still enforces at-most-once execution and priority
-    ordering.
+    Lifecycle operations register plugin rollbacks between ``restore_state``
+    (priority 20) and ``restore_config`` (priority 100) so plugin hooks observe
+    the restored ``AppState`` before configuration is re-applied. Pre-state
+    rollbacks (< 20) still run first if explicitly requested.
     """
     transaction = ApplyTransaction()
     transaction.advance("apply")
     transaction.add_rollback("application state", restore_state, priority=20)
-    transaction.add_rollback("restored configuration", restore_config, priority=30)
+    transaction.add_rollback("restored configuration", restore_config, priority=100)
     return transaction

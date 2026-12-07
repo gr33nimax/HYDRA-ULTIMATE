@@ -423,6 +423,31 @@ def test_iptables_close_uses_owner_comment():
     ]
 
 
+def test_ufw_close_matches_exact_port_and_raises_on_failure():
+    from hydra.utils import firewall
+
+    numbered = MagicMock(
+        returncode=0,
+        stdout=(
+            "[ 1] 1443/tcp ALLOW IN Anywhere # hydra\n"
+            "[ 2] 443/tcp ALLOW IN Anywhere # hydra\n"
+        ),
+    )
+    ok = MagicMock(returncode=0)
+    with patch.object(firewall, "_run", side_effect=[numbered, ok]) as run:
+        firewall._ufw_close("tcp", 443, 443, "hydra")
+
+    assert run.call_args_list[1].args[0] == ["ufw", "--force", "delete", "2"]
+
+    failed = MagicMock(returncode=1, stderr="Permission denied", stdout="")
+    with patch.object(firewall, "is_ufw_active", return_value=False), \
+         patch.object(firewall, "_ipt_rule_exists", return_value=False), \
+         patch.object(firewall, "_run", return_value=failed):
+        with pytest.raises(RuntimeError, match="iptables open failed"):
+            firewall.open_tcp(443, "hydra")
+
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  net
 # ══════════════════════════════════════════════════════════════════════════════

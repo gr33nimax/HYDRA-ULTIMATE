@@ -625,3 +625,32 @@ def test_rebuild_runs_caddy_l4_with_only_sub_domain():
         mock_cfg.with_suffix.return_value.write_text.assert_called_once()
         mock_cfg.with_suffix.return_value.replace.assert_called_once_with(mock_cfg)
         mock_run.assert_any_call(["systemctl", "reload-or-restart", "caddy-l4"], capture_output=True)
+
+
+def test_rollback_runtime_restores_binary_before_single_restart(tmp_path):
+    from types import SimpleNamespace
+    from hydra.core.sni_router_reconcile import _rollback_runtime
+    from hydra.core.sni_router_runtime_models import RuntimeBackup
+
+    events: list[str] = []
+    cfg_path = tmp_path / "caddy.json"
+    settings = SimpleNamespace(
+        caddy_config=cfg_path,
+        caddy_service_name="caddy-l4",
+    )
+    backup = RuntimeBackup(
+        config=b"{}",
+        caddy_unit=None,
+        source_unit=None,
+        relay_unit=None,
+        source_transparency=False,
+    )
+    host = MagicMock()
+    host.run.side_effect = lambda cmd, **_kw: events.append(f"run:{' '.join(cmd)}") or MagicMock(returncode=0)
+    ops = SimpleNamespace(restore_binary=lambda: events.append("restore_binary"))
+
+    with patch("hydra.core.sni_router_reconcile._restore_routing_units", side_effect=lambda *_a: events.append("restore_units")):
+        _rollback_runtime(settings, host, ops, backup, upgraded_binary=True)
+
+    assert events == ["restore_units", "restore_binary", "run:systemctl restart caddy-l4"]
+

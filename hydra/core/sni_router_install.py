@@ -106,18 +106,20 @@ def ensure_modern_go(
     print(
         f"  Компилятор Go {settings.go_version} не найден: скачиваю официальную сборку Go {settings.go_version}..."
     )
-    go_tar = Path(f"/tmp/hydra-go-{os.getpid()}.tar.gz")
     from hydra.utils.net import detect_arch
 
     architecture = detect_arch()
     go_arch = architecture if architecture in ("amd64", "arm64") else "amd64"
     go_filename = f"go{settings.go_version}.linux-{go_arch}.tar.gz"
     go_url = f"https://go.dev/dl/{go_filename}"
+    download_dir = Path(tempfile.mkdtemp(prefix="hydra-go-dl-", dir="/tmp"))
+    go_tar = download_dir / go_filename
 
     from hydra.utils.downloader import download
 
     digest = official_digest(go_filename)
     if not digest:
+        shutil.rmtree(download_dir, ignore_errors=True)
         print("  Не удалось получить контрольную сумму официального Go из go.dev")
         return False
     # A slow link is not a broken host: the toolchain is about 70 MB and the shared download
@@ -132,10 +134,12 @@ def ensure_modern_go(
         if attempt < 3:
             time.sleep(5)
     if not downloaded:
+        shutil.rmtree(download_dir, ignore_errors=True)
         return False
 
     free_bytes = shutil.disk_usage("/tmp").free
     if free_bytes < GO_UNPACK_REQUIRED_BYTES:
+        shutil.rmtree(download_dir, ignore_errors=True)
         print(
             "  Недостаточно места в /tmp для распаковки Go: нужно около "
             f"{GO_UNPACK_REQUIRED_BYTES // (1024 * 1024)} МБ, свободно "
@@ -176,7 +180,7 @@ def ensure_modern_go(
         print(f"  Не удалось распаковать Go: {exc}")
         _restore_previous_go(backup_go, current_go)
     finally:
-        go_tar.unlink(missing_ok=True)
+        shutil.rmtree(download_dir, ignore_errors=True)
         shutil.rmtree(extract_root, ignore_errors=True)
     return False
 
@@ -213,23 +217,25 @@ def _ensure_xcaddy_binary(
         from hydra.utils.downloader import download_github_asset, extract_tarball
         from hydra.utils.net import detect_arch
 
-        xcaddy_tar = Path("/tmp/xcaddy.tar.gz")
+        xcaddy_dir = Path(tempfile.mkdtemp(prefix="hydra-xcaddy-", dir="/tmp"))
+        xcaddy_tar = xcaddy_dir / "xcaddy.tar.gz"
         print("  Скачиваю готовый xcaddy с GitHub...")
-        if download_github_asset(
-            "caddyserver/xcaddy",
-            f"linux_{detect_arch()}.tar.gz",
-            xcaddy_tar,
-        ):
-            try:
-                extract_tarball(xcaddy_tar, Path(f"{go_path}/bin"))
-                os.chmod(xcaddy_binary, 0o755)
-                print("  xcaddy распакован.")
-            except Exception as exc:
-                print(f"  Не удалось распаковать xcaddy: {exc}")
-            finally:
-                xcaddy_tar.unlink(missing_ok=True)
-        else:
-            print("  Не удалось скачать готовый xcaddy.")
+        try:
+            if download_github_asset(
+                "caddyserver/xcaddy",
+                f"linux_{detect_arch()}.tar.gz",
+                xcaddy_tar,
+            ):
+                try:
+                    extract_tarball(xcaddy_tar, Path(f"{go_path}/bin"))
+                    os.chmod(xcaddy_binary, 0o755)
+                    print("  xcaddy распакован.")
+                except Exception as exc:
+                    print(f"  Не удалось распаковать xcaddy: {exc}")
+            else:
+                print("  Не удалось скачать готовый xcaddy.")
+        finally:
+            shutil.rmtree(xcaddy_dir, ignore_errors=True)
 
     if not os.path.exists(xcaddy_binary):
         # The pinned archive could not be fetched, so this fallback builds whatever the module

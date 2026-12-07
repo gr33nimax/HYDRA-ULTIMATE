@@ -55,7 +55,7 @@ class PluginLifecycleOperations:
                     self.lifecycle_result(plugin, "uninstall"),
                     f"Plugin {name} cleanup failed",
                 ),
-                priority=10,
+                priority=50,
             )
         protocol = self.get_protocol(state, name)
         try:
@@ -88,7 +88,7 @@ class PluginLifecycleOperations:
             transaction.add_rollback(
                 f"plugin {name}.on_enable",
                 lambda: self.lifecycle_result(plugin, "enable", state),
-                priority=10,
+                priority=50,
             )
         if was_installed:
             transaction.add_rollback(
@@ -97,7 +97,7 @@ class PluginLifecycleOperations:
                     self.lifecycle_result(plugin, "install"),
                     f"Plugin {name} reinstall failed",
                 ),
-                priority=5,
+                priority=40,
             )
         try:
             uninstalled = self.lifecycle_result(plugin, "uninstall")
@@ -138,17 +138,18 @@ class PluginLifecycleOperations:
         if not self.uninstall(state, name):
             return False
 
+        reinstalled_ok = False
         transaction = self._new_transaction(state, snapshot)
         transaction.add_rollback(
             f"plugin {name}.install",
-            lambda: self._restore_plugin_install(state, name, plugin),
-            priority=5,
+            lambda: self._restore_plugin_install(state, name, plugin, already_installed=reinstalled_ok),
+            priority=40,
         )
         if was_enabled:
             transaction.add_rollback(
                 f"plugin {name}.on_enable",
                 lambda: self.lifecycle_result(plugin, "enable", state),
-                priority=10,
+                priority=50,
             )
 
         try:
@@ -160,6 +161,7 @@ class PluginLifecycleOperations:
             if not self.install(state, name):
                 transaction.rollback(self.log_rollback_error)
                 return False
+            reinstalled_ok = True
             if was_enabled and not self.enable(state, name):
                 transaction.rollback(self.log_rollback_error)
                 return False
@@ -175,13 +177,13 @@ class PluginLifecycleOperations:
             return False
         snapshot = copy.deepcopy(state)
         transaction = self._new_transaction(state, snapshot)
-        transaction.add_rollback(
-            f"plugin {name}.on_disable",
-            lambda: self.lifecycle_result(plugin, "disable", state),
-            priority=10,
-        )
         try:
             self.prepare_enable(state, name)
+            transaction.add_rollback(
+                f"plugin {name}.on_disable",
+                lambda: self.lifecycle_result(plugin, "disable", state),
+                priority=50,
+            )
             self.lifecycle_result(plugin, "enable", state)
             protocol = self.get_protocol(state, name)
             protocol.enabled = True
@@ -217,7 +219,7 @@ class PluginLifecycleOperations:
         transaction.add_rollback(
             f"plugin {name}.on_enable",
             lambda: self.lifecycle_result(plugin, "enable", state),
-            priority=10,
+            priority=50,
         )
         try:
             protocol = self.get_protocol(state, name)
@@ -257,8 +259,16 @@ class PluginLifecycleOperations:
         transaction.rollback(self.log_rollback_error)
         self.set_apply_error(failure)
 
-    def _restore_plugin_install(self, state: AppState, name: str, plugin: Any) -> None:
-        if self.get_protocol(state, name).installed:
+    def _restore_plugin_install(
+        self,
+        state: AppState,
+        name: str,
+        plugin: Any,
+        *,
+        already_installed: bool = False,
+    ) -> None:
+        del state
+        if already_installed:
             return
         self._require_success(
             self.lifecycle_result(plugin, "install"),

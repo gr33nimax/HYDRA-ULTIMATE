@@ -23,7 +23,15 @@ from hydra.core.host import HOST
 
 def _run(cmd: list[str], capture: bool = True) -> subprocess.CompletedProcess:
     """Выполнить команду, вернуть CompletedProcess."""
-    return HOST.run(cmd, timeout=DEFAULT_TIMEOUT, text=True)
+    return HOST.run(cmd, capture_output=capture, timeout=DEFAULT_TIMEOUT, text=True)
+
+
+def _run_checked(cmd: list[str], error_context: str) -> subprocess.CompletedProcess:
+    result = _run(cmd, capture=True)
+    if isinstance(result.returncode, int) and result.returncode != 0:
+        detail = ((result.stderr or "") or (result.stdout or "")).strip()
+        raise RuntimeError(f"{error_context}: {detail}" if detail else error_context)
+    return result
 
 
 def _ipt_rule_exists(table: str, chain: str, spec: list[str]) -> bool:
@@ -46,36 +54,39 @@ def is_ufw_active() -> bool:
     if not HOST.which("ufw"):
         return False
     r = _run(["ufw", "status"], capture=True)
-    return "status: active" in r.stdout.lower()
+    return isinstance(r.returncode, int) and r.returncode == 0 and "status: active" in (r.stdout or "").lower()
 
 
 def _ufw_open(proto: str, port_start: int, port_end: int, comment: str) -> None:
     """Открывает порты через UFW."""
     proto = proto.lower()
-    if port_start == port_end:
-        _run(["ufw", "allow", f"{port_start}/{proto}", "comment", comment])
-    else:
-        _run(["ufw", "allow", f"{port_start}:{port_end}/{proto}", "comment", comment])
+    port_spec = f"{port_start}/{proto}" if port_start == port_end else f"{port_start}:{port_end}/{proto}"
+    _run_checked(
+        ["ufw", "allow", port_spec, "comment", comment],
+        f"UFW allow failed for {port_spec}",
+    )
 
 
 def _ufw_close(proto: str, port_start: int, port_end: int, comment: str | None = None) -> None:
     """Закрывает порты через UFW."""
     proto = proto.lower()
+    port_spec = f"{port_start}/{proto}" if port_start == port_end else f"{port_start}:{port_end}/{proto}"
     if comment:
-        status = _run(["ufw", "status", "numbered"])
+        status = _run_checked(["ufw", "status", "numbered"], "UFW status failed")
+        port_pattern = re.compile(rf"(?:^|\s){re.escape(port_spec)}(?:\s|$)")
+        comment_pattern = re.compile(rf"#\s*{re.escape(comment)}(?:\s|$)")
         numbers = []
-        for line in status.stdout.splitlines():
+        for line in (status.stdout or "").splitlines():
             match = re.match(r"^\[\s*(\d+)\]", line.strip())
-            port_spec = f"{port_start}/{proto}" if port_start == port_end else f"{port_start}:{port_end}/{proto}"
-            if match and port_spec in line and f"# {comment}" in line:
+            if match and port_pattern.search(line) and comment_pattern.search(line):
                 numbers.append(int(match.group(1)))
         for number in sorted(numbers, reverse=True):
-            _run(["ufw", "--force", "delete", str(number)])
+            _run_checked(
+                ["ufw", "--force", "delete", str(number)],
+                f"UFW delete rule #{number} failed",
+            )
         return
-    if port_start == port_end:
-        _run(["ufw", "delete", "allow", f"{port_start}/{proto}"])
-    else:
-        _run(["ufw", "delete", "allow", f"{port_start}:{port_end}/{proto}"])
+    _run_checked(["ufw", "delete", "allow", port_spec], f"UFW delete failed for {port_spec}")
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -86,36 +97,29 @@ def _ufw_close(proto: str, port_start: int, port_end: int, comment: str | None =
 def _ipt_open(proto: str, port_start: int, port_end: int, comment: str) -> None:
     """Открывает порты через iptables INPUT."""
     proto = proto.lower()
-    comment_spec = ["-m", "comment", "--comment", comment]
-    if port_start == port_end:
-        spec = ["-p", proto, "--dport", str(port_start), "-j", "ACCEPT"] + comment_spec
-        if not _ipt_rule_exists("filter", "INPUT", spec):
-            _run(["iptables", "-t", "filter", "-I", "INPUT", "1"] + spec)
-    else:
-        spec = ["-p", proto, "--dport", f"{port_start}:{port_end}", "-j", "ACCEPT"] + comment_spec
-        if not _ipt_rule_exists("filter", "INPUT", spec):
-            _run(["iptables", "-t", "filter", "-I", "INPUT", "1"] + spec)
+    dport = str(port_start) if port_start == port_end else f"{port_start}:{port_end}"
+    spec = ["-p", proto, "--dport", dport, "-j", "ACCEPT", "-m", "comment", "--comment", comment]
+    if not _ipt_rule_exists("filter", "INPUT", spec):
+        _run_checked(
+            ["iptables", "-t", "filter", "-I", "INPUT", "1"] + spec,
+            f"iptables open failed for {proto}/{dport}",
+        )
 
 
 def _ipt_close(proto: str, port_start: int, port_end: int, comment: str | None = None) -> None:
     """Закрывает порты через iptables INPUT."""
     proto = proto.lower()
-    if port_start == port_end:
-        for _ in range(5):
-            spec = ["-p", proto, "--dport", str(port_start), "-j", "ACCEPT"]
-            if comment:
-                spec += ["-m", "comment", "--comment", comment]
-            if not _ipt_rule_exists("filter", "INPUT", spec):
-                break
-            _run(["iptables", "-t", "filter", "-D", "INPUT"] + spec)
-    else:
-        for _ in range(5):
-            spec = ["-p", proto, "--dport", f"{port_start}:{port_end}", "-j", "ACCEPT"]
-            if comment:
-                spec += ["-m", "comment", "--comment", comment]
-            if not _ipt_rule_exists("filter", "INPUT", spec):
-                break
-            _run(["iptables", "-t", "filter", "-D", "INPUT"] + spec)
+    dport = str(port_start) if port_start == port_end else f"{port_start}:{port_end}"
+    spec = ["-p", proto, "--dport", dport, "-j", "ACCEPT"]
+    if comment:
+        spec += ["-m", "comment", "--comment", comment]
+    for _ in range(5):
+        if not _ipt_rule_exists("filter", "INPUT", spec):
+            break
+        _run_checked(
+            ["iptables", "-t", "filter", "-D", "INPUT"] + spec,
+            f"iptables close failed for {proto}/{dport}",
+        )
 
 
 # ══════════════════════════════════════════════════════════════════════════════

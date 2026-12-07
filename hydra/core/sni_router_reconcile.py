@@ -293,14 +293,10 @@ def _rollback_runtime(
 ) -> None:
     try:
         _restore_config(settings.caddy_config, backup.config)
-        host.run(
-            ["systemctl", "restart", settings.caddy_service_name],
-            capture_output=True,
-        )
-    finally:
         _restore_routing_units(settings, host, operations, backup)
         if upgraded_binary:
             operations.restore_binary()
+    finally:
         if backup.config is not None:
             host.run(
                 ["systemctl", "restart", settings.caddy_service_name],

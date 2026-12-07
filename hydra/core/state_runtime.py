@@ -97,7 +97,7 @@ def merge_runtime_state(
         if target_epoch > latest_epoch:
             new_resets.add(user.uuid)
             continue
-        reset = latest_epoch > 0
+        reset = latest_epoch > target_epoch
         user.traffic_used_bytes = (
             int(current.traffic_used_bytes)
             if reset

@@ -221,6 +221,7 @@ def test_naive_menu_switches_uot_off_after_the_warning():
         patch("hydra.ui._menus.plugin_settings.menu", return_value="5"),
         patch("hydra.ui._menus.naive_uot_setting.confirm", return_value=True) as ask,
         patch("hydra.ui._menus.naive_uot_setting.prompt", return_value=""),
+        patch("hydra.ui._menus.plugin_settings.prompt", return_value=""),
     ):
         _menu_naive(state, object(), app)
 
