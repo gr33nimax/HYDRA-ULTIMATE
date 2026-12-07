@@ -4,14 +4,12 @@ from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState, PluginState
 from hydra.services.application import ApplicationService
+from hydra.ui.plugin_managers._warp_local_lists import _menu_manage_local_list_items, _menu_rules_lists
 from hydra.ui.plugin_managers._warp_menu import (
     _dispatch,
     _options,
     _status_lines,
 )
-from hydra.ui.plugin_managers._facade_bridge import bind_facade
-from hydra.ui.plugin_managers import warp as warp_facade
-from hydra.ui.plugin_managers._warp_local_lists import _menu_manage_local_list_items, _menu_rules_lists
 from hydra.ui.plugin_managers._warp_profiles import _menu_geo_profiles
 from hydra.ui.plugin_managers._warp_routing import (
     _category_row,
@@ -46,8 +44,7 @@ def test_failed_apply_restores_deleted_local_list_and_target():
     state = AppState(protocols={"warp": ps})
     app = SimpleNamespace(admin=SimpleNamespace(save_state=MagicMock()), apply=MagicMock(return_value=False))
     with (
-        bind_facade(warp_facade),
-        patch.object(warp_facade, "_external_sources", return_value={}),
+        patch("hydra.ui.plugin_managers._warp_local_lists._external_sources", return_value={}),
         patch("hydra.ui.plugin_managers._warp_local_lists.menu", side_effect=["3", "1", "0"]),
         patch("hydra.ui.plugin_managers._warp_local_lists.confirm", return_value=True),
         patch("hydra.ui.plugin_managers._warp_local_lists.prompt"),
@@ -72,7 +69,6 @@ def test_failed_apply_restores_local_list_before_next_edit():
     state = AppState(protocols={"warp": ps})
     app = SimpleNamespace(admin=SimpleNamespace(save_state=MagicMock()), apply=MagicMock(return_value=False))
     with (
-        bind_facade(warp_facade),
         patch("hydra.ui.plugin_managers._warp_local_lists.menu", side_effect=["1", "0"]),
         patch("hydra.ui.plugin_managers._warp_local_lists.prompt", side_effect=["new.example.com", ""]),
         patch("hydra.ui.plugin_managers._warp_local_lists.panel"),
@@ -92,10 +88,8 @@ def test_relay_with_active_routes_cannot_be_deleted_and_silently_sent_direct():
         plugin_action=MagicMock(), apply=MagicMock(return_value=True), admin=SimpleNamespace(save_state=MagicMock())
     )
     with (
-        bind_facade(warp_facade),
-        patch.object(
-            warp_facade,
-            "_warp_observation",
+        patch(
+            "hydra.ui.plugin_managers._warp_profiles._warp_observation",
             return_value={
                 "profile_directory": "/tmp",
                 "profiles": [{"name": "finland"}],
@@ -114,7 +108,7 @@ def test_relay_with_active_routes_cannot_be_deleted_and_silently_sent_direct():
 
 
 def test_route_picker_has_only_destinations_and_cancel():
-    with bind_facade(warp_facade), patch("hydra.ui.plugin_managers._warp_routing.menu", return_value="3") as menu:
+    with patch("hydra.ui.plugin_managers._warp_routing.menu", return_value="3") as menu:
         assert _choose_target(["direct", "warp"], "route") is None
     assert [option[1] for option in menu.call_args.args[0]] == ["direct", "warp", "Отмена"]
 
@@ -191,7 +185,7 @@ def test_options_offer_the_normal_plugin_lifecycle():
 def test_masque_menu_is_reachable_from_warp_manager():
     state = AppState(protocols={"warp": PluginState(installed=True)})
     app = _app()
-    with bind_facade(warp_facade), patch.object(warp_facade, "_menu_masque") as picker:
+    with patch("hydra.ui.plugin_managers._warp_menu._menu_masque") as picker:
         _dispatch("4", state, app, state.protocols["warp"], _status(installed=True), ["direct", "warp"])
     picker.assert_called_once_with(state, app)
 

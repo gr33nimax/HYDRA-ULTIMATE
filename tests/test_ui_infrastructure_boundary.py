@@ -11,7 +11,6 @@ UI_BOUNDARY = (
     ROOT / "hydra" / "ui" / "_menus" / "users.py",
     ROOT / "hydra" / "ui" / "_menus" / "telegram.py",
     ROOT / "hydra" / "ui" / "_menus" / "monitoring.py",
-    ROOT / "hydra" / "ui" / "_diagnostics" / "collectors.py",
     ROOT / "hydra" / "ui" / "_diagnostics" / "report.py",
     ROOT / "hydra" / "ui" / "_diagnostics" / "render.py",
 )
@@ -174,7 +173,8 @@ def test_ui_does_not_use_the_process_global_plugin_invoker() -> None:
 def test_diagnostics_is_a_thin_compatibility_facade() -> None:
     facade = ROOT / "hydra" / "ui" / "diagnostics.py"
     assert len(facade.read_text(encoding="utf-8").splitlines()) < 300
-    for name in ("collectors.py", "report.py", "render.py"):
+    assert not (ROOT / "hydra" / "ui" / "_diagnostics" / "collectors.py").exists()
+    for name in ("report.py", "render.py"):
         assert (ROOT / "hydra" / "ui" / "_diagnostics" / name).is_file()
 
 

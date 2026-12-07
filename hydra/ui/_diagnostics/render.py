@@ -7,14 +7,14 @@ from hydra.services.system_monitoring_compatibility import (
     monitoring_from_application,
 )
 from hydra.ui.tui import clear, error, kv, menu, panel, prompt, title
-from hydra.ui._diagnostics.collectors import (
-    run_function_with_spinner,
+from hydra.ui._diagnostics.censorship_checks import test_censorcheck
+from hydra.ui._diagnostics.network_checks import test_ip_region
+from hydra.ui._diagnostics.performance_checks import (
     test_bench_speedtest,
-    test_censorcheck,
     test_cpu_sysbench,
-    test_ip_region,
     test_iperf3_ru,
 )
+from hydra.ui._diagnostics.system_checks import run_function_with_spinner
 from hydra.ui._diagnostics.report import run_diagnostics_report
 
 

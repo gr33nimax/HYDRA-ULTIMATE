@@ -8,24 +8,30 @@ from hydra.services.diagnostic_compatibility import (
 )
 from hydra.services.diagnostics import diagnostic_scope
 from hydra.ui import tui as _tui
-from hydra.ui._diagnostics import collectors as _collectors
-from hydra.ui._diagnostics import render as _render
-from hydra.ui._diagnostics import report as _report
+from hydra.ui._diagnostics import (
+    censorship_checks as _censorship,
+    network_checks as _network,
+    performance_checks as _performance,
+    render as _render,
+    report as _report,
+    system_checks as _system,
+)
 
-DEFAULT_TIMEOUT = _collectors.DEFAULT_TIMEOUT
-_thread_local = _collectors._thread_local
-original_getaddrinfo = _collectors.original_getaddrinfo
+DEFAULT_TIMEOUT = _system.DEFAULT_TIMEOUT
+_thread_local = _system._thread_local
+original_getaddrinfo = _system.original_getaddrinfo
 
-DPI_BLOCKED_SITES = _collectors.DPI_BLOCKED_SITES
-GEO_BLOCKED_SITES = _collectors.GEO_BLOCKED_SITES
-GEOBLOCK_INSPECT_DOMAINS = _collectors.GEOBLOCK_INSPECT_DOMAINS
-RKN_STUB_IPS = _collectors.RKN_STUB_IPS
+DPI_BLOCKED_SITES = _censorship.DPI_BLOCKED_SITES
+GEO_BLOCKED_SITES = _censorship.GEO_BLOCKED_SITES
+GEOBLOCK_INSPECT_DOMAINS = _censorship.GEOBLOCK_INSPECT_DOMAINS
+RKN_STUB_IPS = _censorship.RKN_STUB_IPS
 
-for _name in (
+_TUI_NAMES = (
     "clear", "title", "info", "success", "warn", "error", "menu", "prompt",
     "panel", "kv", "confirm", "_bytes_auto", "_bar", "_ok", "GREEN", "CYAN",
     "YELLOW", "RED", "BOLD", "DIM", "WHITE", "NC", "PANEL_W",
-):
+)
+for _name in _TUI_NAMES:
     globals()[_name] = getattr(_tui, _name)
 
 
@@ -35,37 +41,28 @@ def _application(app: ApplicationService | None = None) -> ApplicationService:
     return app
 
 
-_COLLECTOR_NAMES = (
-    "filtered_getaddrinfo",
-    "check_system_ipv6",
-    "ensure_packages",
-    "_command_argv",
-    "run_with_spinner",
-    "run_function_with_spinner",
-    "run_streaming_cmd",
-    "run_direct_cmd",
-    "make_http_request",
-    "get_ip_address",
-    "query_primary_geoip",
-    "check_custom_service",
-    "check_domain_censor",
-    "run_censorcheck_python",
-    "classify_censor_status",
-    "test_ip_region",
-    "is_port_listening",
-    "get_reality_sni",
-    "run_tspu_radar",
-    "test_censorcheck",
-    "test_iperf3_ru",
-    "test_cpu_sysbench",
-    "run_parallel_pings",
-    "run_http_speed",
-    "test_bench_speedtest",
-)
-_COLLECTOR_IMPLS = {
-    name: getattr(_collectors, name)
-    for name in _COLLECTOR_NAMES
+_ROUTES = {
+    "filtered_getaddrinfo": _system, "check_system_ipv6": _system,
+    "ensure_packages": _system, "_command_argv": _system,
+    "run_with_spinner": _system, "run_function_with_spinner": _system,
+    "run_streaming_cmd": _system, "run_direct_cmd": _system,
+    "make_http_request": _network, "get_ip_address": _network,
+    "query_primary_geoip": _network, "check_custom_service": _network,
+    "test_ip_region": _network, "check_domain_censor": _censorship,
+    "run_censorcheck_python": _censorship, "classify_censor_status": _censorship,
+    "is_port_listening": _censorship, "get_reality_sni": _censorship,
+    "run_tspu_radar": _censorship, "test_censorcheck": _censorship,
+    "test_iperf3_ru": _performance, "test_cpu_sysbench": _performance,
+    "run_parallel_pings": _performance, "run_http_speed": _performance,
+    "test_bench_speedtest": _performance,
 }
+_IMPLEMENTATIONS = {name: getattr(module, name) for name, module in _ROUTES.items()}
+_MODULES = tuple(dict.fromkeys(_ROUTES.values()))
+_PATCHABLE_NAMES = (
+    *_ROUTES, "DEFAULT_TIMEOUT", "_thread_local", "original_getaddrinfo",
+    "DPI_BLOCKED_SITES", "GEO_BLOCKED_SITES", "GEOBLOCK_INSPECT_DOMAINS",
+    "RKN_STUB_IPS", *_TUI_NAMES,
+)
 _APP_COLLECTORS = {
     "ensure_packages",
     "run_with_spinner",
@@ -80,17 +77,10 @@ _APP_COLLECTORS = {
 
 def _bind_collectors() -> None:
     facade = globals()
-    for name in _COLLECTOR_NAMES:
-        setattr(_collectors, name, facade[name])
-    for name in (
-        "DEFAULT_TIMEOUT", "original_getaddrinfo", "clear", "title", "info",
-        "success", "warn", "error", "menu", "prompt", "panel", "kv",
-        "confirm", "_bytes_auto", "_bar", "_ok", "GREEN", "CYAN", "YELLOW",
-        "RED", "BOLD", "DIM", "WHITE", "NC", "PANEL_W",
-        "DPI_BLOCKED_SITES", "GEO_BLOCKED_SITES",
-        "GEOBLOCK_INSPECT_DOMAINS", "RKN_STUB_IPS",
-    ):
-        setattr(_collectors, name, facade[name])
+    for module in _MODULES:
+        for name in _PATCHABLE_NAMES:
+            if name in facade and hasattr(module, name):
+                setattr(module, name, facade[name])
 
 
 def _call_collector(
@@ -100,7 +90,7 @@ def _call_collector(
     **kwargs,
 ):
     _bind_collectors()
-    implementation = _COLLECTOR_IMPLS[name]
+    implementation = _IMPLEMENTATIONS[name]
     if name in _APP_COLLECTORS:
         application = _application(app)
         with diagnostic_scope(operations_from_application(application)):

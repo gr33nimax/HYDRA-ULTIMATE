@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from hydra.core.state_models import AppState, PluginState
 from hydra.services.application import ApplicationService
-from hydra.ui.plugin_managers._facade_bridge import facade
+from hydra.ui.plugin_managers._warp_local_lists import _menu_rules_lists
+from hydra.ui.plugin_managers._warp_masque import _menu_masque
+from hydra.ui.plugin_managers._warp_profiles import _menu_geo_profiles
+from hydra.ui.plugin_managers._warp_routing import _menu_routing_rules
+from hydra.ui.plugin_managers._warp_shared import (
+    _external_sources,
+    _show_diagnostic_info,
+    _warp_observation,
+)
 from hydra.ui.tui import (
     BOLD,
     CYAN,
@@ -27,7 +35,7 @@ from hydra.ui.tui import (
 
 def _runtime(app: ApplicationService):
     status = app.protocols.status("warp")
-    observation = facade._warp_observation(app)
+    observation = _warp_observation(app)
     profile_rows = observation.get("profiles", [])
     profiles = sorted(str(row["name"]) for row in profile_rows if isinstance(row, dict) and row.get("name"))
     destinations = [
@@ -39,7 +47,7 @@ def _runtime(app: ApplicationService):
         status,
         profiles,
         destinations,
-        facade._external_sources(app),
+        _external_sources(app),
     )
 
 
@@ -216,7 +224,7 @@ def _toggle(
         error(
             "Ошибка при выключении WARP." if status.enabled else "Ошибка при включении WARP.",
         )
-        facade._show_diagnostic_info(app)
+        _show_diagnostic_info(app)
     prompt("Нажмите Enter для продолжения")
 
 
@@ -237,7 +245,7 @@ def _update_external_rules(
             info("Применяю новые правила в Sing-Box...")
             if not app.apply(state):
                 error("Ошибка применения нового конфига.")
-                facade._show_diagnostic_info(app)
+                _show_diagnostic_info(app)
     else:
         error(message)
     prompt("Нажмите Enter для продолжения")
@@ -257,18 +265,18 @@ def _dispatch(
         else:
             _install(state, app)
     elif choice == "2" and status.installed:
-        facade._menu_rules_lists(state, plugin_state, app)
+        _menu_rules_lists(state, plugin_state, app)
     elif choice == "3" and status.installed:
-        facade._menu_routing_rules(
+        _menu_routing_rules(
             state,
             plugin_state,
             destinations,
             app,
         )
     elif choice == "4" and status.installed:
-        facade._menu_masque(state, app)
+        _menu_masque(state, app)
     elif choice == "5" and status.installed:
-        facade._menu_geo_profiles(state, plugin_state, app)
+        _menu_geo_profiles(state, plugin_state, app)
     elif choice == "6" and status.installed:
         _update_external_rules(state, app, plugin_state)
     elif choice == "8" and status.installed:

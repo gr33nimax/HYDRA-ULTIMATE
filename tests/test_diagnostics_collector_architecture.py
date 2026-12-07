@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from hydra.ui import diagnostics
 from hydra.ui._diagnostics import censorship_checks
-from hydra.ui._diagnostics import collectors
 from hydra.ui._diagnostics import network_checks
 from hydra.ui._diagnostics import performance_checks
 from hydra.ui._diagnostics import system_checks
@@ -70,10 +70,7 @@ def _tree(name: str) -> ast.Module:
 
 
 def test_collector_layers_stay_within_size_budgets() -> None:
-    facade_lines = (DIAGNOSTICS / "collectors.py").read_text(
-        encoding="utf-8",
-    ).splitlines()
-    assert len(facade_lines) < 250
+    assert not (DIAGNOSTICS / "collectors.py").exists()
 
     for path in DIAGNOSTICS.glob("*.py"):
         if path.name == "__init__.py":
@@ -107,12 +104,12 @@ def test_every_extracted_collector_is_routed_without_orphans() -> None:
 
     actual_routes = {
         name: module.__name__.rsplit(".", 1)[-1]
-        for name, module in collectors._ROUTES.items()
+        for name, module in diagnostics._ROUTES.items()
     }
     assert actual_routes == expected_routes
 
     for name, owner in expected_routes.items():
-        assert collectors._IMPLEMENTATIONS[name].__module__ == (
+        assert diagnostics._IMPLEMENTATIONS[name].__module__ == (
             f"hydra.ui._diagnostics.{owner}"
         )
 
@@ -138,8 +135,8 @@ def test_facade_delegates_to_each_cohesive_module(
         calls.append(received)
         return sentinel
 
-    monkeypatch.setitem(collectors._IMPLEMENTATIONS, name, implementation)
-    assert getattr(collectors, name)(*args) is sentinel
+    monkeypatch.setitem(diagnostics._IMPLEMENTATIONS, name, implementation)
+    assert getattr(diagnostics, name)(*args) is sentinel
     assert calls == [args]
 
 
@@ -155,7 +152,7 @@ def test_extracted_collectors_do_not_bypass_the_application_port() -> None:
         "hydra.ui._diagnostics.collectors",
     }
 
-    for name in (*ROLE_MODULES, *SUPPORT_MODULES, "collectors"):
+    for name in (*ROLE_MODULES, *SUPPORT_MODULES):
         tree = _tree(name)
         imported: set[str] = set()
         for node in ast.walk(tree):
@@ -171,8 +168,7 @@ def test_extracted_collectors_do_not_bypass_the_application_port() -> None:
                 assert node.id != "production_application"
 
         assert imported.isdisjoint(forbidden_imports)
-        if name != "collectors":
-            assert imported.isdisjoint(forbidden_facades)
+        assert imported.isdisjoint(forbidden_facades)
 
 
 def test_diagnostic_support_modules_only_point_downward() -> None:

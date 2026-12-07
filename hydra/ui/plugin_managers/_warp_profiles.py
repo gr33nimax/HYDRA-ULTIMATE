@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
-from hydra.ui.plugin_managers._facade_bridge import facade
+from hydra.ui.plugin_managers._warp_shared import (
+    _menu_number,
+    _show_diagnostic_info,
+    _warp_observation,
+)
 from hydra.ui.tui import (
     BLUE,
     BOLD,
@@ -32,7 +36,7 @@ def _menu_geo_profiles(
 ) -> None:
     while True:
         clear()
-        observation = facade._warp_observation(app)
+        observation = _warp_observation(app)
         profile_directory = str(observation.get("profile_directory", ""))
         profile_rows = sorted(
             (row for row in observation.get("profiles", []) if isinstance(row, dict) and row.get("name")),
@@ -92,10 +96,9 @@ def _menu_geo_profiles(
             opts_prof.append(("0", "Назад", ""))
 
             p_choice = menu(opts_prof, "ВЫБЕРИТЕ ПРОФИЛЬ ДЛЯ УДАЛЕНИЯ")
-            index = facade._menu_number(p_choice)
+            index = _menu_number(p_choice)
             if index is None:
                 continue
-
             idx = index - 1
             if 0 <= idx < len(profiles):
                 name = profiles[idx]
@@ -114,7 +117,7 @@ def _menu_geo_profiles(
                         info("Обновляю конфигурацию Sing-Box...")
                         if not app.apply(state):
                             error("Ошибка применения нового конфига.")
-                            facade._show_diagnostic_info(app)
+                            _show_diagnostic_info(app)
                 prompt("Нажмите Enter для продолжения")
 
         elif choice == "2":

@@ -7,7 +7,13 @@ import re
 
 from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
-from hydra.ui.plugin_managers._facade_bridge import facade
+from hydra.ui.plugin_managers._warp_routing import _menu_external_sources_toggle
+from hydra.ui.plugin_managers._warp_shared import (
+    _external_sources,
+    _menu_number,
+    _valid_domain,
+    _valid_ip_or_cidr,
+)
 from hydra.ui.tui import (
     BOLD,
     CYAN,
@@ -34,7 +40,7 @@ def _menu_rules_lists(
         clear()
         local_lists = ps.config.setdefault("local_lists", {})
         list_targets = ps.config.setdefault("list_targets", {})
-        external_sources = facade._external_sources(app)
+        external_sources = _external_sources(app)
 
         status_lines = [
             f"  {BOLD}Пользовательские локальные списки:{NC}",
@@ -107,7 +113,7 @@ def _menu_rules_lists(
             opts_l.append(("0", "Назад", ""))
 
             l_choice = menu(opts_l, "ВЫБЕРИТЕ СПИСОК")
-            idx = facade._menu_number(l_choice)
+            idx = _menu_number(l_choice)
             if idx is None:
                 continue
 
@@ -128,7 +134,7 @@ def _menu_rules_lists(
             opts_l.append(("0", "Назад", ""))
 
             l_choice = menu(opts_l, "ВЫБЕРИТЕ СПИСОК ДЛЯ УДАЛЕНИЯ")
-            idx = facade._menu_number(l_choice)
+            idx = _menu_number(l_choice)
             if idx is None:
                 continue
 
@@ -157,7 +163,7 @@ def _menu_rules_lists(
                 prompt("Нажмите Enter")
 
         elif choice == "4":
-            facade._menu_external_sources_toggle(state, ps, app)
+            _menu_external_sources_toggle(state, ps, app)
 
 
 def _save_local_change(state: AppState, ps, app: ApplicationService, route: dict, before: dict) -> bool:
@@ -216,7 +222,7 @@ def _menu_manage_local_list_items(
             tokens = [t.strip().lower() for t in raw.replace(",", " ").split() if t.strip()]
             added = 0
             for t in tokens:
-                if not facade._valid_domain(t):
+                if not _valid_domain(t):
                     warn(f"Некорректный формат домена: '{t}' (пропущено)")
                     continue
                 if t not in domains:
@@ -248,7 +254,7 @@ def _menu_manage_local_list_items(
             tokens = [t.strip().lower() for t in raw.replace(",", " ").split() if t.strip()]
             removed = 0
             for t in tokens:
-                index = facade._menu_number(t)
+                index = _menu_number(t)
                 if index is not None:
                     idx = index - 1
                     if 0 <= idx < len(domains):
@@ -274,7 +280,7 @@ def _menu_manage_local_list_items(
             tokens = [t.strip().lower() for t in raw.replace(",", " ").split() if t.strip()]
             added = 0
             for t in tokens:
-                if not facade._valid_ip_or_cidr(t):
+                if not _valid_ip_or_cidr(t):
                     warn(f"Некорректный IP или CIDR: '{t}' (пропущено)")
                     continue
                 if t not in ips:
@@ -306,7 +312,7 @@ def _menu_manage_local_list_items(
             tokens = [t.strip().lower() for t in raw.replace(",", " ").split() if t.strip()]
             removed = 0
             for t in tokens:
-                index = facade._menu_number(t)
+                index = _menu_number(t)
                 if index is not None:
                     idx = index - 1
                     if 0 <= idx < len(ips):

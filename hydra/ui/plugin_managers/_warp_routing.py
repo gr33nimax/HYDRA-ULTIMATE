@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
-from hydra.ui.plugin_managers._facade_bridge import facade
+from hydra.ui.plugin_managers._warp_shared import (
+    _commit_route_target,
+    _commit_route_targets,
+    _external_sources,
+    _menu_number,
+    _show_diagnostic_info,
+    _warp_catalog,
+    _warp_observation,
+)
 from hydra.ui.tui import (
     BOLD,
     CYAN,
@@ -43,7 +51,7 @@ def _local_lists(ps) -> dict:
 
 
 def _destinations(app: ApplicationService) -> list[str]:
-    observation = facade._warp_observation(app)
+    observation = _warp_observation(app)
     destinations = ["direct", "warp"]
     for name in sorted(
         str(row["name"]) for row in observation.get("profiles", []) if isinstance(row, dict) and row.get("name")
@@ -59,7 +67,7 @@ def _choose_target(destinations: list[str], title: str) -> str | None:
         for index, destination in enumerate(destinations, start=1)
     ]
     options.append(("0", "Отмена", ""))
-    index = facade._menu_number(menu(options, title))
+    index = _menu_number(menu(options, title))
     if index is None:
         return None
     if 1 <= index <= len(destinations):
@@ -80,7 +88,7 @@ def _apply_target(
         info("Скачиваю списки правил...")
     if ps.enabled:
         info("Применяю конфигурацию в Sing-Box...")
-    ok, message = facade._commit_route_targets(state, ps, keys, target, app)
+    ok, message = _commit_route_targets(state, ps, keys, target, app)
     if ok:
         success(
             f"{label}: маршрут снят." if target == "none" else f"{label} направлен на {target}!",
@@ -88,7 +96,7 @@ def _apply_target(
     else:
         error(message)
         if ps.enabled:
-            facade._show_diagnostic_info(app)
+            _show_diagnostic_info(app)
 
 
 def _counts(category: dict) -> tuple[int, int]:
@@ -257,7 +265,7 @@ def _menu_category_source_list(
             query = ""
             page = 0
             continue
-        index = facade._menu_number(raw)
+        index = _menu_number(raw)
         if index is not None:
             if not start + 1 <= index <= start + len(chunk):
                 continue
@@ -282,7 +290,7 @@ def _menu_external_sources_toggle(
 ) -> None:
     while True:
         clear()
-        categories = facade._warp_catalog(
+        categories = _warp_catalog(
             app,
             list_targets=_list_targets(ps),
             local_lists=_local_lists(ps),
@@ -304,7 +312,7 @@ def _menu_external_sources_toggle(
         choice = menu(options, "КАТЕГОРИИ СПИСКОВ")
         if choice == "0":
             return
-        index = facade._menu_number(choice)
+        index = _menu_number(choice)
         if index is None or not 1 <= index <= len(categories):
             continue
         _menu_category_sources(state, ps, app, categories[index - 1])
@@ -321,7 +329,7 @@ def _menu_routing_rules(
         clear()
         list_targets = _list_targets(ps)
         local_lists = _local_lists(ps)
-        external_sources = facade._external_sources(app)
+        external_sources = _external_sources(app)
 
         status_lines = [f"  {BOLD}Текущее сопоставление списков и точек выхода:{NC}", "  " + "─" * 60]
 
@@ -356,7 +364,7 @@ def _menu_routing_rules(
         if choice == "0":
             break
 
-        index = facade._menu_number(choice)
+        index = _menu_number(choice)
         if index is None or not 1 <= index <= len(active_rules):
             continue
         key, display_name, _current = active_rules[index - 1]
@@ -371,7 +379,7 @@ def _menu_routing_rules(
             info("Скачиваю список правил...")
         if ps.enabled:
             info("Применяю конфигурацию в Sing-Box...")
-        ok, msg = facade._commit_route_target(
+        ok, msg = _commit_route_target(
             state,
             ps,
             key,
@@ -387,5 +395,5 @@ def _menu_routing_rules(
         else:
             error(msg)
             if ps.enabled:
-                facade._show_diagnostic_info(app)
+                _show_diagnostic_info(app)
         prompt("Нажмите Enter для продолжения")
