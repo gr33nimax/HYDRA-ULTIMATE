@@ -5,6 +5,9 @@ import copy
 from dataclasses import asdict, dataclass
 from typing import Protocol
 
+from datetime import datetime, timezone
+
+from hydra.core.singbox_upgrade import newer_release_available
 from hydra.core.state_kernel_models import (
     DEFAULT_KERNEL_CHANNEL,
     KERNEL_HYDRACORE,
@@ -51,6 +54,15 @@ class KernelSwitchResult:
         return payload
 
 
+@dataclass(frozen=True)
+class KernelUpdateCheckResult:
+    ok: bool
+    current_version: str = ""
+    latest_version: str = ""
+    update_available: bool = False
+    message: str = ""
+
+
 class PreparedKernelSwitch(Protocol):
     runtime: KernelRuntimeStatus
 
@@ -61,6 +73,8 @@ class PreparedKernelSwitch(Protocol):
 class KernelRuntimeOperations(Protocol):
     def inspect(self) -> KernelRuntimeStatus: ...
 
+    def latest_release(self, provider: str, channel: str) -> str: ...
+
     def prepare_switch(
         self,
         provider: str,
@@ -70,6 +84,8 @@ class KernelRuntimeOperations(Protocol):
 
 class KernelOperations(Protocol):
     def status(self, state: AppState) -> KernelStatus: ...
+
+    def check_updates(self, state: AppState) -> KernelUpdateCheckResult: ...
 
     def switch(
         self,
@@ -98,6 +114,41 @@ class KernelService:
                 not runtime.installed
                 or runtime.provider != state.kernel.provider
             ),
+        )
+
+    def check_updates(self, state: AppState) -> KernelUpdateCheckResult:
+        runtime = self._runtime.inspect()
+        try:
+            latest = self._runtime.latest_release(
+                state.kernel.provider,
+                state.kernel.channel,
+            )
+        except Exception as exc:
+            detail = str(exc) or exc.__class__.__name__
+            return KernelUpdateCheckResult(
+                ok=False,
+                current_version=runtime.version,
+                message=detail,
+            )
+        if not latest or latest == "unknown":
+            return KernelUpdateCheckResult(
+                ok=False,
+                current_version=runtime.version,
+                message="Не удалось получить последний релиз с GitHub",
+            )
+        update_available = bool(
+            runtime.installed
+            and newer_release_available(runtime.version, latest),
+        )
+        state.install["singbox_last_update_check"] = datetime.now(timezone.utc).isoformat()
+        state.install["singbox_latest_version"] = latest
+        state.install["singbox_update_available"] = update_available
+        self._save_state(state)
+        return KernelUpdateCheckResult(
+            ok=True,
+            current_version=runtime.version,
+            latest_version=latest,
+            update_available=update_available,
         )
 
     def switch(
@@ -161,6 +212,10 @@ class UnavailableKernelOperations:
         del state
         raise RuntimeError("kernel operations are not configured")
 
+    def check_updates(self, state: AppState) -> KernelUpdateCheckResult:
+        del state
+        raise RuntimeError("kernel operations are not configured")
+
     def switch(self, state: AppState, provider: str, **kwargs) -> KernelSwitchResult:
         del state, provider, kwargs
         raise RuntimeError("kernel operations are not configured")
@@ -173,6 +228,7 @@ __all__ = [
     "KernelService",
     "KernelStatus",
     "KernelSwitchResult",
+    "KernelUpdateCheckResult",
     "PreparedKernelSwitch",
     "UnavailableKernelOperations",
 ]

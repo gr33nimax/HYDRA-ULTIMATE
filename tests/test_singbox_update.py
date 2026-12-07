@@ -54,6 +54,11 @@ def test_parse_version():
         is False
     )
     assert newer_release_available(None, "v1.13.16-extended-hydracore.7") is False
+    assert newer_release_available("hydracore-sbe-1.14.0", "hydracore-sbe-1.14.0-rc-1") is False
+    assert newer_release_available("hydracore-sbe-1.14.0", "hydracore-sbe-1.14.0-debug-1") is False
+    assert newer_release_available("hydracore-sbe-1.14.0-debug-1", "hydracore-sbe-1.14.0-rc-1") is True
+    assert newer_release_available("hydracore-sbe-1.14.0-rc-1", "hydracore-sbe-1.14.0") is True
+    assert newer_release_available("1.14.0-extended-2.7.1-hydracore.12", "hydracore-sbe-1.14.0") is True
 
 
 def test_get_version_accepts_hydracore_v_prefixed_token(tmp_path) -> None:

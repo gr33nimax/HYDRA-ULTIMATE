@@ -32,15 +32,7 @@ BINDER_SPECS: dict[
     tuple[ModuleType, tuple[str, ...], tuple[ModuleType, ...]],
 ] = {
     "_root_menus": (root, COMMON_TUI, ()),
-    "_core_menus": (
-        core,
-        COMMON_TUI + (
-            "_apply_error_text",
-            "_apply_network_tuning_menu",
-            "_rollback_network_tuning_menu",
-        ),
-        (),
-    ),
+    "_core_menus": (core, COMMON_TUI, ()),
     "_protocol_menus": (
         protocols,
         COMMON_TUI + (
@@ -144,11 +136,7 @@ BINDER_SPECS: dict[
 }
 FORWARD_GROUPS = {
     "_root_menus": ("_sys_info",),
-    "_core_menus": (
-        "_apply_network_tuning_menu",
-        "_rollback_network_tuning_menu",
-        "menu_core",
-    ),
+    "_core_menus": ("menu_core",),
     "_protocol_menus": (
         "_menu_hysteria2_settings",
         "_menu_snell_settings",

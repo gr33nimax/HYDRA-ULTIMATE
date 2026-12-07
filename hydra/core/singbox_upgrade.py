@@ -46,9 +46,47 @@ def parse_version(value: str | None) -> tuple[int, ...]:
         return (0,)
 
 
+_PRERELEASE_RC_PATTERN = re.compile(r"-rc-(\d+)")
+_PRERELEASE_DEBUG_PATTERN = re.compile(r"-debug[.-](\d+)")
+_PRERELEASE_GENERIC_PATTERN = re.compile(r"-(?:alpha|beta|pre)[.-]?(\d*)")
+
+
+def _normalize_version_value(value: str | None) -> str:
+    if not value:
+        return ""
+    text = value.strip()
+    token = version_token(text)
+    return token or text.removeprefix("v")
+
+
+def _hydracore_release_key(value: str) -> tuple[int, int, int, int, int, int, int] | None:
+    rank = core_capability_rank(value)
+    if rank is None:
+        return None
+    if match := _PRERELEASE_RC_PATTERN.search(value):
+        stability = (1, 2, int(match.group(1)))
+    elif match := _PRERELEASE_DEBUG_PATTERN.search(value):
+        stability = (1, 1, int(match.group(1)))
+    elif match := _PRERELEASE_GENERIC_PATTERN.search(value):
+        stability = (1, 0, int(match.group(1) or 0))
+    else:
+        stability = (2, 0, 0)
+    return (*rank, *stability)
+
+
 def newer_release_available(current: str | None, latest: str | None) -> bool:
     """Return true only when both versions are known and latest is newer."""
-    return bool(current and latest and parse_version(latest) > parse_version(current))
+    if not current or not latest:
+        return False
+    current_token = _normalize_version_value(current)
+    latest_token = _normalize_version_value(latest)
+    if not current_token or not latest_token or current_token == latest_token:
+        return False
+    current_key = _hydracore_release_key(current_token)
+    latest_key = _hydracore_release_key(latest_token)
+    if current_key is not None and latest_key is not None:
+        return latest_key > current_key
+    return parse_version(latest_token) > parse_version(current_token)
 
 
 # Capability gates were written against the legacy naming, which carried both the
