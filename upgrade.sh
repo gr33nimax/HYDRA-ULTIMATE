@@ -92,6 +92,8 @@ summary_row() {
 support_reminder() {
     printf '\n  %sПоддержать разработку:%s %shttps://web.tribute.tg/d/QHN%s\n' \
         "$UI_DIM" "$UI_RESET" "$UI_CYAN" "$UI_RESET"
+    printf '  %sКанал и обновления:%s    %shttps://t.me/hydraucb%s\n' \
+        "$UI_DIM" "$UI_RESET" "$UI_CYAN" "$UI_RESET"
 }
 
 if [[ "${HYDRA_UPDATER_LAUNCHED:-0}" != "1" ]]; then

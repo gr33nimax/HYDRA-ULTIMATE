@@ -533,8 +533,10 @@ def test_main_keyboard_callback_payloads_fit_telegram_limit():
     callbacks: list[Any] = [
         button.callback_data for row in keyboard.inline_keyboard for button in row if button.callback_data
     ]
+    urls = [getattr(button, "url", None) for row in keyboard.inline_keyboard for button in row if getattr(button, "url", None)]
     assert {"view:system", "view:antidpi", "view:honeypot", "view:fail2ban", "view:notifications"} <= set(callbacks)
     assert all(len(value.encode("utf-8")) <= 64 for value in callbacks)
+    assert {"https://web.tribute.tg/d/QHN", "https://t.me/hydraucb"} <= set(urls)
 
 
 def test_honeypot_notification_is_separate_category(application):

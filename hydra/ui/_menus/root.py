@@ -165,12 +165,13 @@ def run_main_menu(
                 ),
                 ("8", "🛠️  Тестирование и отладка", "Диагностика VPS"),
                 ("9", "🌍 Ноды", "Установка, протоколы и подписки"),
-                ("0", "🚪 Выход", ""),
+                ("0", "🚪 Выход", "Канал: t.me/hydraucb · Поддержать: web.tribute.tg/d/QHN"),
             ],
             "ГЛАВНОЕ МЕНЮ",
         )
         if choice == "0":
             print(f"\n{GREEN}До свидания! 👋{NC}")
+            print(f"{DIM}Канал: https://t.me/hydraucb · Поддержать разработку: https://web.tribute.tg/d/QHN{NC}")
             return
         callback = {
             "1": deps.core,
