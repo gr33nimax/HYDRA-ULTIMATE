@@ -14,7 +14,7 @@
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-lightgrey.svg?style=flat-square)](https://ubuntu.com/)
 [![Telegram](https://img.shields.io/badge/Telegram-hydraucb-26A5E4.svg?style=flat-square)](https://t.me/hydraucb)
 [![Sponsor](https://img.shields.io/badge/Sponsor-Tribute-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://web.tribute.tg/d/QHN)
-[![CI](https://github.com/gr33nimax/HYDRA-ULTIMATE/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/gr33nimax/HYDRA-ULTIMATE/actions/workflows/ci.yml)
+[![CI](https://github.com/gr33nimax/HYDRA-ULTIMATE/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gr33nimax/HYDRA-ULTIMATE/actions/workflows/ci.yml)
 
 [Что вы получаете](#что-вы-получаете) ·
 [Протоколы](#протоколы-и-модули) ·
@@ -57,8 +57,7 @@ Sing-Box, Caddy L4 и nftables — производная от него. При�
 </table>
 
 > [!IMPORTANT]
-> `3.0.1` — текущая версия ветки `dev`. Это канал разработки и
-> активного бета-тестирования.
+> `3.0.1` — текущая версия ветки `main`.
 > Для рабочей эксплуатации используйте чистый Ubuntu 22.04+ или Debian 12+ и
 > обязательно настройте резервное копирование.
 
@@ -121,7 +120,7 @@ Sing-Box, Caddy L4 и nftables — производная от него. При�
 Требования к ресурсам VPS и состав установки — [UPGRADE.md](docs/UPGRADE.md).
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gr33nimax/HYDRA-ULTIMATE/dev/bootstrap.sh | sudo env HYDRA_REF=dev bash
+curl -fsSL https://raw.githubusercontent.com/gr33nimax/HYDRA-ULTIMATE/main/bootstrap.sh | sudo bash
 ```
 
 Установщик ставит зависимости, проверенное ядро Hydracore и изолированное
@@ -148,7 +147,7 @@ hydra check                # валидация и предпросмотр из
 > вручную через `git pull`.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/gr33nimax/HYDRA-ULTIMATE/dev/updater.sh | sudo env HYDRA_REF=dev bash
+curl -fsSL https://raw.githubusercontent.com/gr33nimax/HYDRA-ULTIMATE/main/updater.sh | sudo bash
 ```
 
 Updater фиксирует точный commit ветки, собирает новую версию отдельно от рабочей,
