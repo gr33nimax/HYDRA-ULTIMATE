@@ -41,12 +41,7 @@ def _tuning_status(app: ApplicationService) -> bool | None:
 
 
 def _install_or_switch_kernel(
-    state: AppState,
-    app: ApplicationService,
-    *,
-    channel: str,
-    force: bool,
-    status_label: str,
+    state: AppState, app: ApplicationService, *, channel: str, force: bool, status_label: str,
 ) -> None:
     info(f"{status_label} ({state.kernel.provider}, канал {channel})...")
     try:
@@ -153,7 +148,7 @@ def _network_tuning_menu(app: ApplicationService, tuning_applied: bool | None) -
         panel("Сетевая оптимизация", [kv("Профиль:", status_label)])
         choice = menu(
             [
-                ("1", "🚀 Применить / переприменить профиль", "BBR/FQ, TCP/UDP-буферы и очереди"),
+                ("1", "🚀 Применить профиль", "Включить или обновить BBR/FQ и буферы TCP/UDP"),
                 ("2", "↩️  Откатить оптимизацию", "Восстановить параметры до первого применения"),
                 ("0", "↩ Назад", ""),
             ],
@@ -189,7 +184,15 @@ def _system_check_menu(state: AppState, app: ApplicationService) -> None:
     tls_mux = changes.get("tls_mux", {})
     if isinstance(tls_mux, dict):
         mux_ok = bool(tls_mux.get("ok", tls_mux.get("valid", True)))
-        lines.append(kv("SNI-роутер:", f"{_ok(mux_ok)}  {'требуется' if tls_mux.get('required') else 'не требуется'}"))
+        if not tls_mux.get("required"):
+            mux_detail = "не используется"
+        elif mux_ok:
+            routes = tls_mux.get("actual") or ()
+            mux_detail = f"активен ({len(routes)} SNI)" if routes else "активен"
+        else:
+            problems = [*(tls_mux.get("errors") or ()), *(tls_mux.get("missing") or ()), *(tls_mux.get("certificate_errors") or ())]
+            mux_detail = "; ".join(str(p) for p in problems[:2]) or "ошибка маршрутизации"
+        lines.append(kv("SNI-роутер:", f"{_ok(mux_ok)}  {mux_detail}"))
 
     lines.append("─")
     for item in report.get("host", {}).get("checks", []):
@@ -217,13 +220,8 @@ def _system_check_menu(state: AppState, app: ApplicationService) -> None:
 
 
 def _handle_primary_kernel_action(
-    state: AppState,
-    app: ApplicationService,
-    *,
-    installed: bool,
-    update_available: bool,
-    latest_version: str,
-    channel: str,
+    state: AppState, app: ApplicationService, *,
+    installed: bool, update_available: bool, latest_version: str, channel: str,
 ) -> None:
     if not installed:
         _install_or_switch_kernel(state, app, channel=channel, force=False, status_label="Устанавливаю Hydracore")
@@ -293,7 +291,9 @@ def menu_core(state: AppState, app: ApplicationService) -> None:
                 (
                     "6",
                     "🚀 Сетевая оптимизация",
-                    "Применён — переприменить или откатить" if tuning_applied else "BBR/FQ, TCP/UDP-буферы и очереди",
+                    "Профиль активен · обновить или откатить"
+                    if tuning_applied
+                    else "Включить BBR/FQ и оптимизацию TCP/UDP-буферов",
                 ),
                 ("7", "🩺 Проверка системы и конфига", "Зависимости хоста, валидация конфига и состояние HYDRA"),
                 ("8", "📋 Логи Sing-Box", "Просмотр journalctl -u sing-box"),

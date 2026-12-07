@@ -181,7 +181,12 @@ def test_core_menu_runs_system_check_and_log_viewer(monkeypatch) -> None:
     app = _make_app(state)
     app.check.return_value = {
         "ok": True,
-        "changes": {"valid": True, "conflicts": [], "changes": {"inbounds": 2, "outbounds": 1}, "tls_mux": {"ok": True}},
+        "changes": {
+            "valid": True,
+            "conflicts": [],
+            "changes": {"inbounds": 2, "outbounds": 1},
+            "tls_mux": {"ok": True, "required": True, "actual": ["example.com", "cdn.example.com"]},
+        },
         "host": {"checks": [{"name": "systemctl", "ok": True, "required": True, "detail": "/bin/systemctl"}]},
     }
     app.system.upgrade_check.return_value = {
@@ -192,10 +197,12 @@ def test_core_menu_runs_system_check_and_log_viewer(monkeypatch) -> None:
     }
     choices = iter(["7", "8", "0"])
     shown_logs: list[tuple[str, str, str]] = []
-    panels: list[str] = []
+    panels: list[tuple[str, list[str]]] = []
 
     monkeypatch.setattr(core, "clear", lambda: None)
-    monkeypatch.setattr(core, "panel", lambda title, *_args, **_kwargs: panels.append(title))
+    monkeypatch.setattr(core, "kv", lambda label, value: f"{label} {value}")
+    monkeypatch.setattr(core, "_ok", lambda ok: "✓" if ok else "✗")
+    monkeypatch.setattr(core, "panel", lambda title, lines, **_kwargs: panels.append((title, lines)))
     monkeypatch.setattr(core, "menu", lambda *_: next(choices))
     monkeypatch.setattr(core, "info", lambda *_: None)
     monkeypatch.setattr(core, "prompt", lambda *_: "")
@@ -209,5 +216,6 @@ def test_core_menu_runs_system_check_and_log_viewer(monkeypatch) -> None:
 
     app.check.assert_called_once_with(state)
     app.system.upgrade_check.assert_called_once_with(state)
-    assert "Проверка системы и конфига" in panels
+    system_panel = next(lines for title, lines in panels if title == "Проверка системы и конфига")
+    assert any("активен (2 SNI)" in line for line in system_panel)
     assert shown_logs == [("Sing-Box", "journal", "sing-box")]
