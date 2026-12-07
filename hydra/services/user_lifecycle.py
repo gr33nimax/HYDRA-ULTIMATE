@@ -1,8 +1,7 @@
 """Transactional user lifecycle use-cases.
 
 This module owns the fan-out from one user mutation to all enabled transport
-plugins.  It intentionally receives infrastructure callbacks so the legacy
-``hydra.core.orchestrator`` module can remain a patchable compatibility facade.
+plugins via explicit dependency callbacks injected by OrchestrationService.
 """
 
 from __future__ import annotations

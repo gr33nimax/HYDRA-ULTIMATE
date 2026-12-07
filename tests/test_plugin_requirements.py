@@ -1,8 +1,8 @@
-from unittest.mock import patch
+from unittest.mock import MagicMock
 
 from hydra.core.state import AppState, PluginState
 from hydra.plugins.base import PluginCategory, PluginMeta
-from hydra.plugins import registry
+from hydra.plugins.catalog import PluginCatalog
 
 
 class RequirementPlugin:
@@ -22,8 +22,9 @@ def test_requirements_reports_missing_commands_and_conflicts():
     })
     other = RequirementPlugin()
     other.meta = PluginMeta(name="other", description="other")
-    with patch.object(registry, "_PLUGINS", [RequirementPlugin(), other]), \
-         patch.object(registry.HOST, "which", return_value=None):
-        result = registry.requirements(state)
+    result = PluginCatalog([RequirementPlugin(), other]).requirements(
+        state,
+        host=MagicMock(which=lambda _cmd: None),
+    )
     assert result["mock"]["missing_commands"] == ["missing-tool"]
     assert result["mock"]["conflicts"] == ["other"]

@@ -1,14 +1,27 @@
-"""Тесты orchestrator: pipeline, fan-out, моки."""
+"""Тесты OrchestrationService: pipeline, fan-out, rollback, моки."""
 from __future__ import annotations
 
-from unittest.mock import patch, MagicMock
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 import pytest
 
-from hydra.core.state import AppState, NetworkConfig, PluginState, User
-from hydra.plugins.base import ConfigFragment, PluginCategory, PluginMeta, PluginStatus
-from hydra.plugins.base import BasePlugin
+from hydra.core.state_models import (
+    AppState,
+    NetworkConfig,
+    PluginState,
+    User,
+    get_protocol,
+)
+from hydra.plugins.base import (
+    BasePlugin,
+    ConfigFragment,
+    PluginCategory,
+    PluginMeta,
+    PluginStatus,
+)
+from hydra.services.orchestration_service import OrchestrationService
 
 
 class _MockTransport(BasePlugin):
@@ -23,8 +36,12 @@ class _MockTransport(BasePlugin):
         self.blocked_users: list[str] = []
         self.removed_users: list[str] = []
 
-    def install(self) -> bool: return True
-    def uninstall(self) -> bool: return True
+    def install(self) -> bool:
+        return True
+
+    def uninstall(self) -> bool:
+        return True
+
     def status(self, state=None) -> PluginStatus:
         return PluginStatus(installed=True, enabled=True, running=True)
 
@@ -49,21 +66,95 @@ def _state_with_mock_transport() -> tuple[AppState, _MockTransport]:
     return state, mock
 
 
+def _make_plugins(
+    *,
+    enabled=None,
+    collect_fragments=None,
+    apply_enabled=None,
+    rollback=None,
+    health_all=None,
+    get=None,
+    transports=None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        enabled=enabled or MagicMock(return_value=[]),
+        collect_fragments=collect_fragments or MagicMock(return_value={}),
+        apply_enabled=apply_enabled or MagicMock(return_value=[]),
+        rollback=rollback
+        or MagicMock(
+            side_effect=lambda plugin, state, snapshot: plugin.rollback(
+                state,
+                snapshot,
+            )
+        ),
+        health_all=health_all or MagicMock(return_value={}),
+        get=get or MagicMock(return_value=None),
+        transports=transports or MagicMock(return_value=[]),
+    )
+
+
+def _make_singbox(
+    *,
+    config_path: Path | None = None,
+    generate_config=None,
+    write_config=None,
+    reload=None,
+    log=None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        SINGBOX_CONFIG=config_path or Path("/tmp/test-singbox-config.json"),
+        generate_config=generate_config or MagicMock(return_value={}),
+        write_config=write_config or MagicMock(return_value=True),
+        reload=reload or MagicMock(return_value=True),
+        log=log or MagicMock(),
+    )
+
+
+def _service(
+    *,
+    plugins=None,
+    singbox=None,
+    nft=None,
+    host=None,
+    save_state=None,
+    certificates=None,
+    traffic_daemon_service: Path | None = None,
+    apply_journal: Path | None = None,
+    apply_lock_file: Path | None = None,
+) -> OrchestrationService:
+    return OrchestrationService(
+        plugins=plugins or _make_plugins(),
+        singbox=singbox or _make_singbox(),
+        nft=nft
+        or SimpleNamespace(
+            snapshot_tproxy=MagicMock(return_value=MagicMock()),
+            apply_tproxy=MagicMock(),
+            restore_tproxy=MagicMock(),
+        ),
+        host=host or MagicMock(run=MagicMock(return_value=MagicMock(returncode=0))),
+        save_state=save_state or MagicMock(),
+        get_protocol=get_protocol,
+        certificates=certificates
+        or SimpleNamespace(obtain_certificate=MagicMock(return_value=True)),
+        traffic_daemon_service=traffic_daemon_service
+        or Path("/tmp/test-hydra-traffic-daemon.service"),
+        apply_journal=apply_journal or Path("/tmp/test-apply-journal.json"),
+        apply_lock_file=apply_lock_file or Path("/tmp/test-apply.lock"),
+    )
+
+
 def test_apply_config_pipeline():
     state = AppState()
     state.network = NetworkConfig(tproxy_enabled=False)
     frag = ConfigFragment(nft_tproxy_ports=[1234])
+    mock_write = MagicMock(return_value=True)
+    mock_reload = MagicMock(return_value=True)
+    svc = _service(
+        plugins=_make_plugins(collect_fragments=MagicMock(return_value={"p": frag})),
+        singbox=_make_singbox(write_config=mock_write, reload=mock_reload),
+    )
 
-    with (
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={"p": frag}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}) as mock_gen,
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True) as mock_write,
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True) as mock_reload,
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        result = orchestrator.apply_config(state)
+    result = svc.apply_config(state)
 
     assert result is True
     mock_write.assert_called_once()
@@ -73,35 +164,33 @@ def test_apply_config_pipeline():
 def test_apply_config_returns_false_on_write_error():
     state = AppState()
     state.network = NetworkConfig()
+    mock_reload = MagicMock()
+    svc = _service(
+        singbox=_make_singbox(
+            write_config=MagicMock(return_value=False),
+            reload=mock_reload,
+        ),
+    )
 
-    with (
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=False),
-        patch("hydra.core.orchestrator.singbox.reload") as mock_reload,
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        result = orchestrator.apply_config(state)
+    result = svc.apply_config(state)
 
     assert result is False
     mock_reload.assert_not_called()
 
 
 def test_active_traffic_daemon_is_not_restarted_when_unit_is_unchanged(tmp_path):
-    from hydra.core import orchestrator
-
     state = AppState()
     state.network.clash_api_enabled = True
     service_file = tmp_path / "hydra-traffic-daemon.service"
-    completed = MagicMock(returncode=0)
+    run = MagicMock(return_value=MagicMock(returncode=0))
+    svc = _service(
+        host=MagicMock(run=run),
+        traffic_daemon_service=service_file,
+    )
 
-    with patch.object(orchestrator, "TRAFFIC_DAEMON_SERVICE", service_file), \
-         patch("hydra.core.orchestrator.subprocess.run", return_value=completed) as run:
-        orchestrator._manage_traffic_daemon(state)
-        run.reset_mock()
-        orchestrator._manage_traffic_daemon(state)
+    svc._manage_traffic_daemon(state)
+    run.reset_mock()
+    svc._manage_traffic_daemon(state)
 
     commands = [call.args[0] for call in run.call_args_list]
     assert ["systemctl", "restart", "hydra-traffic-daemon"] not in commands
@@ -109,22 +198,25 @@ def test_active_traffic_daemon_is_not_restarted_when_unit_is_unchanged(tmp_path)
 
 
 def test_inactive_traffic_daemon_is_started_without_forced_restart(tmp_path):
-    from hydra.core import orchestrator
-
     state = AppState()
     state.network.clash_api_enabled = True
     service_file = tmp_path / "hydra-traffic-daemon.service"
 
-    with patch.object(orchestrator, "TRAFFIC_DAEMON_SERVICE", service_file), \
-         patch("hydra.core.orchestrator.subprocess.run", return_value=MagicMock(returncode=0)):
-        orchestrator._manage_traffic_daemon(state)
+    first_svc = _service(
+        host=MagicMock(run=MagicMock(return_value=MagicMock(returncode=0))),
+        traffic_daemon_service=service_file,
+    )
+    first_svc._manage_traffic_daemon(state)
 
     def result_for(command, **kwargs):
         return MagicMock(returncode=1 if "is-active" in command else 0)
 
-    with patch.object(orchestrator, "TRAFFIC_DAEMON_SERVICE", service_file), \
-         patch("hydra.core.orchestrator.subprocess.run", side_effect=result_for) as run:
-        orchestrator._manage_traffic_daemon(state)
+    run = MagicMock(side_effect=result_for)
+    second_svc = _service(
+        host=MagicMock(run=run),
+        traffic_daemon_service=service_file,
+    )
+    second_svc._manage_traffic_daemon(state)
 
     commands = [call.args[0] for call in run.call_args_list]
     assert ["systemctl", "start", "hydra-traffic-daemon"] in commands
@@ -138,14 +230,10 @@ def test_reinstall_plugin_preserves_configuration_and_enabled_state():
         "domain": "vpn.example",
         "transport": "quic",
     }
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=mock)))
 
-    with (
-        patch("hydra.core.orchestrator.registry.get", return_value=mock),
-        patch("hydra.core.orchestrator.apply_config", return_value=True),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        result = orchestrator.reinstall_plugin(state, "mock_transport")
+    with patch.object(svc, "apply_config", return_value=True):
+        result = svc.reinstall_plugin(state, "mock_transport")
 
     protocol = state.protocols["mock_transport"]
     assert result is True
@@ -159,8 +247,6 @@ def test_reinstall_plugin_preserves_configuration_and_enabled_state():
 
 
 def test_reinstall_plugin_restores_original_install_when_repair_fails():
-    from hydra.core import orchestrator
-
     state = AppState(
         protocols={
             "mock": PluginState(
@@ -174,11 +260,10 @@ def test_reinstall_plugin_restores_original_install_when_repair_fails():
     plugin = MagicMock()
     plugin.uninstall.return_value = True
     plugin.install.side_effect = [False, True]
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", return_value=True), \
-         patch("hydra.core.orchestrator.save_state"):
-        assert orchestrator.reinstall_plugin(state, "mock") is False
+    with patch.object(svc, "apply_config", return_value=True):
+        assert svc.reinstall_plugin(state, "mock") is False
 
     assert plugin.install.call_count == 2
     plugin.on_enable.assert_called_once_with(state)
@@ -192,36 +277,24 @@ def test_reinstall_plugin_restores_original_install_when_repair_fails():
 def test_add_user_fanout():
     state, mock = _state_with_mock_transport()
     user = User(email="alice@test", uuid="uuid-1")
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[mock])))
 
-    with (
-        patch("hydra.core.orchestrator.registry.transports", return_value=[mock]),
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        orchestrator.add_user(state, user)
+    svc.add_user(state, user)
 
     assert "alice@test" in mock.added_users
     assert user in state.users
 
 
 def test_add_user_rolls_back_plugin_hooks_and_state_when_apply_fails():
-    from hydra.core import orchestrator
-
     state, mock = _state_with_mock_transport()
     user = User(email="rollback@test", uuid="uuid-rollback")
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[mock])))
 
     with (
-        patch("hydra.core.orchestrator.registry.transports", return_value=[mock]),
-        patch("hydra.core.orchestrator.apply_config", side_effect=[False, True]),
-        patch("hydra.core.orchestrator.save_state"),
+        patch.object(svc, "apply_config", side_effect=[False, True]),
         pytest.raises(RuntimeError, match="user change"),
     ):
-        orchestrator.add_user(state, user)
+        svc.add_user(state, user)
 
     assert not any(existing.email == user.email for existing in state.users)
     assert mock.added_users == [user.email]
@@ -232,18 +305,9 @@ def test_block_user_calls_on_user_block():
     state, mock = _state_with_mock_transport()
     user = User(email="bob@test", uuid="uuid-2")
     state.users.append(user)
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[mock])))
 
-    with (
-        patch("hydra.core.orchestrator.registry.transports", return_value=[mock]),
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        orchestrator.block_user(state, "bob@test")
+    svc.block_user(state, "bob@test")
 
     assert "bob@test" in mock.blocked_users
     assert user.blocked is True
@@ -253,18 +317,9 @@ def test_remove_user_calls_on_user_remove():
     state, mock = _state_with_mock_transport()
     user = User(email="charlie@test", uuid="uuid-3")
     state.users.append(user)
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[mock])))
 
-    with (
-        patch("hydra.core.orchestrator.registry.transports", return_value=[mock]),
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        orchestrator.remove_user(state, "charlie@test")
+    svc.remove_user(state, "charlie@test")
 
     assert "charlie@test" in mock.removed_users
     assert not any(u.email == "charlie@test" for u in state.users)
@@ -275,18 +330,9 @@ def test_add_user_skips_disabled_transport():
     state.network = NetworkConfig()
     mock = _MockTransport()
     user = User(email="dave@test", uuid="uuid-4")
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[mock])))
 
-    with (
-        patch("hydra.core.orchestrator.registry.transports", return_value=[mock]),
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        orchestrator.add_user(state, user)
+    svc.add_user(state, user)
 
     assert mock.added_users == []
 
@@ -296,18 +342,9 @@ def test_unblock_user_reenables():
     user = User(email="bob@test", uuid="uuid-2")
     state.users.append(user)
     user.blocked = True
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[mock])))
 
-    with (
-        patch("hydra.core.orchestrator.registry.transports", return_value=[mock]),
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        orchestrator.unblock_user(state, "bob@test")
+    svc.unblock_user(state, "bob@test")
 
     assert user.blocked is False
     assert "bob@test" in mock.added_users
@@ -316,27 +353,26 @@ def test_unblock_user_reenables():
 def test_apply_config_calls_tproxy_when_enabled():
     state = AppState()
     state.network = NetworkConfig(tproxy_enabled=True, tproxy_port=1081)
+    mock_tproxy = MagicMock()
+    svc = _service(
+        nft=SimpleNamespace(
+            snapshot_tproxy=MagicMock(return_value=MagicMock()),
+            apply_tproxy=mock_tproxy,
+            restore_tproxy=MagicMock(),
+        ),
+    )
 
-    with (
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.apply_tproxy") as mock_tproxy,
-        patch("hydra.core.orchestrator.save_state"),
-    ):
-        from hydra.core import orchestrator
-        orchestrator.apply_config(state)
+    svc.apply_config(state)
 
     mock_tproxy.assert_called_once_with({}, 1081)
 
 
 def test_enable_trusttunnel_rolls_back_plugin_state_on_apply_failure():
-    from hydra.core import orchestrator
-
     state = AppState()
     state.protocols["trusttunnel"] = PluginState(
-        enabled=False, installed=True, config={"domain": "old.example", "transport": "tcp"},
+        enabled=False,
+        installed=True,
+        config={"domain": "old.example", "transport": "tcp"},
     )
     plugin = MagicMock()
 
@@ -344,12 +380,13 @@ def test_enable_trusttunnel_rolls_back_plugin_state_on_apply_failure():
         current_state.protocols["trusttunnel"].config["transport"] = "quic"
 
     plugin.on_enable.side_effect = mutate_on_enable
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=[False, True]) as apply, \
-         patch("hydra.core.orchestrator._prepare_enable"), \
-         patch("hydra.core.orchestrator.save_state"):
-        result = orchestrator.enable(state, "trusttunnel")
+    with (
+        patch.object(svc, "apply_config", side_effect=[False, True]) as apply,
+        patch.object(svc, "_prepare_enable"),
+    ):
+        result = svc.enable(state, "trusttunnel")
 
     assert result is False
     restored = state.protocols["trusttunnel"]
@@ -359,38 +396,32 @@ def test_enable_trusttunnel_rolls_back_plugin_state_on_apply_failure():
 
 
 def test_enable_preserves_apply_error_across_successful_rollback():
-    from hydra.core import orchestrator
-
     state = AppState(protocols={"mock": PluginState(installed=True)})
     plugin = MagicMock()
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
     def apply(current_state):
         if current_state.protocols["mock"].enabled:
-            orchestrator._set_apply_error("kernel module requires reboot")
+            svc._set_apply_error("kernel module requires reboot")
             return False
-        orchestrator._set_apply_error("")
+        svc._set_apply_error("")
         return True
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=apply), \
-         patch("hydra.core.orchestrator.save_state"):
-        assert orchestrator.enable(state, "mock") is False
+    with patch.object(svc, "apply_config", side_effect=apply):
+        assert svc.enable(state, "mock") is False
 
-    assert orchestrator.last_apply_error() == "kernel module requires reboot"
+    assert svc.last_apply_error() == "kernel module requires reboot"
 
 
 def test_disable_rolls_back_hook_and_state_on_apply_failure():
-    from hydra.core import orchestrator
-
     state = AppState()
     state.protocols["mock"] = PluginState(enabled=True, installed=True)
     plugin = MagicMock()
     plugin.meta.name = "mock"
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=[False, True]) as apply, \
-         patch("hydra.core.orchestrator.save_state"):
-        result = orchestrator.disable(state, "mock")
+    with patch.object(svc, "apply_config", side_effect=[False, True]) as apply:
+        result = svc.disable(state, "mock")
 
     assert result is False
     assert state.protocols["mock"].enabled is True
@@ -400,29 +431,24 @@ def test_disable_rolls_back_hook_and_state_on_apply_failure():
 
 
 def test_disable_preserves_apply_error_across_successful_rollback():
-    from hydra.core import orchestrator
-
     state = AppState(protocols={"mock": PluginState(enabled=True, installed=True)})
     plugin = MagicMock()
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
     def apply(current_state):
         if not current_state.protocols["mock"].enabled:
-            orchestrator._set_apply_error("disable rejected by service")
+            svc._set_apply_error("disable rejected by service")
             return False
-        orchestrator._set_apply_error("")
+        svc._set_apply_error("")
         return True
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=apply), \
-         patch("hydra.core.orchestrator.save_state"):
-        assert orchestrator.disable(state, "mock") is False
+    with patch.object(svc, "apply_config", side_effect=apply):
+        assert svc.disable(state, "mock") is False
 
-    assert orchestrator.last_apply_error() == "disable rejected by service"
+    assert svc.last_apply_error() == "disable rejected by service"
 
 
 def test_apply_config_returns_false_when_caddy_rebuild_fails():
-    from hydra.core import orchestrator
-
     state = AppState()
     fake_socket = MagicMock()
     fake_socket.__enter__.return_value.connect_ex.return_value = 1
@@ -431,27 +457,30 @@ def test_apply_config_returns_false_when_caddy_rebuild_fails():
     plugin = MagicMock()
     plugin.meta.name = "mock"
     plugin_snapshot = {"old": True}
-    with patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}), \
-         patch("hydra.core.orchestrator.registry.apply_enabled", return_value=[(plugin, plugin_snapshot)]), \
-         patch("hydra.core.orchestrator.singbox.generate_config", return_value={}), \
-         patch("hydra.core.orchestrator.singbox.write_config", return_value=True), \
-         patch("hydra.core.orchestrator.singbox.reload", return_value=True), \
-         patch("hydra.core.orchestrator.nft.apply_tproxy"), \
-         patch("hydra.core.orchestrator.nft.snapshot_tproxy", return_value=snapshot), \
-         patch("hydra.core.orchestrator.nft.restore_tproxy") as restore_nft, \
-         patch("hydra.core.orchestrator.save_state"), \
-         patch("hydra.core.sni_router.needs_mux", return_value=True), \
-         patch("hydra.core.sni_router.rebuild", return_value=False), \
-         patch("socket.socket", return_value=fake_socket):
-        assert orchestrator.apply_config(state) is False
+    restore_nft = MagicMock()
+    svc = _service(
+        plugins=_make_plugins(
+            apply_enabled=MagicMock(return_value=[(plugin, plugin_snapshot)]),
+        ),
+        nft=SimpleNamespace(
+            snapshot_tproxy=MagicMock(return_value=snapshot),
+            apply_tproxy=MagicMock(),
+            restore_tproxy=restore_nft,
+        ),
+    )
+
+    with (
+        patch("hydra.core.sni_router.needs_mux", return_value=True),
+        patch("hydra.core.sni_router.rebuild", return_value=False),
+        patch("socket.socket", return_value=fake_socket),
+    ):
+        assert svc.apply_config(state) is False
 
     restore_nft.assert_called_once_with(snapshot)
     plugin.rollback.assert_called_once_with(state, plugin_snapshot)
 
 
 def test_apply_config_rolls_back_when_caddy_rebuild_raises(tmp_path):
-    from hydra.core import orchestrator
-
     state = AppState()
     fake_socket = MagicMock()
     fake_socket.__enter__.return_value.connect_ex.return_value = 1
@@ -462,193 +491,149 @@ def test_apply_config_rolls_back_when_caddy_rebuild_raises(tmp_path):
     plugin.meta.name = "vless"
     plugin_snapshot = {"old": True}
     nft_snapshot = MagicMock()
+    restore_nft = MagicMock()
+    reload_singbox = MagicMock(return_value=True)
 
     def write_config(_config):
         config_path.write_bytes(b'{"reality": true}')
         return True
 
-    with patch(
-        "hydra.core.orchestrator.registry.collect_fragments",
-        return_value={},
-    ), patch(
-        "hydra.core.orchestrator.registry.apply_enabled",
-        return_value=[(plugin, plugin_snapshot)],
-    ), patch(
-        "hydra.core.orchestrator.singbox.SINGBOX_CONFIG",
-        config_path,
-    ), patch(
-        "hydra.core.orchestrator.singbox.generate_config",
-        return_value={},
-    ), patch(
-        "hydra.core.orchestrator.singbox.write_config",
-        side_effect=write_config,
-    ), patch(
-        "hydra.core.orchestrator.singbox.reload",
-        return_value=True,
-    ) as reload_singbox, patch(
-        "hydra.core.orchestrator.nft.snapshot_tproxy",
-        return_value=nft_snapshot,
-    ), patch(
-        "hydra.core.orchestrator.nft.apply_tproxy",
-    ), patch(
-        "hydra.core.orchestrator.nft.restore_tproxy",
-    ) as restore_nft, patch(
-        "hydra.core.orchestrator.save_state",
-    ), patch(
-        "hydra.core.sni_router.needs_mux",
-        return_value=True,
-    ), patch(
-        "hydra.core.sni_router.rebuild",
-        side_effect=ValueError(
-            "Invalid plugin-owned TLS route for vless: domain is required",
+    svc = _service(
+        plugins=_make_plugins(
+            apply_enabled=MagicMock(return_value=[(plugin, plugin_snapshot)]),
         ),
-    ), patch(
-        "socket.socket",
-        return_value=fake_socket,
+        singbox=_make_singbox(
+            config_path=config_path,
+            write_config=MagicMock(side_effect=write_config),
+            reload=reload_singbox,
+        ),
+        nft=SimpleNamespace(
+            snapshot_tproxy=MagicMock(return_value=nft_snapshot),
+            apply_tproxy=MagicMock(),
+            restore_tproxy=restore_nft,
+        ),
+    )
+
+    with (
+        patch("hydra.core.sni_router.needs_mux", return_value=True),
+        patch(
+            "hydra.core.sni_router.rebuild",
+            side_effect=ValueError(
+                "Invalid plugin-owned TLS route for vless: domain is required",
+            ),
+        ),
+        patch("socket.socket", return_value=fake_socket),
     ):
-        assert orchestrator.apply_config(state) is False
+        assert svc.apply_config(state) is False
 
     assert config_path.read_bytes() == b'{"previous": true}'
     assert reload_singbox.call_count == 2
     restore_nft.assert_called_once_with(nft_snapshot)
     plugin.rollback.assert_called_once_with(state, plugin_snapshot)
-    assert "domain is required" in orchestrator.last_apply_error()
+    assert "domain is required" in svc.last_apply_error()
 
 
 def test_apply_config_rolls_back_when_vless_route_health_fails():
-    from hydra.core import orchestrator
-
     state = AppState()
     plugin = MagicMock()
     plugin.meta.name = "vless"
     plugin_snapshot = {"configured": True}
-    nft_snapshot = MagicMock()
     fake_socket = MagicMock()
     fake_socket.__enter__.return_value.connect_ex.return_value = 1
-
-    with patch(
-        "hydra.core.orchestrator.registry.collect_fragments",
-        return_value={},
-    ), patch(
-        "hydra.core.orchestrator.registry.apply_enabled",
-        return_value=[(plugin, plugin_snapshot)],
-    ), patch(
-        "hydra.core.orchestrator.registry.health_all",
-        return_value={
-            "vless": (
-                "VLESS XHTTP Caddy route is not active for "
-                "xhttp.example.com"
+    rollback = MagicMock(return_value=True)
+    svc = _service(
+        plugins=_make_plugins(
+            apply_enabled=MagicMock(return_value=[(plugin, plugin_snapshot)]),
+            health_all=MagicMock(
+                return_value={
+                    "vless": (
+                        "VLESS XHTTP Caddy route is not active for "
+                        "xhttp.example.com"
+                    ),
+                },
             ),
-        },
-    ), patch(
-        "hydra.core.orchestrator.registry.rollback",
-        return_value=True,
-    ) as rollback, patch(
-        "hydra.core.orchestrator.singbox.generate_config",
-        return_value={},
-    ), patch(
-        "hydra.core.orchestrator.singbox.write_config",
-        return_value=True,
-    ), patch(
-        "hydra.core.orchestrator.singbox.reload",
-        return_value=True,
-    ), patch(
-        "hydra.core.orchestrator.nft.snapshot_tproxy",
-        return_value=nft_snapshot,
-    ), patch(
-        "hydra.core.orchestrator.nft.apply_tproxy",
-    ), patch(
-        "hydra.core.orchestrator.nft.restore_tproxy",
-    ), patch(
-        "hydra.core.orchestrator.save_state",
-    ), patch(
-        "hydra.core.sni_router.needs_mux",
-        return_value=False,
-    ), patch(
-        "hydra.core.sni_router.stop",
-    ), patch(
-        "socket.socket",
-        return_value=fake_socket,
+            rollback=rollback,
+        ),
+    )
+
+    with (
+        patch("hydra.core.sni_router.needs_mux", return_value=False),
+        patch("hydra.core.sni_router.stop"),
+        patch("socket.socket", return_value=fake_socket),
     ):
-        assert orchestrator.apply_config(state) is False
+        assert svc.apply_config(state) is False
 
     rollback.assert_called_once_with(plugin, state, plugin_snapshot)
-    assert "Caddy route is not active" in orchestrator.last_apply_error()
+    assert "Caddy route is not active" in svc.last_apply_error()
 
 
 def test_apply_config_rejects_parallel_transaction():
-    from hydra.core import orchestrator
-
     state = AppState()
-    orchestrator._apply_lock.acquire()
+    svc = _service()
+    svc._apply_lock.acquire()
     try:
-        assert orchestrator.apply_config(state) is False
-        assert orchestrator.last_apply_error() == "Применение конфигурации уже выполняется"
+        assert svc.apply_config(state) is False
+        assert svc.last_apply_error() == "Применение конфигурации уже выполняется"
     finally:
-        orchestrator._apply_lock.release()
+        svc._apply_lock.release()
 
 
 def test_apply_config_rejects_other_process_transaction():
-    from hydra.core import orchestrator
-
     @contextmanager
     def busy_guard():
         yield False
 
-    with patch.object(orchestrator, "_process_apply_guard", busy_guard):
-        assert orchestrator.apply_config(AppState()) is False
-    assert "другом процессе" in orchestrator.last_apply_error()
+    svc = _service()
+    with patch.object(svc, "_process_apply_guard", busy_guard):
+        assert svc.apply_config(AppState()) is False
+    assert "другом процессе" in svc.last_apply_error()
 
 
 def test_traffic_daemon_failure_fails_apply_and_rolls_back():
-    from hydra.core import orchestrator
-
     state = AppState()
     state.network.clash_api_enabled = True
     plugin = MagicMock()
     plugin.meta.name = "mock"
     fake_socket = MagicMock()
     fake_socket.__enter__.return_value.connect_ex.return_value = 1
-    with patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}), \
-         patch("hydra.core.orchestrator.registry.apply_enabled", return_value=[(plugin, {"old": True})]), \
-         patch("hydra.core.orchestrator.singbox.generate_config", return_value={}), \
-         patch("hydra.core.orchestrator.singbox.write_config", return_value=True), \
-         patch("hydra.core.orchestrator.singbox.reload", return_value=True), \
-         patch("hydra.core.orchestrator.nft.snapshot_tproxy", return_value=MagicMock()), \
-         patch("hydra.core.orchestrator.nft.apply_tproxy"), \
-         patch("hydra.core.orchestrator.nft.restore_tproxy"), \
-         patch("hydra.core.orchestrator._manage_traffic_daemon", side_effect=RuntimeError("boom")), \
-         patch("hydra.core.orchestrator.save_state"), \
-         patch("hydra.core.sni_router.needs_mux", return_value=False), \
-         patch("hydra.core.sni_router.stop"), \
-         patch("socket.socket", return_value=fake_socket):
-        assert orchestrator.apply_config(state) is False
+    svc = _service(
+        plugins=_make_plugins(
+            apply_enabled=MagicMock(return_value=[(plugin, {"old": True})]),
+        ),
+    )
+
+    with (
+        patch.object(svc, "_manage_traffic_daemon", side_effect=RuntimeError("boom")),
+        patch("hydra.core.sni_router.needs_mux", return_value=False),
+        patch("hydra.core.sni_router.stop"),
+        patch("socket.socket", return_value=fake_socket),
+    ):
+        assert svc.apply_config(state) is False
     plugin.rollback.assert_called_once_with(state, {"old": True})
-    assert "учёта трафика" in orchestrator.last_apply_error()
+    assert "учёта трафика" in svc.last_apply_error()
 
 
 def test_install_plugin_rolls_back_state_when_apply_fails():
-    from hydra.core import orchestrator
-
     state = AppState()
     state.protocols["mock_transport"] = PluginState(enabled=True, installed=False)
     plugin = _MockTransport()
+    save_state = MagicMock()
+    svc = _service(
+        plugins=_make_plugins(get=MagicMock(return_value=plugin)),
+        save_state=save_state,
+    )
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=[False, True]) as apply, \
-         patch("hydra.core.orchestrator.save_state") as save:
-        result = orchestrator.install_plugin(state, "mock_transport")
+    with patch.object(svc, "apply_config", side_effect=[False, True]) as apply:
+        result = svc.install_plugin(state, "mock_transport")
 
     assert result is False
     assert state.protocols["mock_transport"].installed is False
     assert state.protocols["mock_transport"].enabled is True
     assert apply.call_count == 2
-    assert save.call_count == 2
+    assert save_state.call_count == 2
 
 
 def test_rename_user_preserves_identity_and_refreshes_plugins():
-    from hydra.core import orchestrator
-
     user = User(
         email="old-name",
         uuid="stable-token",
@@ -660,12 +645,13 @@ def test_rename_user_preserves_identity_and_refreshes_plugins():
     )
     plugin = MagicMock()
     plugin.meta.name = "mock"
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[plugin])))
 
-    with patch.object(orchestrator.registry, "transports", return_value=[plugin]), \
-         patch.object(orchestrator, "save_state"), \
-         patch.object(orchestrator, "apply_config", return_value=True), \
-         patch("hydra.core.systemd.is_active", return_value=False):
-        orchestrator.rename_user(state, "old-name", "new-name")
+    with (
+        patch.object(svc, "apply_config", return_value=True),
+        patch("hydra.core.systemd.is_active", return_value=False),
+    ):
+        svc.rename_user(state, "old-name", "new-name")
 
     assert user.email == "new-name"
     assert user.uuid == "stable-token"
@@ -675,50 +661,42 @@ def test_rename_user_preserves_identity_and_refreshes_plugins():
 
 
 def test_install_preserves_apply_error_across_successful_rollback():
-    from hydra.core import orchestrator
-
     state = AppState(
         protocols={"mock": PluginState(enabled=True, installed=False)},
     )
     plugin = MagicMock()
     plugin.install.return_value = True
     plugin.uninstall.return_value = True
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
     def apply(current_state):
         if current_state.protocols["mock"].installed:
-            orchestrator._set_apply_error("installed config is invalid")
+            svc._set_apply_error("installed config is invalid")
             return False
-        orchestrator._set_apply_error("")
+        svc._set_apply_error("")
         return True
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=apply), \
-         patch("hydra.core.orchestrator.save_state"):
-        assert orchestrator.install_plugin(state, "mock") is False
+    with patch.object(svc, "apply_config", side_effect=apply):
+        assert svc.install_plugin(state, "mock") is False
 
-    assert orchestrator.last_apply_error() == "installed config is invalid"
+    assert svc.last_apply_error() == "installed config is invalid"
 
 
 def test_install_plugin_removes_new_install_when_apply_fails():
-    from hydra.core import orchestrator
-
     state = AppState(protocols={"mock": PluginState(enabled=True, installed=False)})
     plugin = MagicMock()
     plugin.install.return_value = True
     plugin.uninstall.return_value = True
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=[False, True]), \
-         patch("hydra.core.orchestrator.save_state"):
-        assert orchestrator.install_plugin(state, "mock") is False
+    with patch.object(svc, "apply_config", side_effect=[False, True]):
+        assert svc.install_plugin(state, "mock") is False
 
     plugin.uninstall.assert_called_once_with()
     assert state.protocols["mock"].installed is False
 
 
 def test_uninstall_plugin_reinstalls_and_restores_state_when_apply_fails():
-    from hydra.core import orchestrator
-
     state = AppState(
         protocols={
             "mock": PluginState(
@@ -732,11 +710,10 @@ def test_uninstall_plugin_reinstalls_and_restores_state_when_apply_fails():
     plugin = MagicMock()
     plugin.uninstall.return_value = True
     plugin.install.return_value = True
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=[False, True]), \
-         patch("hydra.core.orchestrator.save_state"):
-        assert orchestrator.uninstall_plugin(state, "mock") is False
+    with patch.object(svc, "apply_config", side_effect=[False, True]):
+        assert svc.uninstall_plugin(state, "mock") is False
 
     plugin.install.assert_called_once_with()
     plugin.on_enable.assert_called_once_with(state)
@@ -748,34 +725,29 @@ def test_uninstall_plugin_reinstalls_and_restores_state_when_apply_fails():
 
 
 def test_uninstall_preserves_apply_error_across_successful_rollback():
-    from hydra.core import orchestrator
-
     state = AppState(
         protocols={"mock": PluginState(enabled=True, installed=True)},
     )
     plugin = MagicMock()
     plugin.install.return_value = True
     plugin.uninstall.return_value = True
+    svc = _service(plugins=_make_plugins(get=MagicMock(return_value=plugin)))
 
     def apply(current_state):
         if not current_state.protocols["mock"].installed:
-            orchestrator._set_apply_error("removal would break routing")
+            svc._set_apply_error("removal would break routing")
             return False
-        orchestrator._set_apply_error("")
+        svc._set_apply_error("")
         return True
 
-    with patch("hydra.core.orchestrator.registry.get", return_value=plugin), \
-         patch("hydra.core.orchestrator.apply_config", side_effect=apply), \
-         patch("hydra.core.orchestrator.save_state"):
-        assert orchestrator.uninstall_plugin(state, "mock") is False
+    with patch.object(svc, "apply_config", side_effect=apply):
+        assert svc.uninstall_plugin(state, "mock") is False
 
-    assert orchestrator.last_apply_error() == "removal would break routing"
+    assert svc.last_apply_error() == "removal would break routing"
 
 
 def test_apply_snapshots_the_frontend_before_stopping_it():
     """A failed transition to direct mode restores the previous mux ownership."""
-    from hydra.services.orchestration import apply_config, last_apply_error
-
     state = AppState()
     order: list[str] = []
     backup = SimpleNamespace(config=b"previous", caddy_unit=b"unit")
@@ -784,32 +756,37 @@ def test_apply_snapshots_the_frontend_before_stopping_it():
     plugin.rollback.side_effect = lambda *_args: order.append("plugin") or True
     fake_socket = MagicMock()
     fake_socket.__enter__.return_value.connect_ex.return_value = 1
+    svc = _service(
+        plugins=_make_plugins(
+            apply_enabled=MagicMock(return_value=[(plugin, {"old": True})]),
+            health_all=MagicMock(return_value={"mtproto_zig": "route is not active"}),
+        ),
+    )
 
     with (
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.registry.apply_enabled", return_value=[(plugin, {"old": True})]),
-        patch("hydra.core.orchestrator.registry.health_all", return_value={"mtproto_zig": "route is not active"}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.snapshot_tproxy", return_value=MagicMock()),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.nft.restore_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
         patch("hydra.core.sni_router.needs_mux", return_value=False),
         patch("hydra.core.sni_router.stop", side_effect=lambda: order.append("stop")),
-        patch("hydra.core.sni_router.snapshot_runtime", side_effect=lambda: order.append("snapshot") or backup),
-        patch("hydra.core.sni_router.restore_runtime", side_effect=lambda _backup: order.append("restore")),
+        patch(
+            "hydra.core.sni_router.snapshot_runtime",
+            side_effect=lambda: order.append("snapshot") or backup,
+        ),
+        patch(
+            "hydra.core.sni_router.restore_runtime",
+            side_effect=lambda _backup: order.append("restore"),
+        ),
         patch("socket.socket", return_value=fake_socket),
     ):
-        assert apply_config(state) is False
+        assert svc.apply_config(state) is False
 
     assert order == ["snapshot", "stop", "restore", "plugin"]
-    assert last_apply_error() == "Проверка сервисов не пройдена: mtproto_zig: route is not active"
+    assert (
+        svc.last_apply_error()
+        == "Проверка сервисов не пройдена: mtproto_zig: route is not active"
+    )
+
+
 def test_apply_aborts_and_rolls_back_when_finalization_fails():
     """A plugin that cannot prove its path must fail the whole apply."""
-    from hydra.services.orchestration import apply_config, last_apply_error
-
     state = AppState()
     order: list[str] = []
     backup = SimpleNamespace(config=b"previous", caddy_unit=b"unit")
@@ -820,29 +797,29 @@ def test_apply_aborts_and_rolls_back_when_finalization_fails():
     plugin.rollback.side_effect = lambda *_args: order.append("plugin") or True
     fake_socket = MagicMock()
     fake_socket.__enter__.return_value.connect_ex.return_value = 1
+    svc = _service(
+        plugins=_make_plugins(
+            apply_enabled=MagicMock(return_value=[(plugin, {"old": True})]),
+        ),
+    )
 
     with (
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.registry.apply_enabled", return_value=[(plugin, {"old": True})]),
-        patch("hydra.core.orchestrator.registry.health_all", return_value={}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.snapshot_tproxy", return_value=MagicMock()),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.nft.restore_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
         patch("hydra.core.sni_router.needs_mux", return_value=True),
         patch("hydra.core.sni_router.rebuild", return_value=True),
         patch("hydra.core.sni_router.snapshot_runtime", return_value=backup),
-        patch("hydra.core.sni_router.restore_runtime", side_effect=lambda _backup: order.append("caddy")),
+        patch(
+            "hydra.core.sni_router.restore_runtime",
+            side_effect=lambda _backup: order.append("caddy"),
+        ),
         patch("socket.socket", return_value=fake_socket),
     ):
-        assert apply_config(state) is False
+        assert svc.apply_config(state) is False
 
     plugin.finalize_apply.assert_called_once()
     assert order == ["caddy", "plugin"]
-    assert last_apply_error() == "WEB-мост не подтверждён: нет WELCOME"
+    assert svc.last_apply_error() == "WEB-мост не подтверждён: нет WELCOME"
+
+
 def test_apply_restores_caddy_runtime_before_plugin_rollback():
     """A failure after the frontend was activated must free TCP/443 first.
 
@@ -850,8 +827,6 @@ def test_apply_restores_caddy_runtime_before_plugin_rollback():
     frontend has to return to its captured state before that restart happens —
     and the original failure must survive the rollback.
     """
-    from hydra.services.orchestration import apply_config, last_apply_error
-
     state = AppState()
     order: list[str] = []
     backup = MagicMock()
@@ -860,48 +835,45 @@ def test_apply_restores_caddy_runtime_before_plugin_rollback():
     plugin.rollback.side_effect = lambda *_args: order.append("plugin") or True
     fake_socket = MagicMock()
     fake_socket.__enter__.return_value.connect_ex.return_value = 1
+    svc = _service(
+        plugins=_make_plugins(
+            apply_enabled=MagicMock(return_value=[(plugin, {"old": True})]),
+            health_all=MagicMock(return_value={"mtproto_zig": "WEB bridge is down"}),
+        ),
+    )
 
     with (
-        patch("hydra.core.orchestrator.registry.collect_fragments", return_value={}),
-        patch("hydra.core.orchestrator.registry.apply_enabled", return_value=[(plugin, {"old": True})]),
-        patch("hydra.core.orchestrator.registry.health_all", return_value={"mtproto_zig": "WEB bridge is down"}),
-        patch("hydra.core.orchestrator.singbox.generate_config", return_value={}),
-        patch("hydra.core.orchestrator.singbox.write_config", return_value=True),
-        patch("hydra.core.orchestrator.singbox.reload", return_value=True),
-        patch("hydra.core.orchestrator.nft.snapshot_tproxy", return_value=MagicMock()),
-        patch("hydra.core.orchestrator.nft.apply_tproxy"),
-        patch("hydra.core.orchestrator.nft.restore_tproxy"),
-        patch("hydra.core.orchestrator.save_state"),
         patch("hydra.core.sni_router.needs_mux", return_value=True),
         patch("hydra.core.sni_router.rebuild", return_value=True),
         patch("hydra.core.sni_router.snapshot_runtime", return_value=backup) as snapshot,
-        patch("hydra.core.sni_router.restore_runtime", side_effect=lambda _backup: order.append("caddy")),
+        patch(
+            "hydra.core.sni_router.restore_runtime",
+            side_effect=lambda _backup: order.append("caddy"),
+        ),
         patch("socket.socket", return_value=fake_socket),
     ):
-        assert apply_config(state) is False
+        assert svc.apply_config(state) is False
 
     snapshot.assert_called_once_with()
     assert order == ["caddy", "plugin"]
     plugin.rollback.assert_called_once_with(state, {"old": True})
-    assert last_apply_error() == "Проверка сервисов не пройдена: mtproto_zig: WEB bridge is down"
+    assert (
+        svc.last_apply_error()
+        == "Проверка сервисов не пройдена: mtproto_zig: WEB bridge is down"
+    )
 
 
-def test_legacy_sync_user_configs_prefers_the_plugin_apply_stage():
-    from hydra.core import orchestrator
-
+def test_sync_user_configs_prefers_the_plugin_apply_stage():
     state = AppState()
     state.protocols["mock_transport"] = PluginState(enabled=True, installed=True)
     plugin = MagicMock()
     plugin.meta.name = "mock_transport"
     plugin.apply.return_value = False
     plugin.apply_failure.return_value = "служба не запустилась: journalctl -u mock"
+    svc = _service(plugins=_make_plugins(transports=MagicMock(return_value=[plugin])))
 
-    with (
-        patch("hydra.core.orchestrator.registry.transports", return_value=[plugin]),
-        patch("hydra.core.orchestrator.save_state"),
-        pytest.raises(RuntimeError) as raised,
-    ):
-        orchestrator.sync_user_configs(state)
+    with pytest.raises(RuntimeError) as raised:
+        svc.sync_user_configs(state)
 
     assert str(raised.value) == (
         "Plugin mock_transport apply returned false: "

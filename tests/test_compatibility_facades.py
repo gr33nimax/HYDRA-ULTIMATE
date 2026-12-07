@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from hydra.plugins import defaults, registry
+from hydra.plugins import defaults
 from hydra.plugins.amneziawg.plugin import AmneziaWGPlugin
 from hydra.plugins.anytls.plugin import AnyTLSPlugin
 from hydra.plugins.base import PluginStatus
@@ -97,12 +97,18 @@ def test_menu_facade_forwards_legacy_helper_patches(helper_name, binder_name):
         binder()
 
 
-def test_registry_reexports_historical_plugin_classes_and_status():
+def test_legacy_orchestrator_and_registry_facades_are_removed():
+    root = Path(__file__).parents[1]
+    for relative in (
+        "hydra/core/orchestrator.py",
+        "hydra/services/orchestration.py",
+        "hydra/plugins/registry.py",
+    ):
+        assert not (root / relative).exists(), relative
     for name in PLUGIN_CLASS_EXPORTS:
-        assert getattr(registry, name) is getattr(defaults, name)
-        assert name in registry.__all__
-    assert registry.PluginStatus is PluginStatus
-    assert "PluginStatus" in registry.__all__
+        assert hasattr(defaults, name)
+    assert issubclass(defaults.AmneziaWGPlugin, object)
+    assert PluginStatus is not None
 
 
 @pytest.mark.parametrize(("plugin_type", "method_name"), PURE_COMMAND_HELPERS)

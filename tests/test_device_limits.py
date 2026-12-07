@@ -114,7 +114,8 @@ def test_subscription_handler_registers_fingerprint_and_enforces_limit():
 
 
 def test_admin_can_reset_devices_without_stale_save_restoring_them():
-    from hydra.core.orchestrator import set_user_device_limit
+    from hydra.plugins.invoker import PluginInvoker
+    from hydra.services.user_lifecycle import UserLifecycleOperations
 
     state = AppState(users=[
         User(
@@ -130,7 +131,14 @@ def test_admin_can_reset_devices_without_stale_save_restoring_them():
         ),
     ])
     save_state(state)
-    set_user_device_limit(state, "alice", 1, reset=True)
+    UserLifecycleOperations(
+        transports=lambda: [],
+        apply_config=lambda _state: True,
+        save_state=save_state,
+        last_apply_error=lambda: "",
+        log_rollback_error=lambda _msg: None,
+        invoker=PluginInvoker(),
+    ).set_device_limit(state, "alice", 1, reset=True)
 
     loaded = load_state()
     assert loaded.users[0].device_limit == 1

@@ -200,7 +200,7 @@ def test_contracts_are_independent_of_implementation_layers():
     )
 
 
-def test_core_never_imports_outer_layers_except_legacy_facade():
+def test_core_never_imports_outer_layers():
     violations = _layer_import_violations(
         "core",
         (
@@ -209,7 +209,6 @@ def test_core_never_imports_outer_layers_except_legacy_facade():
             "hydra.ui",
             "hydra.entrypoints",
         ),
-        allowed_sources=frozenset({"hydra.core.orchestrator"}),
     )
     assert violations == [], "core layer imports an outer layer: " + ", ".join(
         violations,

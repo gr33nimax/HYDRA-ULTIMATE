@@ -3,7 +3,8 @@ from __future__ import annotations
 import json
 
 from hydra.core.state import AppState, PluginState, User
-from hydra.plugins.registry import enabled, get
+from hydra.plugins.catalog import PluginCatalog
+from hydra.plugins.defaults import default_plugins
 from hydra.services.subscriptions.generator import (
     SubscriptionPluginService,
     generate_hydrabox_subscription,
@@ -12,9 +13,10 @@ from hydra.services.subscriptions.generator import (
 )
 
 
+_CATALOG = PluginCatalog(default_plugins())
 PLUGINS = SubscriptionPluginService(
-    enabled_plugins=enabled,
-    get_plugin=get,
+    enabled_plugins=_CATALOG.enabled,
+    get_plugin=_CATALOG.get,
 )
 
 

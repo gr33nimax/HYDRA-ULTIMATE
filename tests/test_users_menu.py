@@ -12,8 +12,7 @@ def test_add_user_normalizes_email_and_rejects_case_insensitive_duplicate():
     with patch.object(menus, "clear"), \
          patch.object(menus, "title"), \
          patch.object(menus, "prompt", side_effect=["  ALICE@EXAMPLE.COM  ", ""]), \
-         patch.object(menus, "error") as show_error, \
-         patch("hydra.plugins.registry.enabled", return_value=[]):
+         patch.object(menus, "error") as show_error:
         menus._add_user(state, app)
 
     app.add_user.assert_not_called()
@@ -25,8 +24,7 @@ def test_add_user_accepts_username_without_email_domain():
     app = MagicMock()
     with patch.object(menus, "clear"), \
          patch.object(menus, "title"), \
-         patch.object(menus, "prompt", side_effect=["testik", ""]), \
-         patch("hydra.plugins.registry.enabled", return_value=[]):
+         patch.object(menus, "prompt", side_effect=["testik", ""]):
         menus._add_user(state, app)
 
     assert app.add_user.call_args.args[1].email == "testik"

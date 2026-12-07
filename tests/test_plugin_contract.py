@@ -1,9 +1,10 @@
 import pytest
 
-from hydra.plugins import registry
 from hydra.core.state import AppState
 from hydra.plugins.base import BasePlugin, ConfigFragment, HealthResult, LifecycleResult, PluginMeta, PluginStatus
+from hydra.plugins.catalog import PluginCatalog
 from hydra.plugins.context import PluginStateAccess
+from hydra.plugins.defaults import default_plugins
 from hydra.plugins.invoker import PluginInvoker
 
 
@@ -32,12 +33,13 @@ class LegacyPlugin(BasePlugin):
 
 
 def test_registered_plugins_satisfy_static_contract():
-    registry.validate_contracts()
-    assert all(not registry.contract_errors(plugin) for plugin in registry.all_plugins())
+    catalog = PluginCatalog(default_plugins())
+    catalog.validate_contracts()
+    assert all(not catalog.contract_errors(plugin) for plugin in catalog.all())
 
 
 def test_capabilities_are_typed_and_serializable():
-    plugin = registry.all_plugins()[0]
+    plugin = PluginCatalog(default_plugins()).all()[0]
     capabilities = plugin.meta.capabilities
     assert isinstance(capabilities.central_apply, bool)
     assert isinstance(capabilities.as_dict(), dict)

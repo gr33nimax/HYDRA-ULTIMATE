@@ -1,9 +1,11 @@
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from hydra.core import orchestrator
+from hydra.core.host import HOST
 from hydra.core.state import AppState, User, get_protocol
-from hydra.plugins import registry
+from hydra.plugins.container import PluginContainer
+from hydra.plugins.defaults import default_plugins
 from hydra.plugins.warp.observation import external_rules_update_due
 from hydra.services.protocols import ProtocolService
 from hydra.services import sync_agent
@@ -20,11 +22,21 @@ def _state_updater(state: AppState):
     return update
 
 
-def _run_sync(*, traffic_check=None, certificates=None, **kwargs):
-    protocols = ProtocolService(orchestrator, registry)
+def _run_sync(*, traffic_check=None, certificates=None, apply_config=None, **kwargs):
+    plugins = PluginContainer(default_plugins(), host=HOST)
+    apply_fn = apply_config or (lambda _state: True)
+    orchestration = SimpleNamespace(
+        install_plugin=lambda *_a: False,
+        uninstall_plugin=lambda *_a: False,
+        reinstall_plugin=lambda *_a: False,
+        enable=lambda *_a: False,
+        disable=lambda *_a: False,
+        apply_config=apply_fn,
+    )
+    protocols = ProtocolService(orchestration, plugins)
     operations = default_sync_operations(
         protocols=protocols,
-        apply_config=lambda state: orchestrator.apply_config(state),
+        apply_config=apply_fn,
         check_traffic_limits=traffic_check or (lambda state: []),
         plugin_actions=PluginActionService(get_plugin=protocols.get),
         plugin_queries=PluginQueryService(get_plugin=protocols.get),
@@ -39,18 +51,18 @@ def test_failed_config_apply_is_retried_on_next_sync():
     state = AppState(users=[user])
     warp_status = MagicMock(enabled=False)
     check_limits = MagicMock(side_effect=[[user.email], []])
+    apply = MagicMock(side_effect=[False, True])
 
     with (
         patch.object(sync_agent, "update_state", side_effect=_state_updater(state)),
         patch.object(sync_agent, "_log"),
-        patch("hydra.core.orchestrator.apply_config", side_effect=[False, True]) as apply,
         patch("hydra.plugins.warp.plugin.WarpPlugin.status", return_value=warp_status),
     ):
-        _run_sync(traffic_check=check_limits)
+        _run_sync(traffic_check=check_limits, apply_config=apply)
         assert user.blocked is True
         assert state.install["sync_config_pending"] is True
 
-        _run_sync(traffic_check=check_limits)
+        _run_sync(traffic_check=check_limits, apply_config=apply)
 
     assert "sync_config_pending" not in state.install
     assert apply.call_count == 2
@@ -64,14 +76,14 @@ def test_expired_user_is_blocked_and_config_is_applied():
     )
     state = AppState(users=[user])
     warp_status = MagicMock(enabled=False)
+    apply = MagicMock(return_value=True)
 
     with (
         patch.object(sync_agent, "update_state", side_effect=_state_updater(state)),
         patch.object(sync_agent, "_log"),
-        patch("hydra.core.orchestrator.apply_config", return_value=True) as apply,
         patch("hydra.plugins.warp.plugin.WarpPlugin.status", return_value=warp_status),
     ):
-        _run_sync()
+        _run_sync(apply_config=apply)
 
     assert user.blocked is True
     assert "sync_config_pending" not in state.install
@@ -85,10 +97,9 @@ def test_failed_warp_apply_is_queued_for_retry():
     with (
         patch.object(sync_agent, "update_state", side_effect=_state_updater(state)),
         patch.object(sync_agent, "_log"),
-        patch("hydra.core.orchestrator.apply_config", return_value=False),
         patch("hydra.plugins.warp.plugin.WarpPlugin.update_external_rules", return_value=(True, "ok")),
     ):
-        _run_sync()
+        _run_sync(apply_config=lambda _state: False)
 
     assert state.install["sync_config_pending"] is True
 
@@ -100,14 +111,14 @@ def test_pending_config_is_retried_when_limit_checks_are_disabled():
     state.install["sync_updates_enabled"] = False
     state.install["sync_config_pending"] = True
     check_limits = MagicMock()
+    apply = MagicMock(return_value=True)
 
     with (
         patch("hydra.core.state.load_state", return_value=state),
         patch.object(sync_agent, "update_state", side_effect=_state_updater(state)),
         patch.object(sync_agent, "_log"),
-        patch("hydra.core.orchestrator.apply_config", return_value=True) as apply,
     ):
-        ok, _ = _run_sync(traffic_check=check_limits)
+        ok, _ = _run_sync(traffic_check=check_limits, apply_config=apply)
 
     assert ok is True
     assert "sync_config_pending" not in state.install
@@ -133,12 +144,12 @@ def test_manual_full_check_ignores_automatic_check_toggles():
         patch.object(sync_agent, "update_state", side_effect=_state_updater(state)),
         patch.object(sync_agent, "_log"),
         patch("hydra.plugins.warp.plugin.WarpPlugin.update_external_rules", return_value=(True, "ok")) as warp_update,
-        patch("hydra.core.orchestrator.apply_config", return_value=True),
         patch("hydra.utils.downloader.latest_release", return_value="v1.13.11-extended-2.1.0") as latest,
         patch("hydra.core.singbox.get_version", return_value="1.13.11-extended-2.1.0"),
     ):
         ok, _ = _run_sync(
             traffic_check=check_limits,
+            apply_config=lambda _state: True,
             force_all_checks=True,
             force_update_check=True,
         )

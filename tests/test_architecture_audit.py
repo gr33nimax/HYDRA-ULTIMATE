@@ -124,9 +124,7 @@ def test_production_code_has_no_default_plugin_invoker_singleton():
 
 
 def test_global_plugin_registry_is_confined_to_compatibility_facade():
-    allowed = {
-        Path("hydra/services/orchestration.py"),
-    }
+    allowed: set[Path] = set()
     violations: list[str] = []
     for path in sorted((ROOT / "hydra").rglob("*.py")):
         relative = path.relative_to(ROOT)
@@ -190,23 +188,8 @@ def test_application_facade_does_not_assemble_production_dependencies():
     )
 
 
-def test_core_orchestrator_is_a_thin_module_alias():
-    path = ROOT / "hydra" / "core" / "orchestrator.py"
-    source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-
-    assert len(source.splitlines()) < 20
-    assert not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in tree.body)
-
-    from hydra.core import orchestrator as compatibility_orchestrator
-    from hydra.services import orchestration
-
-    assert compatibility_orchestrator is orchestration
-
-
 def test_core_dependency_boundary_has_no_upward_imports():
     forbidden_layers = {"plugins", "services", "ui"}
-    shim = Path("hydra/core/orchestrator.py")
     violations: list[str] = []
 
     for path in sorted((ROOT / "hydra" / "core").rglob("*.py")):
@@ -219,15 +202,6 @@ def test_core_dependency_boundary_has_no_upward_imports():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.append(node.module)
             else:
-                continue
-
-            compatibility_alias = (
-                relative == shim
-                and isinstance(node, ast.ImportFrom)
-                and node.module == "hydra.services"
-                and [alias.name for alias in node.names] == ["orchestration"]
-            )
-            if compatibility_alias:
                 continue
 
             for module in imported:
@@ -252,9 +226,8 @@ def test_plugin_state_port_does_not_expose_unrelated_application_state():
     }
 
 
-def test_registry_roles_remain_split_behind_the_compatibility_facade():
-    registry = ROOT / "hydra" / "plugins" / "registry.py"
-    assert len(registry.read_text(encoding="utf-8").splitlines()) < 140
+def test_plugin_roles_remain_split_without_registry_facade():
+    assert not (ROOT / "hydra" / "plugins" / "registry.py").exists()
     assert (ROOT / "hydra" / "plugins" / "catalog.py").is_file()
     assert (ROOT / "hydra" / "plugins" / "defaults.py").is_file()
     assert (ROOT / "hydra" / "plugins" / "executor.py").is_file()
