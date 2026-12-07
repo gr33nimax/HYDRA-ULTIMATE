@@ -33,7 +33,7 @@ def test_version_is_consistent_across_runtime_and_entrypoint():
     from hydra import __version__
 
     entrypoint = (ROOT / "main.py").read_text(encoding="utf-8")
-    assert __version__ == "3.0.0"
+    assert __version__ == "3.0.1"
     assert f"HYDRA v{__version__}" in entrypoint
 
 

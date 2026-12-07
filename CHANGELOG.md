@@ -1,6 +1,6 @@
 # Changelog
 
-**Релизы:** [3.0.0](#300--25-сентября-2026) · [2.5.5](#255--27-июля-2026) · [2.5.4](#254--26-июля-2026) ·
+**Релизы:** [3.0.1](#301--7-декабря-2026) · [3.0.0](#300--25-сентября-2026) · [2.5.5](#255--27-июля-2026) · [2.5.4](#254--26-июля-2026) ·
 [2.5.3](#253--24-июля-2026) ·
 [2.5.2](#252--21-июля-2026) · [2.5.1-dev](#251-dev--fortress--21-июля-2026) ·
 [2.5.0](#250--20-июля-2026) · [2.4.1](#241--19-июля-2026) ·
@@ -8,16 +8,19 @@
 [2.3.4](#234--11-июля-2026) · [2.3.3](#233--9-июля-2026) ·
 [2.3.2](#232--9-июля-2026) · [2.0.0](#200--базовый-публичный-релиз)
 
-## [Unreleased]
+## [3.0.1] — 7 декабря 2026
 
 ### Добавлено
 
+- Полный реворк управляемых нод и двух-hop каскадов (`vless`, `anytls`) поверх штатного Sing-Box `auth_user` routing (`CascadeOverlay` + `CascadeSecretStore`) для схем `base -> node`, `node -> base` и `node -> node` без зависимости от `hydracore#19`/`grpcio`: добавлены сквозная проверка живого маршрута (`check_cascade`), принудительное локальное удаление (`force=True`) и экспорт каскадов в подписки (для основы и удалённой входной ноды).
+- Оффлайн-удаление недоступной ноды из панели и подписок без SSH (`forget` с очисткой связанных каскадов, артефактов и трафика) и удалённое обновление нод с основы по SSH (`upgrade`).
+- Полноценный CLI для нод и каскадов: `hydra node {list,sync,check,upgrade,remove,forget}` и `hydra cascade {list,check,create,rename,remove}`.
 - Подменю «TLS-сертификаты» рядом с Sync Agent: полный локальный инвентарь Certbot (включая неиспользуемые сертификаты), сроки и назначения, принудительный перевыпуск и удаление по точному подтверждению имени. Операции используют apply lock, snapshot/rollback lineage и TLS-служб, события apply journal; назначенный сертификат можно удалить с явным предупреждением, без отключения протоколов и без отзыва у CA. Внешние настроенные TLS-файлы доступны только для просмотра.
 - Форматы подписок FlClash/Mihomo (`format=clash`, alias `flclash`) и Happ (`format=happ`): автодетект по User-Agent, ручные ссылки в TUI, выбор только совместимых профилей основы и managed nodes; чужие NekoBox-контейнеры не попадают в Happ, неизвестные XHTTP-расширения не упрощаются для Clash.
 - Managed nodes v2: enrollment по подтверждённому SSH host key, pinned source SHA, ограниченный mTLS `/v1` agent, durable operations и локальные receipt-committed profile bundles.
 - Изменение протокола атомарно записывает definition, frozen `NodeDesired` и pending apply operation одним state CAS до network/host effects; resume продолжает с теми же operation ID и payload.
 - Apply proof привязан к digest runtime-конфигурации отдельно от process billing epoch: config-only change отзывает stale receipt, не начисляя прежние absolute counters повторно.
-- Новый TUI использует typed protocol fields и application boundary. Двух-hop cascade runtime не подключён и остаётся fail-closed; рабочий cascade маршрут не заявляется.
+- Мягкая обработка ошибок в TUI каскадов и фильтрация выбранного входа из кандидатов выхода; `vless_cdn`: исправлены `needs_mux` при одиночном использовании, передача `encryption_mode` в `share_link`, автоподготовка/сертификат `origin_host` и сохранение ключей на управляемых нодах, а также сбалансированные дефолты XHTTP/XMUX (`sc_max_each_post_bytes: 1000-6000`, `x_padding_bytes: 32-128`, `sc_max_buffered_posts: 50`, `max_connections: 4`, `h_max_reusable_secs: 60-120`, `h_keep_alive_period: 15`) для стабильной работы через Yandex CDN.
 
 ### Изменено
 

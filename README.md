@@ -7,7 +7,7 @@
 
 **Оркестратор многопротокольных прокси-серверов на базе Sing-Box**
 
-[![Version](https://img.shields.io/badge/version-3.0.0-blue.svg?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.1-blue.svg?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.13-green.svg?style=flat-square)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-lightgrey.svg?style=flat-square)](https://ubuntu.com/)
@@ -54,7 +54,7 @@ Sing-Box, Caddy L4 и nftables — производная от него. При�
 </table>
 
 > [!IMPORTANT]
-> `3.0.0` — текущая версия ветки `dev`. Это канал разработки и
+> `3.0.1` — текущая версия ветки `dev`. Это канал разработки и
 > активного бета-тестирования.
 > Для рабочей эксплуатации используйте чистый Ubuntu 22.04+ или Debian 12+ и
 > обязательно настройте резервное копирование.
