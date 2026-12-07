@@ -284,19 +284,32 @@ def menu_cascades(app: ApplicationService) -> None:
         choice = menu(options, "КАСКАДЫ")
         if choice == "0":
             return
-        if choice == "A":
-            _create_cascade(app, nodes)
-        elif choice in indexed:
-            _cascade_card(indexed[choice], app)
+        try:
+            if choice == "A":
+                _create_cascade(app, nodes)
+            elif choice in indexed:
+                _cascade_card(indexed[choice], app)
+        except Exception as exc:
+            error(f"Операция с каскадом не выполнена: {_reason(exc)}")
+            prompt("Enter — продолжить")
 
 
 def _create_cascade(app: ApplicationService, nodes: list[NodeView]) -> None:
     participants = [("base", "Основа"), *((item.definition.id, item.definition.name) for item in nodes)]
+    if len(participants) < 2:
+        error("Для каскада нужна хотя бы одна добавленная нода помимо основы.")
+        prompt("Enter — продолжить")
+        return
     entry = _choose_participant("ВХОД", participants)
     if entry is None:
         return
-    exit = _choose_participant("ВЫХОД", participants)
+    exit_candidates = [item for item in participants if item[0] != entry]
+    exit = _choose_participant("ВЫХОД", exit_candidates)
     if exit is None:
+        return
+    if exit == entry:
+        error(_reason("cascade participants must be different"))
+        prompt("Enter — продолжить")
         return
     options = app.nodes.cascade_options(entry, exit)
     supported = [item for item in options if item.supported]
@@ -304,6 +317,7 @@ def _create_cascade(app: ApplicationService, nodes: list[NodeView]) -> None:
         error("Нет общих включённых протоколов (VLESS/AnyTLS) на обоих узлах")
         for item in options:
             error(f"{protocol_label(item.name)}: {item.reason or 'не поддержан'}")
+        prompt("Enter — продолжить")
         return
     name = ask("Название профиля каскада")
     if not name or not name.strip():
@@ -326,11 +340,13 @@ def _create_cascade(app: ApplicationService, nodes: list[NodeView]) -> None:
             selected.remove(value) if value in selected else selected.append(value)
     if not selected:
         error("Каскад требует хотя бы один протокол")
+        prompt("Enter — продолжить")
         return
     definition = CascadeDefinition(secrets.token_hex(12), name.strip(), entry, exit, selected)
     if not confirm(f"Создать {definition.name}: {entry} → {exit}?", default=False):
         return
     _show_report("СОЗДАНИЕ КАСКАДА", app.nodes.save_cascade(definition, confirmed=True))
+    prompt("Enter — продолжить")
 
 
 def _cascade_card(definition: CascadeDefinition, app: ApplicationService) -> None:
@@ -346,15 +362,17 @@ def _cascade_card(definition: CascadeDefinition, app: ApplicationService) -> Non
     if choice == "1":
         report = app.nodes.check_cascade(definition.id)
         lines = [
-            f"{protocol_label(name)}: {item.get('outcome', 'unknown')} {item.get('reason', '')}".strip()
+            f"{protocol_label(name)}: {item.get('outcome', 'unknown')} {_reason(item.get('reason', ''))}".strip()
             for name, item in report.get("protocols", {}).items()
         ]
         panel("ПРОВЕРКА КАСКАДА", lines or ["Нет данных"], wrap=True)
+        prompt("Enter — продолжить")
     elif choice == "2":
         name = ask("Новое имя каскада", definition.name)
         if name and name.strip() and name.strip() != definition.name:
             app.nodes.rename_cascade(definition.id, name.strip())
             success("Имя профиля изменено; маршрут и ключи сохранены")
+            prompt("Enter — продолжить")
     elif choice == "3" and confirm(f"Удалить каскад {definition.name}?", default=False):
         result = app.nodes.remove_cascade(definition.id, confirmed=True)
         _show_report("УДАЛЕНИЕ КАСКАДА", result)
@@ -362,6 +380,7 @@ def _cascade_card(definition: CascadeDefinition, app: ApplicationService) -> Non
             "Участник недоступен. Удалить каскад только из панели и подписок?", default=False
         ):
             _show_report("УДАЛЕНИЕ КАСКАДА", app.nodes.remove_cascade(definition.id, confirmed=True, force=True))
+        prompt("Enter — продолжить")
 
 
 def _choose_participant(header: str, participants: list[tuple[str, str]]) -> str | None:
@@ -412,10 +431,20 @@ def _show_report(title: str, report: Any) -> None:
 
 
 def _reason(exc: object) -> str:
+    if isinstance(exc, str) and not exc:
+        return ""
     reason = str(exc) if str(exc) else type(exc).__name__
     return {
         CONFIRMATION_TIMEOUT:
             "За время ожидания нода не подтвердила применение изменений.",
+        "cascade participants must be different":
+            "Вход и выход каскада должны быть разными серверами.",
+        "cascade must select at least one protocol":
+            "Каскад должен использовать хотя бы один протокол (VLESS или AnyTLS).",
+        "managed-node cascades must be removed before deleting a participant":
+            "Нода используется в каскадах. Сначала удалите их или используйте локальное удаление.",
+        "cascade probe outbound is unavailable; sync entry node first":
+            "Профиль проверки ещё не синхронизирован на входном сервере. Выполните sync и повторите проверку.",
         "remove or reconfigure affected cascades before changing this node":
             "Нода используется в каскадах. Сначала удалите их, затем измените протоколы.",
         "managed-node target already has an active operation":
