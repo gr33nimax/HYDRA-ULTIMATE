@@ -20,8 +20,13 @@ from hydra.contracts.managed_node_models import (
     canonical_digest,
 )
 from hydra.contracts.managed_node_observations import ConfirmedProfiles
-from hydra.core.state_managed_nodes import managed_nodes_from_extensions, store_managed_nodes
-from hydra.core.state_models import AppState, PluginState, User
+from hydra.core.state_models import (
+    AppState,
+    PluginState,
+    User,
+    managed_nodes_from_extensions,
+    store_managed_nodes,
+)
 from hydra.services.configuration import restore_state_in_place
 from hydra.services.managed_nodes.access import user_from_assignment
 from hydra.services.managed_nodes.cascade_overlay import CascadeOverlayStore, build_entry_profiles

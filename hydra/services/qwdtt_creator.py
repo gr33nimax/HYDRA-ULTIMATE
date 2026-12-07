@@ -8,15 +8,15 @@ from datetime import datetime, timezone
 from typing import Callable, Protocol
 
 from hydra.core.errors import ErrorCode, ServiceResult, failed_result
-from hydra.core.state_creator_models import (
+from hydra.core.state_models import (
     DEFAULT_QWDTT_REFRESH_INTERVAL,
     DEFAULT_QWDTT_ROOM_COUNT,
     MAX_QWDTT_REFRESH_INTERVAL,
     MIN_QWDTT_REFRESH_INTERVAL,
+    AppState,
     get_creator_consumer,
     normalize_qwdtt_room_count,
 )
-from hydra.core.state_models import AppState
 from hydra.services.configuration import restore_state_in_place
 from hydra.services.creator_sessions import (
     CreatorSessionGroup,

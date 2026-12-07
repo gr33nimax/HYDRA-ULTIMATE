@@ -8,13 +8,13 @@ from typing import Protocol
 from datetime import datetime, timezone
 
 from hydra.core.singbox_upgrade import newer_release_available
-from hydra.core.state_kernel_models import (
+from hydra.core.state_models import (
     DEFAULT_KERNEL_CHANNEL,
     KERNEL_HYDRACORE,
+    AppState,
     KernelConfig,
     validate_kernel_config,
 )
-from hydra.core.state_models import AppState
 from hydra.services.configuration import restore_state_in_place
 
 

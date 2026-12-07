@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from hydra.core.state_kernel_models import (
+from hydra.core.state_models import (
     KERNEL_HYDRACORE,
     resolve_kernel_channel,
 )

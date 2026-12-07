@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from hydra.core.state_creator_models import (
+from hydra.core.state_models import (
     DEFAULT_QWDTT_ROOM_COUNT,
     MAX_QWDTT_ROOM_COUNT,
     normalize_qwdtt_room_count,

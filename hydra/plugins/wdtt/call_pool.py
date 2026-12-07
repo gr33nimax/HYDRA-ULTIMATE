@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from urllib.parse import quote
 
-from hydra.core.state_creator_models import (
+from hydra.core.state_models import (
     MAX_QWDTT_ROOM_COUNT,
     MIN_QWDTT_ROOM_COUNT,
 )

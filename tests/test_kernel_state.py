@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import pytest
 
-from hydra.core.state_kernel_models import (
+from hydra.core.state_migrations import import_legacy_state, normalize_state_document
+from hydra.core.state_models import (
     DEFAULT_KERNEL_CHANNEL,
     KERNEL_HYDRACORE,
     OFFERED_KERNEL_CHANNELS,
+    AppState,
     KernelConfig,
+    PluginState,
     resolve_kernel_channel,
+    unpack_state_document,
     validate_kernel_config,
     validate_raw_kernel_config,
+    validate_state,
 )
-from hydra.core.state_format import unpack_state_document
-from hydra.core.state_migrations import import_legacy_state, normalize_state_document
-from hydra.core.state_models import AppState, PluginState, validate_state
 
 
 def test_legacy_importer_moves_stock_core_to_hydracore_stable() -> None:

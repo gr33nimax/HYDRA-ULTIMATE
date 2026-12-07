@@ -7,7 +7,7 @@ from hydra.contracts.managed_node_models import CascadeDefinition, Operation, ca
 from hydra.core import state as state_backend
 from hydra.core.host import HostBackend
 from hydra.core.state import AppState, PluginState, User
-from hydra.core.state_managed_nodes import ManagedNodesState, store_managed_nodes
+from hydra.core.state_models import ManagedNodesState, store_managed_nodes
 from hydra.services.application import ApplicationService
 from hydra.services.managed_nodes.probe_clients import ManagedNodeProbeIdentityStore
 from hydra.services.managed_nodes.operations import ManagedNodeOperationsService

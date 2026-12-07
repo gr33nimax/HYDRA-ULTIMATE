@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 from hydra.core.singbox_upgrade import newer_release_available
-from hydra.core.state_kernel_models import OFFERED_KERNEL_CHANNELS, resolve_kernel_channel
-from hydra.core.state_models import AppState
+from hydra.core.state_models import (
+    OFFERED_KERNEL_CHANNELS,
+    AppState,
+    resolve_kernel_channel,
+)
 from hydra.services.application import ApplicationService
 from hydra.ui.log_viewer import show_source
 from hydra.ui.tui import (

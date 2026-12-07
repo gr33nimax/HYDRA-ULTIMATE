@@ -8,12 +8,12 @@ from dataclasses import replace
 
 from hydra.contracts.managed_node_installation import InstallPlan
 from hydra.contracts.managed_node_models import NodeDefinition, Operation, canonical_digest
-from hydra.core.state_managed_nodes import (
+from hydra.core.state_models import (
+    AppState,
     ManagedNodesState,
     managed_nodes_from_extensions,
     store_managed_nodes,
 )
-from hydra.core.state_models import AppState
 from hydra.services.managed_nodes.accounting import retire_node_traffic
 
 StateUpdater = Callable[[Callable[[AppState], object]], tuple[AppState, object]]

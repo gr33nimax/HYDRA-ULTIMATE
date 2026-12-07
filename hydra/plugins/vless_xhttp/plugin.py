@@ -386,7 +386,7 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
 
         import secrets
 
-        from hydra.core.singbox_keys import generate_reality_keypair
+        from hydra.core.singbox import generate_reality_keypair
 
         config = protocol.config
         target = validate_handshake(

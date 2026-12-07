@@ -3,8 +3,7 @@ from __future__ import annotations
 import pytest
 
 from hydra.core.state import AppState, User, validate_state
-from hydra.core.state_creator_models import HeadlessCreatorConfig
-from hydra.core.state_models import validate_raw_state
+from hydra.core.state_models import HeadlessCreatorConfig, validate_raw_state
 
 
 def test_validate_state_accepts_defaults_and_users():

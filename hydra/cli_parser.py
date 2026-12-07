@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from hydra.core.state_kernel_models import (
+from hydra.core.state_models import (
     DEFAULT_KERNEL_CHANNEL,
     OFFERED_KERNEL_CHANNELS,
 )

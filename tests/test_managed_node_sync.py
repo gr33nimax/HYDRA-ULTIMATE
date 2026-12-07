@@ -19,8 +19,8 @@ from hydra.contracts.managed_node_models import (
 )
 from hydra.contracts.managed_node_observations import ConfirmedProfiles, NodeSample
 from hydra.core.host import HOST
+from hydra.core.state import desired_payload, merge_runtime_state
 from hydra.core.state_models import AppState
-from hydra.core.state_runtime import desired_payload, merge_runtime_state
 from hydra.services.managed_nodes.agent import ManagedNodeAgent
 from hydra.services.managed_nodes.checks import ManagedNodeCheckService
 from hydra.services.managed_nodes.client import ManagedNodeError

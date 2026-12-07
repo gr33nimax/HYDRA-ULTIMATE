@@ -6,8 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hydra.core.host import HostBackend
-from hydra.core.state_creator_models import HeadlessCreatorConfig
-from hydra.core.state_models import AppState, PluginState, User
+from hydra.core.state_models import AppState, HeadlessCreatorConfig, PluginState, User
 from hydra.services.calls import CallsService
 from hydra.services.calls_health import CallsProbeStore, ProbeDecision
 from hydra.services.creator_sessions import (

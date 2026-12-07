@@ -5,8 +5,8 @@ import shutil
 from pathlib import Path
 
 from hydra.core import state as state_module
-from hydra.core.state_format import unpack_state_document
 from hydra.core.state_migrations import import_legacy_state
+from hydra.core.state_models import unpack_state_document
 
 
 def test_legacy_importer_adds_released_device_fields_without_mutating_source():

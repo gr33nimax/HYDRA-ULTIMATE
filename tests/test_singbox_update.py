@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hydra.core import singbox, singbox_units
+from hydra.core import singbox
 from hydra.core.singbox import (
     parse_version,
     update_kernel,
@@ -240,11 +240,11 @@ def test_service_unit_drift_detects_legacy_capability_set(tmp_path):
     service_path = tmp_path / "sing-box.service"
     binary_path = tmp_path / "sing-box"
     config_path = tmp_path / "config.json"
-    current = singbox_units.render_service_unit(binary_path, config_path)
+    current = singbox.render_service_unit(binary_path, config_path)
 
     service_path.write_text(current, encoding="utf-8")
     assert (
-        singbox_units.service_unit_needs_update(
+        singbox.service_unit_needs_update(
             service_path,
             binary_path,
             config_path,
@@ -257,7 +257,7 @@ def test_service_unit_drift_detects_legacy_capability_set(tmp_path):
         encoding="utf-8",
     )
     assert (
-        singbox_units.service_unit_needs_update(
+        singbox.service_unit_needs_update(
             service_path,
             binary_path,
             config_path,
@@ -270,7 +270,7 @@ def test_service_unit_has_no_reload_hook():
     # `ExecReload` у sing-box означает «убить ядро»: SIGHUP он обрабатывает как остановку,
     # а не как перечитку конфига. Хука быть не должно — иначе ручной `systemctl reload`
     # молча роняет сервис, и он поднимается только через RestartSec.
-    unit = singbox_units.render_service_unit(
+    unit = singbox.render_service_unit(
         Path("/usr/local/bin/sing-box"),
         Path("/etc/sing-box/config.json"),
     )

@@ -13,12 +13,12 @@ from typing import Callable, Iterable
 
 from hydra.core.apply_transaction import ApplyTransaction
 from hydra.core.hydrabox_keys import generate_hydrabox_jwe_key
-from hydra.core.state_validation import supports_personal_protocol_access
 from hydra.core.state_models import (
     AppState,
     User,
     add_user as append_user,
     find_user,
+    supports_personal_protocol_access,
 )
 from hydra.core.transaction_helpers import persisted_state_transaction
 from hydra.plugins.base import BasePlugin

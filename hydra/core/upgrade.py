@@ -6,8 +6,7 @@ import sys
 from pathlib import Path
 
 from hydra import __version__
-from hydra.core.state_format import STATE_FORMAT_VERSION
-from hydra.core.state_models import AppState, validate_state
+from hydra.core.state_models import STATE_FORMAT_VERSION, AppState, validate_state
 from hydra.core.host import HOST
 from hydra.utils.commands import CommandError
 

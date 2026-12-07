@@ -27,8 +27,8 @@ from hydra.core.sni_router import (
     GO_RELEASES_URL,
     _official_go_digest,
     _run_caddy_build,
+    probe_tls_route,
 )
-from hydra.core.sni_router_runtime import probe_tls_route
 from hydra.core.state import AppState, PluginState
 
 
@@ -172,10 +172,10 @@ def test_tls_route_probe_requires_verified_h2_handshake():
     context.wrap_socket.return_value = tls
 
     with patch(
-        "hydra.core.sni_router_runtime.socket.create_connection",
+        "hydra.core.sni_router.socket.create_connection",
         return_value=raw,
     ) as connect, patch(
-        "hydra.core.sni_router_runtime.ssl.create_default_context",
+        "hydra.core.sni_router.ssl.create_default_context",
         return_value=context,
     ):
         healthy, detail = probe_tls_route("xhttp.example.com")
@@ -200,10 +200,10 @@ def test_tls_route_probe_rejects_wrong_alpn():
     context.wrap_socket.return_value = tls
 
     with patch(
-        "hydra.core.sni_router_runtime.socket.create_connection",
+        "hydra.core.sni_router.socket.create_connection",
         return_value=raw,
     ), patch(
-        "hydra.core.sni_router_runtime.ssl.create_default_context",
+        "hydra.core.sni_router.ssl.create_default_context",
         return_value=context,
     ):
         healthy, detail = probe_tls_route("xhttp.example.com")
@@ -628,16 +628,10 @@ def test_rebuild_runs_caddy_l4_with_only_sub_domain():
 
 
 def test_rollback_runtime_restores_binary_before_single_restart(tmp_path):
-    from types import SimpleNamespace
-    from hydra.core.sni_router_reconcile import _rollback_runtime
-    from hydra.core.sni_router_runtime_models import RuntimeBackup
+    from hydra.core.sni_router import RuntimeBackup, _rollback_runtime
 
     events: list[str] = []
     cfg_path = tmp_path / "caddy.json"
-    settings = SimpleNamespace(
-        caddy_config=cfg_path,
-        caddy_service_name="caddy-l4",
-    )
     backup = RuntimeBackup(
         config=b"{}",
         caddy_unit=None,
@@ -646,11 +640,23 @@ def test_rollback_runtime_restores_binary_before_single_restart(tmp_path):
         source_transparency=False,
     )
     host = MagicMock()
-    host.run.side_effect = lambda cmd, **_kw: events.append(f"run:{' '.join(cmd)}") or MagicMock(returncode=0)
-    ops = SimpleNamespace(restore_binary=lambda: events.append("restore_binary"))
+    host.run.side_effect = (
+        lambda cmd, **_kw: events.append(f"run:{' '.join(cmd)}") or MagicMock(returncode=0)
+    )
 
-    with patch("hydra.core.sni_router_reconcile._restore_routing_units", side_effect=lambda *_a: events.append("restore_units")):
-        _rollback_runtime(settings, host, ops, backup, upgraded_binary=True)
+    with (
+        patch("hydra.core.sni_router.CADDY_CFG", cfg_path),
+        patch("hydra.core.sni_router.HOST", host),
+        patch(
+            "hydra.core.sni_router._restore_routing_units",
+            side_effect=lambda *_a: events.append("restore_units"),
+        ),
+        patch(
+            "hydra.core.sni_router._restore_previous_caddy_binary",
+            side_effect=lambda: events.append("restore_binary") or True,
+        ),
+    ):
+        _rollback_runtime(backup, upgraded_binary=True)
 
     assert events == ["restore_units", "restore_binary", "run:systemctl restart caddy-l4"]
 

@@ -5,8 +5,7 @@ from __future__ import annotations
 import math
 from datetime import datetime
 
-from hydra.core.state_models import AppState, User, find_user
-from hydra.core.state_validation import supports_personal_protocol_access
+from hydra.core.state_models import AppState, User, find_user, supports_personal_protocol_access
 from hydra.plugins.base import PluginCategory
 from hydra.services.application import ApplicationService
 from hydra.services.user_access import (

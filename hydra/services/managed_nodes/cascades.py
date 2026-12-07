@@ -11,8 +11,7 @@ from hydra.contracts.managed_node_cascade import CASCADE_PROTOCOLS, CascadeOverl
 from hydra.contracts.managed_node_models import CascadeDefinition, Operation, canonical_digest
 from hydra.contracts.managed_node_observations import CheckResult, ProtocolOption
 from hydra.contracts.managed_node_probe import ProbeMaterial
-from hydra.core.state_managed_nodes import managed_nodes_from_extensions
-from hydra.core.state_models import AppState, User
+from hydra.core.state_models import AppState, User, managed_nodes_from_extensions
 from hydra.services.managed_nodes.cascade_overlay import (
     CascadeOverlayStore,
     CascadeSecretStore,

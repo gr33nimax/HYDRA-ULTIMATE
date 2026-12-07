@@ -7,8 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from hydra.core.host import HostBackend
-from hydra.core.state_kernel_models import KERNEL_HYDRACORE
-from hydra.core.state_models import AppState
+from hydra.core.state_models import KERNEL_HYDRACORE, AppState
 from hydra.services.kernel import KernelRuntimeStatus, KernelService
 from hydra.services.kernel_infrastructure import KernelInfrastructure
 

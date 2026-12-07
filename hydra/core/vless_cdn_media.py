@@ -28,7 +28,7 @@ from hydra.contracts.vless_cdn import (
     as_int,
 )
 from hydra.core import systemd, vless_cdn_stream
-from hydra.core.sni_router_http import PLAYLIST_CACHE_CONTROL, PLAYLIST_CONTENT_TYPE
+from hydra.core.sni_router_document import PLAYLIST_CACHE_CONTROL, PLAYLIST_CONTENT_TYPE
 
 GATE_UNIT_NAME = "hydra-vless-cdn-media"
 GATE_UNIT_SERVICE = f"{GATE_UNIT_NAME}.service"

@@ -53,7 +53,7 @@ def _reality_state(**config: object) -> AppState:
     state = _state()
     plugin = VlessXhttpPlugin()
     with patch(
-        "hydra.core.singbox_keys.generate_reality_keypair",
+        "hydra.core.singbox.generate_reality_keypair",
         return_value=KEYPAIR,
     ):
         plugin.set_security(state, MODE_REALITY, handshake=HANDSHAKE)
@@ -173,7 +173,7 @@ def test_existing_keys_are_reused_instead_of_regenerated():
     plugin = VlessXhttpPlugin()
 
     with patch(
-        "hydra.core.singbox_keys.generate_reality_keypair",
+        "hydra.core.singbox.generate_reality_keypair",
     ) as generate:
         plugin.set_security(state, MODE_REALITY, handshake="www.icloud.com")
 

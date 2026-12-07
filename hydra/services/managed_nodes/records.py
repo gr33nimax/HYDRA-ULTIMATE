@@ -13,12 +13,12 @@ from hydra.contracts.managed_node_models import (
     Operation,
     ProtocolAssignment,
 )
-from hydra.core.state_managed_nodes import (
+from hydra.core.state_models import (
+    AppState,
     ManagedNodesState,
     managed_nodes_from_extensions,
     store_managed_nodes,
 )
-from hydra.core.state_models import AppState
 from hydra.services.managed_nodes import removal_records
 from hydra.services.managed_nodes.diagnostics import safe_reason as _safe_reason
 from hydra.utils.commands import redact_text

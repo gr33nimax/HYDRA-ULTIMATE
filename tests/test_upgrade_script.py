@@ -65,7 +65,7 @@ def test_linux_integration_smoke_uses_the_canonical_state_format_version():
     for script in (LINUX_INTEGRATION_SMOKE, LINUX_UPGRADE_SMOKE):
         source = script.read_text(encoding="utf-8")
 
-        assert "from hydra.core.state_format import STATE_FORMAT_VERSION" in source
+        assert "from hydra.core.state_models import STATE_FORMAT_VERSION" in source
         assert 'state["format_version"] == STATE_FORMAT_VERSION' in source
         assert '= "4"' not in source
 

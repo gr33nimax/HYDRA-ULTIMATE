@@ -15,14 +15,23 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from hydra.contracts import ConfigFragment
+from hydra.core.kernel_release_channels import (
+    KernelReleaseSelection,
+    kernel_release_selection,
+)
 from hydra.core.state import load_state
-from hydra.core.state_models import AppState, PluginState
-from hydra.core.host import HOST
-from hydra.core.singbox_config_security import redacted_debug_config
-from hydra.core import singbox_config, singbox_service, singbox_units
+from hydra.core.state_models import (
+    DEFAULT_KERNEL_CHANNEL,
+    KERNEL_HYDRACORE,
+    AppState,
+    PluginState,
+)
+from hydra.core.host import HOST, HostBackend
+from hydra.core import singbox_config
+from hydra.core.singbox_config import redacted_debug_config
 from hydra.core.singbox_upgrade import (
     UpgradeOperations,
     migrate_runtime_dns_config,
@@ -85,8 +94,98 @@ def _run(cmd: list, capture: bool = True, timeout: int = 30) -> subprocess.Compl
     return HOST.run(cmd, timeout=timeout, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
+def generate_reality_keypair() -> tuple[str, str]:
+    """Return a fresh Reality (private, public) X25519 pair from the kernel."""
+    binary = _find_singbox()
+    if not binary:
+        raise RuntimeError(
+            "sing-box не установлен: невозможно создать ключи Reality",
+        )
+    result = _run([str(binary), "generate", "reality-keypair"])
+    if result.returncode != 0:
+        raise RuntimeError("sing-box не смог создать пару ключей Reality")
+    keys: dict[str, str] = {}
+    for line in str(result.stdout or "").splitlines():
+        name, separator, value = line.partition(":")
+        if separator:
+            keys[name.strip().lower()] = value.strip()
+    private_key = keys.get("privatekey", "")
+    public_key = keys.get("publickey", "")
+    if not private_key or not public_key:
+        raise RuntimeError("вывод sing-box не содержит пары ключей Reality")
+    return private_key, public_key
+
+
+def custom_kernel_selected(version: str | None, state_loader: Callable[[], Any]) -> bool:
+    """Detect either an installed or desired custom core without mutating state."""
+    if "hydracore" in (version or "").lower():
+        return True
+    try:
+        return state_loader().kernel.provider == KERNEL_HYDRACORE
+    except Exception:
+        return False
+
+
+def selected_kernel_release(state_loader: Callable[[], Any]) -> KernelReleaseSelection:
+    """Resolve the persisted kernel channel to its release selection."""
+    try:
+        channel = state_loader().kernel.channel
+    except Exception:
+        channel = DEFAULT_KERNEL_CHANNEL
+    return kernel_release_selection(KERNEL_HYDRACORE, channel)
+
+
+def inspect_current_config(
+    config_path: Path,
+    find_binary: Callable[[], Path | None],
+    run: Callable[..., Any],
+) -> tuple[bool | None, str]:
+    """Validate the installed config and redact the candidate's error detail."""
+    if not config_path.exists():
+        return None, ""
+    binary = find_binary()
+    if binary is None:
+        return None, ""
+    try:
+        checked = run([str(binary), "check", "-c", str(config_path)])
+    except (OSError, subprocess.SubprocessError) as exc:
+        return False, str(exc)
+    if checked.returncode == 0:
+        return True, ""
+    output = str(checked.stderr or checked.stdout or "unknown error").strip()
+    return False, redact_text(output.splitlines()[-1] if output else "unknown error")
+
+
+def configured_inbound_exists(config_path: Path, tag: str) -> bool:
+    """Inspect the applied artifact for a single inbound tag."""
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, TypeError, ValueError):
+        return False
+    return any(
+        isinstance(inbound, dict) and inbound.get("tag") == tag
+        for inbound in config.get("inbounds", [])
+    )
+
+
+def failure_detail(run: Callable[..., Any]) -> str:
+    """Return a short systemd journal detail suitable for TUI and logs."""
+    try:
+        result = run(
+            ["journalctl", "-u", "sing-box", "-n", "8", "--no-pager"],
+            timeout=5,
+        )
+        output = result.stdout or result.stderr or ""
+        lines = [line.strip() for line in output.splitlines() if line.strip()]
+        if lines:
+            return redact_text(lines[-1])
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "служба не перешла в стабильное состояние"
+
+
 def validate_current_config() -> tuple[bool | None, str]:
-    return singbox_service.inspect_current_config(SINGBOX_CONFIG, _find_singbox, _run)
+    return inspect_current_config(SINGBOX_CONFIG, _find_singbox, _run)
 
 
 def preflight_conflicts(config: dict) -> list[str]:
@@ -125,7 +224,7 @@ def _custom_kernel_selected() -> bool:
         version = get_version()
     except Exception:
         version = None
-    return singbox_service.custom_kernel_selected(version, load_state)
+    return custom_kernel_selected(version, load_state)
 
 
 def install(force: bool = False) -> bool:
@@ -148,7 +247,7 @@ def install(force: bool = False) -> bool:
     def _match(name: str) -> bool:
         return name == f"hydracore-vps-linux-{arch}.tar.gz"
 
-    selection = singbox_service.selected_kernel_release(load_state)
+    selection = selected_kernel_release(load_state)
 
     with tempfile.TemporaryDirectory(prefix="hydra-kernel-") as directory:
         dest = Path(directory)
@@ -333,12 +432,70 @@ def write_config(config: dict) -> bool:
 # ═════════════════════════════════════════════════════════════════════════════
 
 
+def render_service_unit(binary_path: Path, config_path: Path) -> str:
+    """Render the systemd unit expected by the current HYDRA release."""
+    return f"""[Unit]
+Description=sing-box service
+Documentation=https://sing-box.sagernet.org
+After=network.target nss-lookup.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/var/lib/sing-box
+Environment=LEGACY_DNS_SERVERS=true ENABLE_DEPRECATED_LEGACY_DNS_SERVERS=true ENABLE_DEPRECATED_MISSING_DOMAIN_RESOLVER=true
+ExecStart={binary_path} run -c {config_path}
+# Перезагрузки конфига на ходу sing-box не умеет: SIGHUP он обрабатывает как остановку, и
+# `systemctl reload` убивает ядро (а RestartSec=30 поднимает его только через полминуты).
+# Поэтому хука нет: применять конфиг надо перезапуском, и это делает singbox.reload().
+Restart=on-failure
+RestartSec=30
+LimitNPROC=500
+LimitNOFILE=1000000
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_SYS_PTRACE
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def service_unit_needs_update(
+    service_path: Path,
+    binary_path: Path,
+    config_path: Path,
+) -> bool:
+    """Return whether the installed unit differs from HYDRA's current unit."""
+    try:
+        installed_unit = service_path.read_text(encoding="utf-8")
+    except OSError:
+        return True
+    return installed_unit != render_service_unit(binary_path, config_path)
+
+
+def install_service_unit(
+    service_path: Path,
+    binary_path: Path,
+    config_path: Path,
+    host: HostBackend,
+) -> bool:
+    """Write the managed unit and reload the systemd manager."""
+    Path("/var/lib/sing-box").mkdir(parents=True, exist_ok=True)
+    service_path.parent.mkdir(parents=True, exist_ok=True)
+    service_path.write_text(
+        render_service_unit(binary_path, config_path),
+        encoding="utf-8",
+    )
+    result = host.run(["systemctl", "daemon-reload"])
+    return result.returncode == 0
+
+
 def _service_unit_needs_update() -> bool:
     """Compatibility wrapper for managed unit drift detection."""
     bin_path = _find_singbox()
     if not bin_path:
         return False
-    return singbox_units.service_unit_needs_update(
+    return service_unit_needs_update(
         SINGBOX_SERVICE,
         bin_path,
         SINGBOX_CONFIG,
@@ -352,7 +509,7 @@ def _install_service() -> bool:
         return False
 
     # Создаём рабочую директорию (нужна для sing-box run)
-    return singbox_units.install_service_unit(
+    return install_service_unit(
         SINGBOX_SERVICE,
         bin_path,
         SINGBOX_CONFIG,
@@ -401,7 +558,7 @@ def stop() -> bool:
 
 def _service_failure_detail() -> str:
     """Return a short systemd journal detail suitable for TUI and logs."""
-    return singbox_service.failure_detail(_run)
+    return failure_detail(_run)
 
 
 def wait_until_stable(checks: int = 3, interval: float = 0.5) -> bool:
@@ -453,7 +610,7 @@ def is_running() -> bool:
 
 
 def has_configured_inbound(tag: str) -> bool:
-    return singbox_service.configured_inbound_exists(SINGBOX_CONFIG, tag)
+    return configured_inbound_exists(SINGBOX_CONFIG, tag)
 
 
 def enable_autostart() -> None:

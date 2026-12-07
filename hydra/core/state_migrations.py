@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import copy
 
-from hydra.core.state_creator_models import DEFAULT_QWDTT_ROOM_COUNT
-from hydra.core.state_format import (
+from hydra.core.state_models import (
+    DEFAULT_QWDTT_ROOM_COUNT,
+    KERNEL_HYDRACORE,
+    LEGACY_SCHEMA_VERSION,
     STATE_FORMAT_VERSION,
     is_state_document,
+    normalize_legacy_kernel,
     pack_state_document,
     unpack_state_document,
-)
-from hydra.core.state_kernel_models import KERNEL_HYDRACORE, normalize_legacy_kernel
-from hydra.core.state_validation import (
-    LEGACY_SCHEMA_VERSION,
     validate_raw_state,
     validate_supported_version,
 )

@@ -21,8 +21,7 @@ from hydra.contracts.managed_node_cascade import (
 from hydra.contracts.managed_node_models import CascadeDefinition, canonical_digest
 from hydra.contracts.managed_node_observations import ConfirmedProfile
 from hydra.core.host import HostBackend
-from hydra.core.state_managed_nodes import ManagedNodesState
-from hydra.core.state_models import AppState, User
+from hydra.core.state_models import AppState, ManagedNodesState, User
 from hydra.services.user_access import access_status
 
 _CASCADE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")

@@ -15,7 +15,7 @@ from hydra.contracts.hydracore_calls import supports_native_vk_calls, supports_v
 from hydra.core.host import HostBackend
 from hydra.core.singbox_config import migrate_legacy_default_dns
 from hydra.core.singbox_upgrade import version_token
-from hydra.core.state_kernel_models import (
+from hydra.core.state_models import (
     KERNEL_HYDRACORE,
 )
 from hydra.services.kernel import KernelRuntimeStatus

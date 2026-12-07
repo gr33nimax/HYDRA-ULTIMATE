@@ -7,8 +7,7 @@ from pathlib import Path
 import pytest
 
 from hydra.core.host import HostBackend
-from hydra.core.state_format import UnsupportedStateVersion
-from hydra.core.state_models import AppState
+from hydra.core.state_models import AppState, UnsupportedStateVersion
 from hydra.services.managed_nodes.snapshots import ManagedNodeSnapshotStore
 
 

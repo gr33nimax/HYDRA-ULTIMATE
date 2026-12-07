@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import ipaddress
+from typing import Any
 
 from hydra.contracts import ConfigFragment
 from hydra.core.state_models import AppState
@@ -305,10 +306,33 @@ def preflight_conflicts(config: dict) -> list[str]:
     return errors
 
 
+_SENSITIVE_CONFIG_KEYS = frozenset({"cookies", "join_link"})
+
+
+def redacted_debug_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Return a diagnostic copy without call credentials or shared links."""
+    redacted = copy.deepcopy(config)
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if key in _SENSITIVE_CONFIG_KEYS:
+                    value[key] = "<redacted>"
+                else:
+                    visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(redacted)
+    return redacted
+
+
 __all__ = [
     "base_config",
     "default_dns_config",
     "generate_config",
     "migrate_legacy_default_dns",
     "preflight_conflicts",
+    "redacted_debug_config",
 ]

@@ -7,15 +7,15 @@ from unittest.mock import patch
 
 import pytest
 
-from hydra.core.sni_router_audit import audit_routes
 from hydra.core.sni_router import (
+    _apply_loopback_firewall,
     _collect_backends,
+    _ensure_decoy_sites,
     _generate_config,
+    audit_routes,
+    configured_loopback_ports,
     needs_mux,
 )
-from hydra.core.sni_router_reconcile import _ensure_decoy_sites
-from hydra.core.sni_router_reconcile import _apply_loopback_firewall
-from hydra.core.sni_router_runtime import configured_loopback_ports
 from hydra.core.state import AppState, PluginState
 from hydra.plugins.vless_xhttp.plugin import (
     DECOY_DIR,
@@ -173,14 +173,11 @@ def test_audit_requires_certificate_pair_for_dynamic_tls_route(tmp_path):
         encoding="utf-8",
     )
 
-    report = audit_routes(
-        state,
-        config_path=config_path,
-        service_name="caddy-l4",
-        collect_backends=_collect_backends,
-        needs_mux=needs_mux,
-        is_active=lambda: True,
-    )
+    with (
+        patch("hydra.core.sni_router.CADDY_CFG", config_path),
+        patch("hydra.core.sni_router.is_active", return_value=True),
+    ):
+        report = audit_routes(state)
 
     assert report.ok is False
     assert any(
@@ -194,12 +191,11 @@ def test_dynamic_loopback_firewall_rules_are_comment_scoped():
     calls: list[list[str]] = []
     host = SimpleNamespace(run=lambda command, **_options: calls.append(command))
 
-    _apply_loopback_firewall(
-        [backend],
-        None,
-        SimpleNamespace(decoy_ports={}),
-        host,
-    )
+    with (
+        patch("hydra.core.sni_router._DECOY_HTTP_PORTS", {}),
+        patch("hydra.core.sni_router.HOST", host),
+    ):
+        _apply_loopback_firewall([backend], None)
 
     inserts = [
         command

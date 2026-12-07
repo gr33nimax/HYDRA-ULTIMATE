@@ -24,8 +24,7 @@ from hydra.contracts.calls_configuration import (
 )
 from hydra.core.calls_credentials import user_password
 from hydra.core.errors import ErrorCode, ServiceResult, failed_result
-from hydra.core.state_kernel_models import KERNEL_HYDRACORE
-from hydra.core.state_models import AppState, get_protocol
+from hydra.core.state_models import KERNEL_HYDRACORE, AppState, get_protocol
 from hydra.services.calls_health import CallsProbeStore, ProbeOutcome
 from hydra.services.calls_native_transition import run_native_transition
 from hydra.services.configuration import restore_state_in_place
