@@ -25,8 +25,41 @@ def main() -> int:
     match = pattern.search(changelog)
     if match is None:
         raise SystemExit(f"CHANGELOG.md has no release section for {version}")
-    notes = match.group("body").strip() + "\n"
-    Path(args.output).write_text(notes, encoding="utf-8")
+    notes = match.group("body").strip()
+    footer = "\n".join(
+        [
+            "",
+            "---",
+            "",
+            "### Установка и обновление",
+            "",
+            "Новая установка на чистую VPS (Ubuntu 22.04+ / Debian 12+):",
+            "",
+            "```bash",
+            "curl -fsSL https://raw.githubusercontent.com/gr33nimax/HYDRA-ULTIMATE/main/bootstrap.sh | sudo bash",
+            "```",
+            "",
+            "Атомарное обновление существующей установки (с preflight и откатом):",
+            "",
+            "```bash",
+            "curl -fsSL https://raw.githubusercontent.com/gr33nimax/HYDRA-ULTIMATE/main/updater.sh | sudo bash",
+            "```",
+            "",
+            "Документация: "
+            "[UPGRADE.md](https://github.com/gr33nimax/HYDRA-ULTIMATE/blob/main/docs/UPGRADE.md) · "
+            "[CHANGELOG.md](https://github.com/gr33nimax/HYDRA-ULTIMATE/blob/main/CHANGELOG.md) · "
+            "[COMPATIBILITY.md](https://github.com/gr33nimax/HYDRA-ULTIMATE/blob/main/docs/COMPATIBILITY.md)",
+            "",
+            "### Поддержать проект",
+            "",
+            "HYDRA развивается открыто и бесплатно — без телеметрии, подписок и платных модулей.",
+            "Если проект экономит вам время и стабильно держит обход:",
+            "",
+            "- Поддержать разработку (Tribute): https://web.tribute.tg/d/QHN",
+            "- Новости и обсуждения в Telegram: https://t.me/hydraucb",
+        ]
+    )
+    Path(args.output).write_text(f"{notes}{footer}\n", encoding="utf-8")
     return 0
 
 

@@ -8,17 +8,20 @@
 **Оркестратор многопротокольных прокси-серверов на базе Sing-Box**
 
 [![Version](https://img.shields.io/badge/version-3.0.1-blue.svg?style=flat-square)](CHANGELOG.md)
+[![Release](https://img.shields.io/github/v/release/gr33nimax/HYDRA-ULTIMATE?style=flat-square&color=blue)](https://github.com/gr33nimax/HYDRA-ULTIMATE/releases)
 [![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.13-green.svg?style=flat-square)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-lightgrey.svg?style=flat-square)](https://ubuntu.com/)
 [![Telegram](https://img.shields.io/badge/Telegram-hydraucb-26A5E4.svg?style=flat-square)](https://t.me/hydraucb)
+[![Sponsor](https://img.shields.io/badge/Sponsor-Tribute-ea4aaa?style=flat-square&logo=githubsponsors&logoColor=white)](https://web.tribute.tg/d/QHN)
 [![CI](https://github.com/gr33nimax/HYDRA-ULTIMATE/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/gr33nimax/HYDRA-ULTIMATE/actions/workflows/ci.yml)
 
 [Что вы получаете](#что-вы-получаете) ·
 [Протоколы](#протоколы-и-модули) ·
 [Установка](#установка) ·
 [Обновление](#обновление) ·
-[Документация](#документация)
+[Документация](#документация) ·
+[Поддержать](#поддержать-проект)
 
 </div>
 
@@ -182,7 +185,13 @@ python verify.py     # compile + lint + полный pytest
 
 ## Поддержать проект
 
-[Поддержать разработку HYDRA](https://web.tribute.tg/d/QHN).
+HYDRA развивается открыто под GPLv3 — без телеметрии, закрытых «pro»-модулей и подписок на панель.
+
+Если проект сэкономил вам вечер настройки или помог пережить очередную волну блокировок, можно поддержать разработку — донаты идут на тестовые VPS под проверку обхода БС/DPI у разных операторов, стенды для многосерверных каскадов и развитие панели управления:
+
+- 💖 **[Поддержать разработку HYDRA (Tribute)](https://web.tribute.tg/d/QHN)** — разовый или регулярный донат.
+- 📣 **[Telegram-канал @hydraucb](https://t.me/hydraucb)** — релизы, разборы обхода блокировок и обратная связь.
+- ⭐ **Звезда на GitHub** — помогает проекту чаще попадать в рекомендации и привлекать контрибьюторов.
 
 ## Связанный проект
 

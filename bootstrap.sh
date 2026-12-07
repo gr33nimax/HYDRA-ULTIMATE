@@ -48,6 +48,7 @@ result_error() {
 support_reminder() {
     echo ""
     echo -e "  ${DIM}Поддержать разработку:${NC} ${CYAN}https://web.tribute.tg/d/QHN${NC}"
+    echo -e "  ${DIM}Канал и обновления:${NC}    ${CYAN}https://t.me/hydraucb${NC}"
 }
 
 INSTALL_COMPLETED=0

@@ -19,9 +19,16 @@ except ImportError:
     class InlineKeyboardButton:
         """Minimal value object for rendering and tests without the SDK."""
 
-        def __init__(self, text: str, *, callback_data: str | None = None):
+        def __init__(
+            self,
+            text: str,
+            *,
+            callback_data: str | None = None,
+            url: str | None = None,
+        ):
             self.text = text
             self.callback_data = callback_data
+            self.url = url
 
     class InlineKeyboardMarkup:
         """Minimal keyboard container used when the SDK is unavailable."""

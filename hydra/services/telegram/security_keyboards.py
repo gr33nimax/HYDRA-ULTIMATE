@@ -70,6 +70,16 @@ def _main_keyboard():
                     callback_data="view:home",
                 ),
             ],
+            [
+                InlineKeyboardButton(
+                    "💖 Поддержать",
+                    url="https://web.tribute.tg/d/QHN",
+                ),
+                InlineKeyboardButton(
+                    "📣 Канал",
+                    url="https://t.me/hydraucb",
+                ),
+            ],
         ],
     )
 
