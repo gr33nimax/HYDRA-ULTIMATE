@@ -200,3 +200,13 @@ def test_outbound_tag_is_personal_and_stable():
 
     assert first["tag"] == second["tag"]
     assert USER.email in str(first["tag"])
+
+
+@pytest.mark.parametrize("mode", ["native", "xorpub", "random"])
+def test_share_link_preserves_encryption_mode(mode: str):
+    config = {**_config(), "encryption_mode": mode}
+    link = share_link(USER, config)
+    query = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(link).query))
+    assert query["encryption"] == outbound(USER, config)["encryption"]
+    assert f".{mode}." in query["encryption"]
+

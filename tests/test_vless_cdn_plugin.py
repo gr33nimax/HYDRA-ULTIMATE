@@ -287,3 +287,62 @@ def test_a_refused_camera_source_leaves_the_config_untouched(url):
 
 def test_camera_source_command_without_a_state_entry_is_refused():
     assert VlessCdnPlugin().set_cam_source_url(AppState(), "https://1.1.1.1/x.m3u8") is False
+
+
+def test_prepare_enable_provisions_keys_port_and_origin_cert_and_node_preserves_them():
+    from hydra.core.state_models import User
+    from hydra.services.managed_nodes.apply import _is_private_material_key
+    from hydra.services.protocol_setup import ProtocolSetupService
+    from hydra.ui._menus.node_protocol_fields import PROTOCOL_FIELDS, preflight_protocol
+
+    plugin = VlessCdnPlugin()
+    state = AppState(
+        users=[User(email="alice@example.com", uuid="11111111-1111-4111-8111-111111111111")],
+        protocols={
+            PROTOCOL_NAME: PluginState(
+                enabled=True,
+                installed=True,
+                config={"cdn_domain": "cdn.example.com", "origin_host": "origin.example.com"},
+            )
+        },
+    )
+    ensured_domains: list[str] = []
+
+    class FakeCerts:
+        def ensure(self, domain: str, _config: dict) -> tuple[str, str]:
+            ensured_domains.append(domain)
+            return f"/etc/letsencrypt/live/{domain}/fullchain.pem", f"/etc/letsencrypt/live/{domain}/privkey.pem"
+
+    ProtocolSetupService(certificates=FakeCerts(), get_plugin=lambda n: plugin if n == PROTOCOL_NAME else None).prepare_enable(
+        state, PROTOCOL_NAME
+    )
+
+    cfg = state.protocols[PROTOCOL_NAME].config
+    assert ensured_domains == ["origin.example.com"]
+    assert cfg["xhttp_path"] == DEFAULT_XHTTP_PATH
+    assert int(cfg["core_port"]) > 0
+    assert cfg["encryption_private_key"] and cfg["encryption_public_key"]
+    assert cfg["uplink_data_key"]
+    assert not plugin.configure(state).is_empty()
+
+    # Invalid uplink_data_key must degrade safely in configure() just like client.py
+    cfg["uplink_data_key"] = "bad header\nkey"
+    fragment = plugin.configure(state)
+    assert fragment.inbounds[0]["transport"]["uplink_data_key"] == "X-Data"
+
+    # Node wizard defaults & preflight validation
+    fields = {item.key: item for item in PROTOCOL_FIELDS[PROTOCOL_NAME]}
+    assert fields["xhttp_path"].default == DEFAULT_XHTTP_PATH
+    assert fields["origin_host"].required is True
+    assert "разными" in preflight_protocol(PROTOCOL_NAME, {"cdn_domain": "a.example.com", "origin_host": "a.example.com"})
+    assert "/api/media/" in preflight_protocol(
+        PROTOCOL_NAME, {"cdn_domain": "cdn.example.com", "origin_host": "origin.example.com", "xhttp_path": "/xhttp"}
+    )
+    assert preflight_protocol(
+        PROTOCOL_NAME, {"cdn_domain": "cdn.example.com", "origin_host": "origin.example.com", "xhttp_path": DEFAULT_XHTTP_PATH}
+    ) == ""
+
+    # Node re-sync must preserve generated public keys, certs, port, and uplink header
+    for key in ("encryption_private_key", "encryption_public_key", "cert_file", "key_file", "uplink_data_key", "core_port"):
+        assert _is_private_material_key(key) is True
+

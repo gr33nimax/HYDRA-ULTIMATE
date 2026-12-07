@@ -19,7 +19,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from hydra.contracts.utls import UTLS_FINGERPRINTS
-from hydra.contracts.vless_cdn import ENCRYPTION_MODES, MEDIA_MODE_LABELS, MEDIA_MODE_PHOTO, MEDIA_MODE_VIDEO
+from hydra.contracts.vless_cdn import (
+    DEFAULT_XHTTP_PATH,
+    ENCRYPTION_MODES,
+    MEDIA_MODE_LABELS,
+    MEDIA_MODE_PHOTO,
+    MEDIA_MODE_VIDEO,
+    normalize_hostname,
+    normalize_path,
+)
 from hydra.ui.tui import confirm, error, menu, prompt
 
 
@@ -203,7 +211,7 @@ PROTOCOL_FIELDS: dict[str, tuple[NodeField, ...]] = {
     ),
     "vless_cdn": (
         NodeField("cdn_domain", "CDN-домен", required=True, hint="домен, который вводит клиент"),
-        NodeField("origin_host", "Origin-имя", hint="под каким CDN ходит на эту ноду"),
+        NodeField("origin_host", "Origin-имя", required=True, hint="под каким именем CDN ходит на эту ноду"),
         NodeField(
             "media_mode",
             "Режим медиа",
@@ -221,7 +229,7 @@ PROTOCOL_FIELDS: dict[str, tuple[NodeField, ...]] = {
             default="native",
             choices=tuple((value, value) for value in ENCRYPTION_MODES),
         ),
-        NodeField("xhttp_path", "Путь XHTTP", default="/xhttp"),
+        NodeField("xhttp_path", "Путь XHTTP", default="/api/media/session"),
     ),
     "wdtt": (NodeField("dtls_port", "DTLS-порт qWDTT", kind="int", default=56000, minimum=1, maximum=65535),),
 }
@@ -357,6 +365,15 @@ def preflight_protocol(name: str, config: dict) -> str:
             return "WEB-режим требует отдельный домен: Telegram не принимает IP и одно слово"
         if relay and relay.lower() == cover:
             return "Домен WEB-релея совпадает с доменом FakeTLS: один домен не может нести два маршрута"
+    if name == "vless_cdn":
+        try:
+            cdn = normalize_hostname(config.get("cdn_domain", ""), field="CDN-домен")
+            origin = normalize_hostname(config.get("origin_host", ""), field="Origin-имя")
+            if cdn == origin:
+                return "CDN-домен и origin-имя должны быть разными именами"
+            normalize_path(config.get("xhttp_path") or DEFAULT_XHTTP_PATH)
+        except ValueError as exc:
+            return str(exc)
     return ""
 
 
