@@ -197,13 +197,18 @@ class ManagedNodeSyncOperations:
                 )
                 return result, reason
             if result.state == "recovery_required":
+                reason = bounded_error(
+                    result.error.get("reason", "remote apply requires recovery")
+                    if result.error
+                    else "remote apply requires recovery"
+                )
                 self._update_operation(
                     operation.id,
                     "recovery_required",
-                    {"stage": "apply", "reason": "remote apply requires recovery"},
+                    {"stage": "apply", "reason": reason},
                     None,
                 )
-                return result, "remote apply requires recovery"
+                return result, reason
             if result.state == "succeeded":
                 return result, ""
             self.mark_running(operation.id, result.error)

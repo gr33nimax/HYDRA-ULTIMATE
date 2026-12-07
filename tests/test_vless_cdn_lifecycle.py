@@ -216,3 +216,27 @@ def test_failed_timer_cleanup_restores_the_protocol(monkeypatch) -> None:
     assert state.protocols[PROTOCOL_NAME].config == {"cert_file": "cert.pem"}
     restore_timer.assert_called_once_with()
     assert apply_config.call_count == 1
+
+
+def test_vless_cdn_enable_and_disable_tolerate_rollback_failures(monkeypatch) -> None:
+    app, protocols, _apply_config, admin = _app()
+    state = AppState(protocols={PROTOCOL_NAME: PluginState(enabled=False, config={"cert_file": "cert.pem"})})
+
+    def enable(target: AppState, _name: str) -> bool:
+        target.protocols[PROTOCOL_NAME].enabled = True
+        return True
+
+    protocols.enable.side_effect = enable
+    admin.save_state.side_effect = RuntimeError("disk full")
+    monkeypatch.setattr(application, "install_site_timer", lambda: True)
+    monkeypatch.setattr(application, "refresh_site", MagicMock(side_effect=RuntimeError("page failed")))
+    monkeypatch.setattr(application, "remove_site_timer", lambda: True)
+
+    assert app.enable_vless_cdn(state) is False
+    assert state.protocols[PROTOCOL_NAME].enabled is False
+
+    state.protocols[PROTOCOL_NAME].enabled = True
+    protocols.disable.side_effect = RuntimeError("disable boom")
+    assert app.disable_vless_cdn(state) is False
+    assert state.protocols[PROTOCOL_NAME].enabled is True
+

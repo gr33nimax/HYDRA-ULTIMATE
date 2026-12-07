@@ -63,11 +63,45 @@ def _filtered_getaddrinfo(
     )
 
 
+_FILTER_LOCK = threading.RLock()
+_FILTER_DEPTH = 0
+_FILTER_PREVIOUS: Any = None
+
+
 def install_address_filter() -> None:
     """Install the selector once; owning the process mutation in infrastructure."""
 
     if socket.getaddrinfo is not _filtered_getaddrinfo:
         socket.getaddrinfo = _filtered_getaddrinfo
+
+
+class _ScopedAddressFilter:
+    def __init__(self) -> None:
+        self._active = False
+
+    def __enter__(self) -> None:
+        global _FILTER_DEPTH, _FILTER_PREVIOUS
+        if getattr(IP_VERSION_SELECTOR, "ip_version", None) not in (4, 6):
+            return
+        with _FILTER_LOCK:
+            if _FILTER_DEPTH == 0 and socket.getaddrinfo is not _filtered_getaddrinfo:
+                _FILTER_PREVIOUS = socket.getaddrinfo
+                socket.getaddrinfo = _filtered_getaddrinfo
+            _FILTER_DEPTH += 1
+            self._active = True
+
+    def __exit__(self, *_args: object) -> None:
+        global _FILTER_DEPTH, _FILTER_PREVIOUS
+        if not self._active:
+            return
+        with _FILTER_LOCK:
+            self._active = False
+            if _FILTER_DEPTH <= 0:
+                return
+            _FILTER_DEPTH -= 1
+            if _FILTER_DEPTH == 0 and _FILTER_PREVIOUS is not None:
+                socket.getaddrinfo = _FILTER_PREVIOUS
+                _FILTER_PREVIOUS = None
 
 
 def _error_result(exc: BaseException) -> HttpProbeResult:
@@ -154,7 +188,7 @@ class HostDiagnosticOperations(DiagnosticOperations):
             context.check_hostname = False
             context.verify_mode = ssl.CERT_NONE
         try:
-            with urllib.request.urlopen(
+            with _ScopedAddressFilter(), urllib.request.urlopen(
                 request,
                 context=context,
                 timeout=timeout,
@@ -168,7 +202,8 @@ class HostDiagnosticOperations(DiagnosticOperations):
             return _error_result(exc)
 
     def resolve_addresses(self, host: str) -> tuple[str, ...]:
-        addresses = socket.getaddrinfo(host, None)
+        with _ScopedAddressFilter():
+            addresses = socket.getaddrinfo(host, None)
         return tuple(str(item[4][0]) for item in addresses)
 
     def ipv6_available(self) -> bool:
@@ -296,5 +331,3 @@ def legacy_dependency(name: str) -> Any:
     except KeyError as exc:
         raise AttributeError(name) from exc
 
-
-install_address_filter()

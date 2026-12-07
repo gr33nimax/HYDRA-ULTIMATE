@@ -224,3 +224,48 @@ def test_request_saturation_is_bounded_and_tcp_tls_http_errors_keep_their_phase(
         for connection in sockets:
             connection.close()
         server.close()
+
+
+def test_source_allowed_accepts_ipv4_mapped_ipv6_and_accept_releases_slot_on_submit_error(tmp_path: Path, monkeypatch):
+    server, _client, *_rest = loopback(tmp_path, max_workers=2)
+    try:
+        assert server._source_allowed("::ffff:127.0.0.1") is True
+        assert server._source_allowed("::ffff:203.0.113.9") is False
+
+        closed = []
+
+        class FakeSocket:
+            def close(self):
+                closed.append(True)
+
+        calls = 0
+
+        class FakeListener:
+            def accept(self):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    return FakeSocket(), ("127.0.0.1", 55555)
+                server._stopping.set()
+                raise OSError("stopped")
+
+            def close(self):
+                pass
+
+        real_listener = server._listener
+        try:
+            monkeypatch.setattr(server, "_listener", FakeListener())
+            monkeypatch.setattr(server._workers, "submit", lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("shutting down")))
+
+            server._accept()
+        finally:
+            if real_listener is not None:
+                real_listener.close()
+
+        assert closed == [True]
+        assert server.active_workers == 0
+        assert server._slots.acquire(blocking=False)
+        server._slots.release()
+    finally:
+        server.close()
+

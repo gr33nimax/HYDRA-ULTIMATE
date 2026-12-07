@@ -244,8 +244,12 @@ class CallsService:
         state: AppState,
         seconds: int,
     ) -> ServiceResult:
+        lease, failure = self._begin_operation()
+        if failure is not None:
+            return failure
         desired = state.protocols.get("calls")
         if desired is None or not desired.installed:
+            self._end_operation(lease)
             return failed_result(ValueError("native VK Calls are not installed"))
         before = copy.deepcopy(desired.config)
         try:
@@ -256,6 +260,8 @@ class CallsService:
         except Exception as exc:
             desired.config = before
             return failed_result(exc)
+        finally:
+            self._end_operation(lease)
 
     def pool_rotation_due(
         self,

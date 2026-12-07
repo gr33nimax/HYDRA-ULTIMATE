@@ -733,3 +733,21 @@ def test_replayed_absolute_samples_do_not_create_a_second_apply_intent(tmp_path:
     worker = service(tmp_path, operation, Client(frozen))
     operation = worker._apply_operations.operation_for("de-1", frozen)
     assert operation is not None and operation.id == "apply-1"
+
+
+def test_sync_preserves_remote_recovery_required_reason(tmp_path: Path):
+    worker, client, _clock = completing_service(tmp_path, final_state="recovery_required")
+    original = client.operation
+
+    def recovery_with_reason(operation_id, deadline):
+        result = original(operation_id, deadline)
+        if result.state == "recovery_required":
+            return replace(result, error={"stage": "apply", "reason": "caddy reload failed on node"})
+        return result
+
+    client.operation = recovery_with_reason
+    report = worker.sync("de-1")
+
+    assert report.nodes["de-1"]["status"] == "pending"
+    assert "caddy reload failed on node" in report.nodes["de-1"]["error"]
+

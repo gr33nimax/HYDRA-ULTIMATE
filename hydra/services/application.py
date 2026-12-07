@@ -183,10 +183,13 @@ class ApplicationService:
                 raise RuntimeError("site timer installation failed")
             refresh_site(state)
         except Exception:
-            remove_site_timer()
-            restore_state_in_place(state, snapshot)
-            self.admin.save_state(state)
-            self.apply(state)
+            try:
+                remove_site_timer()
+                restore_state_in_place(state, snapshot)
+                self.admin.save_state(state)
+                self.apply(state)
+            except Exception:
+                pass
             return False
         self._ensure_media(state)
         return True
@@ -293,15 +296,14 @@ class ApplicationService:
                 self._remove_media()
                 return True
         except Exception:
-            restore_state_in_place(state, snapshot)
+            pass
+        restore_state_in_place(state, snapshot)
+        try:
             self.admin.save_state(state)
             self.apply(state)
             install_site_timer()
-            return False
-        restore_state_in_place(state, snapshot)
-        self.admin.save_state(state)
-        self.apply(state)
-        install_site_timer()
+        except Exception:
+            pass
         return False
 
     def provision_vless_cdn(
@@ -379,29 +381,11 @@ class ApplicationService:
             **parameters,
         )
 
-    def plugin_query(
-        self,
-        plugin_name: str,
-        query: str,
-        **parameters: object,
-    ) -> Any:
-        return self.plugin_queries.execute(
-            plugin_name,
-            query,
-            **parameters,
-        )
+    def plugin_query(self, plugin_name: str, query: str, **parameters: object) -> Any:
+        return self.plugin_queries.execute(plugin_name, query, **parameters)
 
-    def plugin_action(
-        self,
-        plugin_name: str,
-        action: str,
-        **parameters: object,
-    ) -> Any:
-        return self.plugin_actions.execute(
-            plugin_name,
-            action,
-            **parameters,
-        )
+    def plugin_action(self, plugin_name: str, action: str, **parameters: object) -> Any:
+        return self.plugin_actions.execute(plugin_name, action, **parameters)
 
     def journal_path(self) -> Path:
         return Path(self.apply_journal())
@@ -423,28 +407,11 @@ class ApplicationService:
             "changes": changes,
         }
 
-    def uninstall_plan(
-        self,
-        state: AppState,
-        *,
-        keep_data: bool = False,
-    ) -> dict:
+    def uninstall_plan(self, state: AppState, *, keep_data: bool = False) -> dict:
         return self.uninstaller.plan(state, keep_data=keep_data)
 
-    def uninstall(
-        self,
-        state: AppState,
-        *,
-        confirmed: bool,
-        dry_run: bool = False,
-        keep_data: bool = False,
-    ) -> dict:
-        return self.uninstaller.uninstall(
-            state,
-            confirmed=confirmed,
-            dry_run=dry_run,
-            keep_data=keep_data,
-        )
+    def uninstall(self, state: AppState, *, confirmed: bool, dry_run: bool = False, keep_data: bool = False) -> dict:
+        return self.uninstaller.uninstall(state, confirmed=confirmed, dry_run=dry_run, keep_data=keep_data)
 
     def add_user(self, state: AppState, user: User) -> User:
         return self.users.add(state, user)
@@ -461,31 +428,49 @@ class ApplicationService:
     def rename_user(self, state: AppState, email: str, new_email: str) -> User:
         return self.users.rename(state, email, new_email)
 
-    def set_user_device_limit(
-        self,
-        state: AppState,
-        email: str,
-        limit: int,
-        *,
-        reset: bool = False,
-    ) -> User:
+    def set_user_device_limit(self, state: AppState, email: str, limit: int, *, reset: bool = False) -> User:
         return self.users.set_device_limit(state, email, limit, reset=reset)
 
-    def rotate_user_hydrabox_key(
-        self,
-        state: AppState,
-        email: str,
-    ) -> User:
+    def rotate_user_hydrabox_key(self, state: AppState, email: str) -> User:
         return self.users.rotate_hydrabox_key(state, email)
 
-    def user_result(self, operation: str, state: AppState, email: str, user: User | None = None) -> ServiceResult:
+    def user_result(
+        self,
+        operation: str,
+        state: AppState,
+        email: str,
+        user: User | None = None,
+        *,
+        new_email: str | None = None,
+        limit: int | None = None,
+        reset: bool = False,
+        protocol: str | None = None,
+        enabled: bool | None = None,
+    ) -> ServiceResult:
         """Run a user operation and normalize expected failures for adapters."""
         try:
             if operation == "add":
                 if user is None:
                     raise ValueError("user is required")
                 return ServiceResult(True, value=self.add_user(state, user))
-            getattr(self, f"{operation}_user")(state, email)
-            return ServiceResult(True, value=email)
+            if operation == "rename":
+                if new_email is None:
+                    raise ValueError("new_email is required")
+                return ServiceResult(True, value=self.rename_user(state, email, new_email))
+            if operation == "set_device_limit":
+                if limit is None:
+                    raise ValueError("limit is required")
+                return ServiceResult(True, value=self.set_user_device_limit(state, email, limit, reset=reset))
+            if operation == "rotate_hydrabox_key":
+                return ServiceResult(True, value=self.rotate_user_hydrabox_key(state, email))
+            if operation == "set_protocol_enabled":
+                if protocol is None or enabled is None:
+                    raise ValueError("protocol and enabled are required")
+                self.users.set_protocol_enabled(state, email, protocol, enabled)
+                return ServiceResult(True, value=email)
+            if operation in {"remove", "block", "unblock"}:
+                getattr(self, f"{operation}_user")(state, email)
+                return ServiceResult(True, value=email)
+            raise ValueError(f"unsupported user operation: {operation}")
         except Exception as exc:
             return failed_result(exc, fallback=ErrorCode.PLUGIN)

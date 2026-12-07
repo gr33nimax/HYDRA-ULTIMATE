@@ -374,6 +374,7 @@ class OpenSshManagedNodeSSH:
             auth,
             timeout=20,
             stage="management-firewall-cleanup",
+            allow_failure=True,
         )
 
     def _installation_present(self, definition: NodeDefinition, auth: SshPasswordChannel | None) -> bool:
@@ -406,7 +407,11 @@ class OpenSshManagedNodeSSH:
                 "host-key", "scanned SSH host key does not match the operator fingerprint", outcome_unknown=False
             )
         if known_hosts.exists():
-            existing = self._host.read_bytes(known_hosts, max_bytes=64 * 1024).decode("ascii", "strict").splitlines()
+            existing = [
+                line
+                for line in self._host.read_bytes(known_hosts, max_bytes=64 * 1024).decode("ascii", "strict").splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
             if expected not in self._fingerprints(existing):
                 raise SshOperationError(
                     "host-key",

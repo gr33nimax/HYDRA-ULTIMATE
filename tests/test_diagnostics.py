@@ -651,3 +651,23 @@ Latency (ms):
         ru_speed.assert_called_once_with(app)
         cpu.assert_called_once_with(app)
         report.assert_called_once_with(app)
+
+
+def test_diagnostic_infrastructure_scopes_getaddrinfo_patch_without_import_side_effect(monkeypatch):
+    import importlib
+    import socket as std_socket
+
+    from hydra.services import diagnostic_infrastructure
+
+    original = std_socket.getaddrinfo
+    reloaded = importlib.reload(diagnostic_infrastructure)
+    assert std_socket.getaddrinfo is original
+
+    monkeypatch.setattr(reloaded.IP_VERSION_SELECTOR, "ip_version", 4, raising=False)
+    with pytest.raises(RuntimeError, match="boom"):
+        with reloaded._ScopedAddressFilter():
+            assert std_socket.getaddrinfo is reloaded._filtered_getaddrinfo
+            raise RuntimeError("boom")
+
+    assert std_socket.getaddrinfo is original
+

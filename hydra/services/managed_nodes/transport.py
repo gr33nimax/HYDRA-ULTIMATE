@@ -129,6 +129,7 @@ class ManagedNodeServer:
                 future = self._workers.submit(self._serve, connection)
                 future.add_done_callback(lambda _completed: self._worker_done())
             except RuntimeError:
+                self._worker_done()
                 connection.close()
 
     def _source_allowed(self, address: str) -> bool:
@@ -136,6 +137,8 @@ class ManagedNodeServer:
             peer = ipaddress.ip_address(address)
         except ValueError:
             return False
+        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped is not None:
+            peer = peer.ipv4_mapped
         return peer in self._allowed_sources
 
     def _serve(self, connection: socket.socket) -> None:

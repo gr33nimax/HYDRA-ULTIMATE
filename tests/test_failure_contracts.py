@@ -94,3 +94,43 @@ def test_result_payload_omits_success_error_details():
     result = app.apply_result(AppState())
 
     assert result.as_dict() == {"ok": True, "value": True}
+
+
+def test_application_user_result_dispatches_extended_operations():
+    calls = []
+
+    class Users:
+        def rename(self, _state, email, new_email):
+            calls.append(("rename", email, new_email))
+            return SimpleNamespace(email=new_email)
+
+        def set_device_limit(self, _state, email, limit, *, reset=False):
+            calls.append(("set_device_limit", email, limit, reset))
+            return SimpleNamespace(email=email, device_limit=limit)
+
+        def rotate_hydrabox_key(self, _state, email):
+            calls.append(("rotate_hydrabox_key", email))
+            return SimpleNamespace(email=email, key="rotated")
+
+        def set_protocol_enabled(self, _state, email, protocol, enabled):
+            calls.append(("set_protocol_enabled", email, protocol, enabled))
+
+    app = ApplicationService(
+        users=Users(), protocols=SimpleNamespace(),
+        apply_config=lambda state: True, last_apply_error=lambda: "",
+        plugin_statuses=lambda state: {},
+    )
+    state = AppState()
+
+    assert app.user_result("rename", state, "a@x", new_email="b@x").value.email == "b@x"
+    assert app.user_result("set_device_limit", state, "b@x", limit=3, reset=True).value.device_limit == 3
+    assert app.user_result("rotate_hydrabox_key", state, "b@x").value.key == "rotated"
+    assert app.user_result("set_protocol_enabled", state, "b@x", protocol="vless", enabled=False).value == "b@x"
+    assert not app.user_result("rename", state, "a@x")
+    assert calls == [
+        ("rename", "a@x", "b@x"),
+        ("set_device_limit", "b@x", 3, True),
+        ("rotate_hydrabox_key", "b@x"),
+        ("set_protocol_enabled", "b@x", "vless", False),
+    ]
+

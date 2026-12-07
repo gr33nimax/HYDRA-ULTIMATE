@@ -368,7 +368,13 @@ class HeadlessCreatorPoolInfrastructureMixin:
         return capture_creator_pool(self, count=count)
 
     def restore_creator_pool(self, snapshot: CreatorPoolRuntimeSnapshot) -> None:
-        restore_creator_pool_snapshot(self, snapshot)
+        metadata = self.pool_metadata()
+        count = max(
+            self._room_count_from_metadata(metadata),
+            self._pool_stage.room_count if self._pool_stage else 0,
+            self._pool_stage.previous_room_count if self._pool_stage else 0,
+        )
+        restore_creator_pool_snapshot(self, snapshot, count=count)
 
     def uninstall_creator_pool(self) -> tuple[bool, str]:
         ok, message = self.stop_creator_pool()

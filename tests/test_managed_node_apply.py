@@ -234,3 +234,20 @@ def test_failed_rollback_keeps_snapshot_and_marks_operation_for_recovery(tmp_pat
     assert snapshots.load("apply-1") is not None
     assert profiles.read("de-1") is None
     assert effects == ["config", "config"]
+
+
+def test_run_safely_marks_operation_failed_on_early_apply_error(tmp_path: Path, monkeypatch):
+    service, records, _profiles, _snapshots, _host, _effects = setup_service(tmp_path)
+    monkeypatch.setattr(
+        "hydra.services.managed_nodes.apply.NodeDesired.from_document",
+        lambda _plan: (_ for _ in ()).throw(ValueError("bad desired digest")),
+    )
+
+    service._run_safely("apply-1")
+
+    failed = records.find_operation("apply-1")
+    assert failed is not None
+    assert failed.state == "failed"
+    assert failed.error is not None and failed.error["stage"] == "apply"
+    assert "digest" in failed.error["reason"]
+

@@ -307,3 +307,19 @@ def test_room_count_accepts_only_unique_valid_room_files(tmp_path) -> None:
     )
 
     assert runtime.count_valid_creator_rooms() == 2
+
+
+def test_restore_creator_pool_passes_room_count_to_snapshot_restore(tmp_path, monkeypatch) -> None:
+    from hydra.services import headless_creator_pool_infrastructure as pool_infra
+
+    runtime, _host = _pool_runtime(tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(
+        pool_infra,
+        "restore_creator_pool_snapshot",
+        lambda _rt, _snap, *, count: seen.append(count),
+    )
+
+    runtime.restore_creator_pool(object())
+    assert seen == [4]
+

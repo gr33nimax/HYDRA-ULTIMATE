@@ -609,3 +609,29 @@ def test_legacy_artifact_cleanup_failure_rolls_back_state_and_pool() -> None:
     assert state.protocols["calls"].installed is True
     assert state.protocols["calls"].enabled is True
     assert runtime.links == ["https://vk.com/call/join/working"]
+
+
+def test_set_pool_refresh_interval_acquires_and_releases_operation_lease() -> None:
+    runtime = Runtime()
+    state = _state(installed=True, enabled=True)
+    service, _ = _service(runtime)
+    events = []
+    orig_begin = service._begin_operation
+    orig_end = service._end_operation
+
+    def tracked_begin():
+        lease = orig_begin()
+        events.append("begin")
+        return lease
+
+    def tracked_end(lease):
+        events.append("end")
+        orig_end(lease)
+
+    service._begin_operation = tracked_begin
+    service._end_operation = tracked_end
+
+    result = service.set_pool_refresh_interval(state, 3600)
+    assert result
+    assert events == ["begin", "end"]
+

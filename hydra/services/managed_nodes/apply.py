@@ -144,7 +144,26 @@ class ManagedNodeApplyService:
     def _run_safely(self, operation_id: str) -> None:
         try:
             self.apply(operation_id)
-        except Exception:
+        except Exception as exc:
+            current = self._records.find_operation(operation_id)
+            if current is not None and current.state not in {"succeeded", "failed", "recovery_required"}:
+                reason = redact_text(str(exc))[:160] or exc.__class__.__name__
+                self._records.update_operation(
+                    Operation(
+                        current.id,
+                        current.kind,
+                        current.target_id,
+                        current.desired_digest,
+                        "failed",
+                        list(current.completed_steps),
+                        {"stage": "apply", "reason": reason},
+                        current.receipt,
+                        current.plan,
+                        current.remote_removal_confirmed,
+                        None,
+                        current.existing_reinstall_confirmed,
+                    )
+                )
             return
         finally:
             with self._future_lock:

@@ -44,3 +44,49 @@ def test_subscription_certificate_reports_normalized_admin_failure():
 
     obtain.assert_called_once_with("sub.example.com")
     error_message.assert_called_once_with("Ошибка работы certbot!")
+
+
+def test_obtain_subscription_certificate_reports_frontend_restart_failure(monkeypatch):
+    import contextlib
+    from hydra.services import admin_infrastructure
+
+    admin = admin_infrastructure.AdminInfrastructure()
+    monkeypatch.setattr(admin_infrastructure.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("hydra.utils.firewall.temporary_open_port", lambda *_a, **_kw: contextlib.nullcontext())
+
+    def fake_run(cmd, **_kw):
+        if cmd[:2] == ["systemctl", "is-active"]:
+            return SimpleNamespace(returncode=0, stdout="active\n" if cmd[2] == "nginx" else "inactive\n", stderr="")
+        if cmd[:2] == ["systemctl", "stop"]:
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        if cmd[:2] == ["systemctl", "start"]:
+            return SimpleNamespace(returncode=1, stdout="", stderr="start failed")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(admin_infrastructure.HOST, "run", fake_run)
+
+    result = admin.obtain_subscription_certificate("sub.example.com")
+
+    assert result.ok is False
+    assert result.code == "frontend_restart_failed"
+    assert "nginx" in result.detail
+
+
+def test_update_subscription_domain_rolls_back_on_routing_failure(monkeypatch):
+    from hydra.services import admin_infrastructure
+
+    admin = admin_infrastructure.AdminInfrastructure()
+    state = AppState()
+    state.network.sub_domain = "old.example.com"
+    saved = []
+    monkeypatch.setattr(admin_infrastructure, "save_state", lambda st: saved.append(st.network.sub_domain))
+    monkeypatch.setattr(admin, "refresh_subscription_routing", lambda _st: False)
+    monkeypatch.setattr(admin, "install_subscription_service", lambda _st: True)
+
+    result = admin.update_subscription_domain(state, "new.example.com")
+
+    assert result.ok is False
+    assert result.code == "partial_update"
+    assert state.network.sub_domain == "old.example.com"
+    assert saved == ["new.example.com", "old.example.com"]
+
