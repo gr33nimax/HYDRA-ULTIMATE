@@ -284,6 +284,6 @@ def test_mieru_client_link_includes_preset():
     link = p.client_link(_user("a@x.com", uuid="uuid-a"), state)
     assert "traffic-pattern=GgQIARAKIggIARABGAYgCCoFCEAQgAE%3D" in link
 
-
-
-
+    state.network.server_ip = "2001:db8::2"
+    v6_link = p.client_link(_user("a@x.com", uuid="uuid-a"), state)
+    assert "@[2001:db8::2]?" in v6_link

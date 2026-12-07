@@ -222,3 +222,30 @@ def test_node_preparation_runs_the_cover_and_relay_owners():
         is True
     )
     assert state.protocols["mtproto_zig"].config["web_domain"] == "web.modxair.com"
+
+
+def test_mtproto_zig_status_respects_disabled_state_and_apply_plans_without_configure(tmp_path):
+    plugin = MtprotoZigPlugin()
+    state = AppState(
+        protocols={"mtproto_zig": PluginState(installed=True, enabled=False, config={"domain": "cover.example.com"})},
+    )
+    cfg = tmp_path / "mtproto.toml"
+    cfg.write_text("secret = 'x'", encoding="utf-8")
+
+    with (
+        patch.object(MtprotoZigPlugin, "_installed", return_value=True),
+        patch("hydra.plugins.mtproto_zig.plugin.CONFIG_FILE", cfg),
+        patch("hydra.plugins.mtproto_zig.plugin.HOST.run", return_value=CompletedProcess(["systemctl"], 3, "inactive\n", "")),
+    ):
+        assert plugin.status(state).enabled is False
+
+    captured: list[str | None] = []
+    with (
+        patch("hydra.plugins.mtproto_zig.plugin.runtime.apply", side_effect=lambda pending, **_kw: captured.append(pending) or True),
+        patch("hydra.plugins.mtproto_zig.plugin.web_runtime.stop", return_value=True),
+    ):
+        assert plugin.apply(state) is True
+
+    assert len(captured) == 1
+    assert isinstance(captured[0], str) and captured[0] != ""
+

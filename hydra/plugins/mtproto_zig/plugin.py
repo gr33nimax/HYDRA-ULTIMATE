@@ -178,6 +178,8 @@ class MtprotoZigPlugin(configuration.MtprotoNodePreparationMixin, DecoyThemeSupp
         pending = self._pending_config
         if configuration.web_active(config):
             pending, self._public_dir, self._decoy_failure = cover_site.plan(state, self.decoy_theme(state))
+        elif pending is None:
+            pending, _ = configuration.plan_configuration(state)
         applied = runtime.apply(
             pending,
             host=HOST,
@@ -313,6 +315,8 @@ class MtprotoZigPlugin(configuration.MtprotoNodePreparationMixin, DecoyThemeSupp
         unit_state = (result.stdout or "").strip() if result else ""
         running = bool(result and result.returncode == 0 and unit_state == "active")
         config = self._config(state) if state is not None else {}
+        ps = state.protocols.get(self.meta.name) if state is not None else None
+        enabled = bool(ps and ps.enabled) if state is not None else CONFIG_FILE.exists()
         mode = configuration.web_mode(config)
         info: dict = {
             "traffic_file": str(TOTALS_FILE),
@@ -322,30 +326,18 @@ class MtprotoZigPlugin(configuration.MtprotoNodePreparationMixin, DecoyThemeSupp
         }
         if mode == "off":
             info["link_mode"] = "direct FakeTLS"
-            return PluginStatus(
-                installed=installed,
-                enabled=CONFIG_FILE.exists(),
-                running=running,
-                port=INTERNAL_PORT,
-                info=info,
-            )
+            return PluginStatus(installed=installed, enabled=enabled, running=running, port=INTERNAL_PORT, info=info)
         # ``service_state`` returns ``(state, result)``; a tuple never equals
         # "active", so the status must read the state string out of it.
         web_state, _web_result = web_runtime.service_state(HOST, WEB_SERVICE_NAME)
-        info.update(
-            {
-                "web_domain": configuration.web_domain(config),
-                "web_state": web_state,
-                "decoy_site": self._decoy_failure or "ok",
-                "link_mode": "WEB bridge only" if mode == "web-only" else "FakeTLS + WEB bridge",
-            },
-        )
+        info.update({
+            "web_domain": configuration.web_domain(config),
+            "web_state": web_state,
+            "decoy_site": self._decoy_failure or "ok",
+            "link_mode": "WEB bridge only" if mode == "web-only" else "FakeTLS + WEB bridge",
+        })
         return PluginStatus(
-            installed=installed,
-            enabled=CONFIG_FILE.exists(),
-            running=running and web_state == "active",
-            port=INTERNAL_PORT,
-            info=info,
+            installed=installed, enabled=enabled, running=running and web_state == "active", port=INTERNAL_PORT, info=info
         )
 
     def healthcheck_for_state(self, state: PluginStateAccess) -> HealthResult:

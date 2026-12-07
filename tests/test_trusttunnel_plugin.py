@@ -289,5 +289,26 @@ def test_set_transport_only_updates_desired_state():
     assert state.protocols["trusttunnel"].config["transport"] == "quic"
 
 
+def test_on_disable_closes_tcp_and_unshared_udp_443():
+    p = TrustTunnelPlugin()
+    state = _state(transport="both")
 
+    with (
+        patch("hydra.utils.firewall.close_tcp") as mock_close_tcp,
+        patch("hydra.utils.firewall.close_udp") as mock_close_udp,
+        patch("hydra.core.sni_router.get_quic_owner", return_value="trusttunnel"),
+    ):
+        p.on_disable(state)
 
+    mock_close_tcp.assert_called_once_with(443, "trusttunnel")
+    mock_close_udp.assert_called_once_with(443, "udp-quic-mux")
+
+    with (
+        patch("hydra.utils.firewall.close_tcp") as mock_close_tcp,
+        patch("hydra.utils.firewall.close_udp") as mock_close_udp,
+        patch("hydra.core.sni_router.get_quic_owner", return_value="naive"),
+    ):
+        p.on_disable(state)
+
+    mock_close_tcp.assert_called_once_with(443, "trusttunnel")
+    mock_close_udp.assert_not_called()

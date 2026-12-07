@@ -27,11 +27,13 @@ def on_enable(
         )
     validate_sni(handshake_sni, state)
 
+    from hydra.core.sni_router import get_effective_port
     from hydra.utils.firewall import open_tcp
 
     open_tcp(443, "shadowtls")
     remove_iptables_rules()
-    add_iptables_rules()
+    if get_effective_port("shadowtls", state) == 443:
+        add_iptables_rules()
 
 
 def remove_iptables_rules(host) -> None:

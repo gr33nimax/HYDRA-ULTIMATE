@@ -201,7 +201,13 @@ class TrustTunnelPlugin(DecoyThemeSupport, BasePlugin):
         )
 
     def on_disable(self, state: PluginStateAccess) -> None:
+        from hydra.core.sni_router import get_quic_owner
+        from hydra.utils.firewall import close_tcp, close_udp
+
         self._remove_iptables_rules()
+        close_tcp(443, "trusttunnel")
+        if get_quic_owner(state) in (None, "trusttunnel"):
+            close_udp(443, "udp-quic-mux")
 
     def status(
         self,

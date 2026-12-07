@@ -632,3 +632,41 @@ def test_apply_rebuilds_the_binary_when_the_setting_and_the_build_disagree(tmp_p
 
     # The fork is installed but UoT is off: only a rebuild removes that path.
     assert rebuild.call_args.kwargs == {"uot": False}
+
+
+def test_naive_status_respects_disabled_state_and_apply_skips_rebuild_on_syntax_error(tmp_path):
+    p = NaivePlugin()
+    state = _make_state([_make_user("a@x.com", uuid="uuid-a")])
+    state.protocols["naive"].enabled = False
+    caddyfile = tmp_path / "Caddyfile"
+    caddyfile.write_text("existing", encoding="utf-8")
+
+    with (
+        patch.object(NaivePlugin, "_installed", return_value=True),
+        patch("hydra.plugins.naive.plugin.CADDYFILE", caddyfile),
+        patch("subprocess.run", return_value=MagicMock(stdout="inactive\n", returncode=3)),
+    ):
+        assert p.status(state).enabled is False
+
+    config_dir = tmp_path / "config"
+    log_dir = tmp_path / "logs"
+    data_dir = tmp_path / "data"
+    fake_bin = tmp_path / "caddy-naive"
+    fake_bin.write_text("bin", encoding="utf-8")
+    p._pending_cfg = ""
+    with (
+        patch("hydra.plugins.naive.plugin.CFG_DIR", config_dir),
+        patch("hydra.plugins.naive.plugin.LOG_DIR", log_dir),
+        patch("hydra.plugins.naive.plugin.CADDYFILE", config_dir / "Caddyfile"),
+        patch("hydra.plugins.naive.plugin.DATA_DIR", data_dir),
+        patch("hydra.plugins.naive.plugin.BIN_PATH", fake_bin),
+        patch.object(p, "_resolve_certs", return_value=("/cert.pem", "/key.pem")),
+        patch.object(p, "_create_fake_site"),
+        patch.object(p, "_built_for_uot", return_value=True),
+        patch.object(p, "_validate_caddy", return_value="syntax error on line 3"),
+        patch.object(p, "_download_binary") as rebuild,
+    ):
+        assert p.apply(state) is False
+
+    rebuild.assert_not_called()
+

@@ -167,6 +167,7 @@ class MieruPlugin(BasePlugin):
         username = urllib.parse.quote(self._derive_username(user), safe="")
         password = urllib.parse.quote(self._derive_password(user.uuid), safe="")
         server_ip = state.network.server_ip or public_ip()
+        host = f"[{server_ip}]" if ":" in server_ip and not server_ip.startswith("[") else server_ip
         pattern = self._get_traffic_pattern(state)
         port = (
             str(DEFAULT_PORT_START)
@@ -175,7 +176,7 @@ class MieruPlugin(BasePlugin):
         )
 
         return (
-            f"mierus://{username}:{password}@{server_ip}"
+            f"mierus://{username}:{password}@{host}"
             f"?profile=default&port={port}&protocol={DEFAULT_PROTOCOL}"
             f"&multiplexing=MULTIPLEXING_HIGH"
             f"&traffic-pattern={urllib.parse.quote(pattern, safe='')}"

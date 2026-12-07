@@ -73,21 +73,13 @@ class NaiveObservationMixin:
             running = result.stdout.strip() == "active"
 
         info: dict[str, str] = {}
-        if installed and running:
-            try:
-                info["Общий трафик"] = _format_bytes(
-                    self._get_total_traffic(),
-                )
-            except Exception:
-                pass
-
         effective_port = layout.default_port
+        protocol = state.protocols.get("naive") if state is not None else None
         if state is not None:
             try:
                 from hydra.core.sni_router import get_effective_port
 
                 effective_port = get_effective_port("naive", state)
-                protocol = state.protocols.get("naive")
                 if protocol is not None and protocol.config:
                     mode = protocol.config.get("network", "tcp")
                     labels = {
@@ -98,10 +90,21 @@ class NaiveObservationMixin:
                     info["Транспорт"] = labels.get(mode, str(mode))
             except Exception:
                 pass
+        if installed and running:
+            try:
+                total_traffic = (
+                    sum(self.traffic(state).values())
+                    if state is not None and effective_port != layout.default_port
+                    else self._get_total_traffic()
+                )
+                info["Общий трафик"] = _format_bytes(total_traffic)
+            except Exception:
+                pass
 
+        enabled = bool(protocol and protocol.enabled) if state is not None else layout.caddyfile.exists()
         return PluginStatus(
             installed=installed,
-            enabled=layout.caddyfile.exists(),
+            enabled=enabled,
             running=running,
             port=effective_port,
             info=info,
@@ -120,7 +123,7 @@ class NaiveObservationMixin:
             from hydra.core.sni_router import get_effective_port
 
             effective_port = get_effective_port("naive", state)
-        accepted_ports = {layout.default_port, effective_port}
+        accepted_ports = {effective_port}
         host = self._host_backend()
         counts: dict[str, int] = {}
         for protocol in ("-t", "-u"):
@@ -144,8 +147,9 @@ class NaiveObservationMixin:
             ).items():
                 counts[address] = counts.get(address, 0) + count
 
-        rx_bytes = self._iptables_counter("INPUT", "naive-rx")
-        tx_bytes = self._iptables_counter("OUTPUT", "naive-tx")
+        direct_443 = effective_port == layout.default_port
+        rx_bytes = self._iptables_counter("INPUT", "naive-rx") if direct_443 else 0
+        tx_bytes = self._iptables_counter("OUTPUT", "naive-tx") if direct_443 else 0
         client_count = len(counts)
         now = int(time.time())
         return [

@@ -418,7 +418,9 @@ def test_on_user_add_assigns_an_address_and_projects_the_new_peer():
         protocols={"amneziawg": PluginState(enabled=True, config={})},
         users=[existing],
     )
-    plugin.on_enable(state)
+    with patch("hydra.utils.firewall.open_udp") as mock_open:
+        plugin.on_enable(state)
+        mock_open.assert_called_once_with(51820, "amneziawg")
     new_user = _make_user("new@example.com", uuid="new")
     state.users.append(new_user)
 
@@ -640,3 +642,91 @@ def test_every_awg_link_a_node_exports_satisfies_the_export_contract():
         ).validate()
         assert not any(character.isspace() for character in link)
     assert any(link.endswith("#alice%40example.com%20AWG%20Desktop") for link in links)
+
+
+def test_rotate_obfuscation_preserves_31_generation_material():
+    from hydra.plugins.amneziawg.keys import generate_private_key
+
+    plugin = AmneziaWGPlugin()
+    state = AppState(
+        protocols={
+            "amneziawg": PluginState(
+                installed=True,
+                enabled=True,
+                config={
+                    "protocol_mode": "3.1",
+                    "profiles": {
+                        "desktop": {
+                            "interface": ENDPOINT_TAG_DESKTOP,
+                            "port": 51820,
+                            "network": "10.67.67.0/24",
+                            "server_private_key": generate_private_key(),
+                            "preset": "wired",
+                            "obfuscation": dict(DEFAULT_OBFUSCATION),
+                            "generation": {
+                                "HeaderProtectionKey": "k" * 44,
+                                "ContentPaddingAddition": 100,
+                                "RekeyAfterTime": 120,
+                                "RekeyTimeout": 5,
+                                "RejectAfterTime": 180,
+                                "KeepaliveTimeout": 10,
+                                "RandomTrailers": True,
+                                "DisableCookies": True,
+                            },
+                        },
+                    },
+                },
+            ),
+        },
+        users=[_make_user("a@example.com", uuid="u1")],
+    )
+    _set_keys(state.users[0])
+    state.users[0].credentials["amneziawg"]["address_octet"] = "3"
+
+    assert plugin.rotate_obfuscation(state, profile="desktop", preset="stealth") is True
+    endpoints = plugin.server_endpoints(state)
+    assert endpoints[0]["amnezia"]["header_protection_key"] == "k" * 44
+
+
+def test_first_free_raises_when_subnet_exhausted():
+    import pytest
+
+    used = {str(i) for i in range(2, 255)}
+    with pytest.raises(ValueError, match="закончились свободные адреса"):
+        AmneziaWGPlugin._first_free(used)
+
+
+def test_ipv6_endpoint_is_bracketed_in_config_and_wg_link():
+    from hydra.plugins.amneziawg.keys import generate_private_key
+
+    plugin = AmneziaWGPlugin()
+    state = AppState(
+        protocols={
+            "amneziawg": PluginState(
+                installed=True,
+                enabled=True,
+                config={
+                    "profiles": {
+                        "desktop": {
+                            "interface": ENDPOINT_TAG_DESKTOP,
+                            "port": 51820,
+                            "network": "10.67.67.0/24",
+                            "server_private_key": generate_private_key(),
+                            "preset": "wired",
+                            "obfuscation": dict(DEFAULT_OBFUSCATION),
+                        },
+                    },
+                },
+            ),
+        },
+        users=[_make_user("a@example.com", uuid="u1")],
+    )
+    state.network.server_ip = "2001:db8::1"
+    _set_keys(state.users[0])
+    state.users[0].credentials["amneziawg"]["address_octet"] = "3"
+
+    cfg = plugin.generate_client_config(state.users[0], state)
+    link = plugin.client_link(state.users[0], state)
+    assert "Endpoint = [2001:db8::1]:51820" in cfg
+    assert link.startswith("wg://[2001:db8::1]:51820?")
+

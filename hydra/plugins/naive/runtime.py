@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
@@ -107,7 +109,45 @@ class NaiveRuntimeMixin:
         )
         return result.returncode == 0
 
+    def _write_and_validate_caddy(self, state: PluginStateAccess, layout: NaiveRuntimeLayout) -> bool:
+        from .uot import uot_enabled
+
+        fd, pending_name = tempfile.mkstemp(
+            prefix=f".{layout.caddyfile.name}.",
+            suffix=".pending",
+            dir=layout.caddyfile.parent,
+        )
+        os.close(fd)
+        pending = Path(pending_name)
+        try:
+            pending.write_text(self._pending_cfg)
+            pending.chmod(0o640)
+            desired_uot = uot_enabled(state)
+            built_uot = self._built_for_uot()
+            if built_uot is not None and built_uot != desired_uot:
+                if not self._download_binary(pending, uot=desired_uot):
+                    print("  Не удалось собрать caddy-naive для выбранного режима UoT")
+                    return False
+            error = self._validate_caddy(pending)
+            if error and (
+                built_uot is None
+                or not layout.binary.exists()
+                or "forward_proxy" in error.lower()
+                or "unrecognized directive" in error.lower()
+            ):
+                if self._download_binary(pending, uot=desired_uot):
+                    error = self._validate_caddy(pending)
+            if error:
+                print(f"  Caddyfile validation error: {error}")
+                return False
+            pending.replace(layout.caddyfile)
+            return True
+        finally:
+            pending.unlink(missing_ok=True)
+
     def apply(self, state: PluginStateAccess) -> bool:
+        if not self._pending_cfg:
+            self.configure(state)
         if not self._pending_cfg:
             return False
 
@@ -116,51 +156,24 @@ class NaiveRuntimeMixin:
         layout.log_dir.mkdir(parents=True, exist_ok=True)
         layout.data_dir.mkdir(parents=True, exist_ok=True)
         self._create_fake_site(state)
-
-        pending = layout.caddyfile.with_suffix(".pending")
-        pending.write_text(self._pending_cfg)
-        pending.chmod(0o640)
-        from .uot import uot_enabled
-
-        desired_uot = uot_enabled(state)
-        built_uot = self._built_for_uot()
-        if built_uot is not None and built_uot != desired_uot:
-            # The Caddyfile alone cannot express «no UoT»: a stock build accepts it
-            # either way, so the binary has to match the setting.
-            if not self._download_binary(pending, uot=desired_uot):
-                pending.unlink(missing_ok=True)
-                print("  Не удалось собрать caddy-naive для выбранного режима UoT")
-                return False
-        error = self._validate_caddy(pending)
-        if error and self._download_binary(pending, uot=desired_uot):
-            error = self._validate_caddy(pending)
-        if error:
-            pending.unlink(missing_ok=True)
-            print(f"  Caddyfile validation error: {error}")
+        if not self._write_and_validate_caddy(state, layout):
             return False
-        pending.replace(layout.caddyfile)
 
         host = self._host_backend()
-        enabled = host.run(
-            ["systemctl", "enable", layout.service_name],
-            capture_output=True,
-        )
-        restarted = host.run(
-            [
-                "systemctl",
-                "restart" if getattr(self, "_binary_replaced", False) else "reload-or-restart",
-                layout.service_name,
-            ],
-            capture_output=True,
-        )
+        enabled = host.run(["systemctl", "enable", layout.service_name], capture_output=True)
+        action = "restart" if getattr(self, "_binary_replaced", False) else "reload-or-restart"
+        restarted = host.run(["systemctl", action, layout.service_name], capture_output=True)
         if enabled.returncode != 0 or restarted.returncode != 0:
             return False
 
         protocol = state.protocols.get("naive")
-        network = str(
-            protocol.config.get("network", "tcp") if protocol is not None else "tcp",
-        )
-        self._sync_transport_firewall(network)
+        network = str(protocol.config.get("network", "tcp") if protocol is not None else "tcp")
+        from hydra.core.sni_router import get_effective_port
+
+        if get_effective_port("naive", state) == layout.default_port:
+            self._sync_transport_firewall(network)
+        else:
+            self._sync_transport_firewall(network, add_accounting=False)
         time.sleep(2)
         return True
 
@@ -169,15 +182,12 @@ class NaiveRuntimeMixin:
         from hydra.utils.firewall import close_tcp, close_udp
 
         layout = self._runtime_layout()
-        self._host_backend().run(
-            ["systemctl", "stop", layout.service_name],
-            capture_output=True,
-        )
+        self._host_backend().run(["systemctl", "stop", layout.service_name], capture_output=True)
         close_tcp(layout.default_port, "naive")
         close_udp(layout.default_port, "naive-quic")
         self._remove_iptables_rules()
 
-    def _sync_transport_firewall(self, network: str) -> None:
+    def _sync_transport_firewall(self, network: str, *, add_accounting: bool = True) -> None:
         from hydra.utils.firewall import close_udp, open_tcp, open_udp
 
         layout = self._runtime_layout()
@@ -189,6 +199,8 @@ class NaiveRuntimeMixin:
             close_udp(port, "naive-quic")
 
         self._remove_iptables_rules()
+        if not add_accounting:
+            return
         host = self._host_backend()
         protocols = ("tcp", "udp") if network in ("quic", "both") else ("tcp",)
         for protocol in protocols:

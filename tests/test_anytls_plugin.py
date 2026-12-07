@@ -324,3 +324,30 @@ def test_status_does_not_treat_shared_singbox_as_anytls_install():
     assert status.installed is False
     assert status.enabled is False
     assert status.running is False
+
+
+def test_generate_singbox_client_profile_and_muxed_accounting():
+    p = AnyTLSPlugin()
+    state = _state()
+    user = _user("a@x.com", uuid="uuid-a")
+    assert p.generate_singbox_client_profile(user, state, "desktop") == p.generate_client_config(user, state)
+
+    with patch("hydra.utils.firewall.close_tcp") as mock_close:
+        p.on_disable(state)
+    mock_close.assert_called_once_with(443, "anytls")
+
+    ss_output = (
+        "0 0 10.0.0.1:443 198.51.100.1:50000\n"
+        "0 0 127.0.0.1:20444 198.51.100.2:50001\n"
+    )
+    with (
+        patch("shutil.which", return_value="/usr/bin/ss"),
+        patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ss_output)),
+    ):
+        clients = p.connected_clients(state)
+
+    assert len(clients) == 1
+    assert "198.51.100.2" in clients[0]["email"]
+    assert clients[0]["rx"] == 0
+    assert clients[0]["tx"] == 0
+

@@ -143,15 +143,25 @@ class ShadowTLSPlugin(BasePlugin):
         )
 
     def on_disable(self, state: PluginStateAccess) -> None:
+        from hydra.utils.firewall import close_tcp
+
+        del state
         self._remove_iptables_rules()
+        close_tcp(443, "shadowtls")
 
     def status(
         self,
         state: PluginStateAccess | None = None,
     ) -> PluginStatus:
+        def read_total_traffic() -> int:
+            try:
+                return self._get_total_traffic(state)
+            except TypeError:
+                return self._get_total_traffic()
+
         return observation.status(
             state,
-            get_total_traffic=self._get_total_traffic,
+            get_total_traffic=read_total_traffic,
         )
 
     def traffic(self, state: PluginStateAccess) -> dict[str, int]:
@@ -228,5 +238,10 @@ class ShadowTLSPlugin(BasePlugin):
     def _add_iptables_rules(self) -> None:
         runtime.add_iptables_rules(HOST)
 
-    def _get_total_traffic(self) -> int:
+    def _get_total_traffic(self, state: PluginStateAccess | None = None) -> int:
+        if state is not None:
+            from hydra.core.sni_router import get_effective_port
+
+            if get_effective_port("shadowtls", state) != 443:
+                return sum(observation.traffic(state).values())
         return runtime.total_traffic(HOST)

@@ -126,6 +126,8 @@ class AwgProfileMixin:
         }
         if desired.get("mtu") is not None:
             materialized["mtu"] = desired["mtu"]
+        if isinstance(desired.get("generation"), dict):
+            materialized["generation"] = dict(desired["generation"])
         return materialized
 
     def get_profiles(self, state: PluginStateAccess) -> list[dict]:
@@ -375,17 +377,12 @@ class AwgProfileMixin:
         protocol = state.protocols.get("amneziawg")
         if protocol is not None:
             if not protocol.config.get("profiles"):
-                self.on_enable(state)
+                self._ensure_desktop_profile(state)
             # The mode needs its local generation material, not just a label.
             # Reuse the owner that repairs padding/flags without rotating keys.
             self.prepare_node_config(state, protocol.config)
 
-    def on_enable(self, state: PluginStateAccess) -> None:
-        """Make "enabled" mean "serving": a host without a profile gets one, and its users addresses.
-
-        Enabling AmneziaWG used to set the flags and leave the core with nothing to serve: the screen
-        said "работает" while no endpoint existed, and no client could be handed anything.
-        """
+    def _ensure_desktop_profile(self, state: PluginStateAccess) -> None:
         protocol = state.protocols.get("amneziawg")
         if protocol is None:
             return
@@ -398,6 +395,42 @@ class AwgProfileMixin:
             if not user.blocked and self._existing_keys(user, "desktop") is None:
                 user.credentials["amneziawg"] = self._generate_keys()
         self._provision_missing_octets(state)
+
+    def on_enable(self, state: PluginStateAccess) -> None:
+        """Make "enabled" mean "serving": a host without a profile gets one, and its users addresses.
+
+        Enabling AmneziaWG used to set the flags and leave the core with nothing to serve: the screen
+        said "работает" while no endpoint existed, and no client could be handed anything.
+        """
+        protocol = state.protocols.get("amneziawg")
+        if protocol is None:
+            return
+        self._ensure_desktop_profile(state)
+        from hydra.utils.firewall import open_udp
+
+        for profile_name, raw_profile in self._copied_profiles(protocol.config.get("profiles")).items():
+            port = self._normalize_port(
+                raw_profile.get("port") if isinstance(raw_profile, dict) else None,
+                DEFAULT_PORT_1 if profile_name == "mobile" else DEFAULT_PORT,
+            )
+            comment = "amneziawg" if profile_name == "desktop" else f"amneziawg-{profile_name}"
+            open_udp(port, comment)
+
+    def on_disable(self, state: PluginStateAccess) -> None:
+        from hydra.utils.firewall import close_udp
+
+        protocol = state.protocols.get("amneziawg")
+        profiles = self._copied_profiles(protocol.config.get("profiles")) if protocol else {}
+        if not profiles:
+            close_udp(DEFAULT_PORT, "amneziawg")
+            return
+        for profile_name, raw_profile in profiles.items():
+            port = self._normalize_port(
+                raw_profile.get("port") if isinstance(raw_profile, dict) else None,
+                DEFAULT_PORT_1 if profile_name == "mobile" else DEFAULT_PORT,
+            )
+            comment = "amneziawg" if profile_name == "desktop" else f"amneziawg-{profile_name}"
+            close_udp(port, comment)
 
     def _provision_user_profiles(
         self,

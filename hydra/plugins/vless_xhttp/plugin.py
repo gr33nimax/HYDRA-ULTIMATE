@@ -261,15 +261,25 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
         reality = bool(protocol and is_reality(protocol.config))
         running = installed and enabled and singbox.is_running() and (reality or sni_router.is_active())
         info = {}
+        port = 0
         if protocol:
             try:
                 preset = current_preset(protocol.config)
                 summary = tuning_summary(protocol.config)
+                sec_mode = security_mode(protocol.config)
+                domain_value = (
+                    handshake_target(protocol.config)
+                    if reality
+                    else protocol.config.get("domain", "")
+                )
+                port = applied_port(protocol.config, state)
             except ValueError as exc:
                 preset, summary = "invalid", str(exc)
+                sec_mode = str(protocol.config.get("security", ""))
+                domain_value = str(protocol.config.get("domain", ""))
             info = {
-                "Security": security_mode(protocol.config),
-                "Domain": (handshake_target(protocol.config) if reality else protocol.config.get("domain", "")),
+                "Security": sec_mode,
+                "Domain": domain_value,
                 "XHTTP path": protocol.config.get("xhttp_path", DEFAULT_PATH),
                 "XHTTP mode": protocol.config.get("xhttp_mode", DEFAULT_MODE),
                 "XHTTP preset": preset,
@@ -277,7 +287,6 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
             }
         # Порт — тот, что реально слушает inbound, а не константа: за мультиплексором
         # это внутренний порт, и панель обязана показывать именно его.
-        port = applied_port(protocol.config, state) if protocol else 0
         return PluginStatus(installed, enabled, running, port, info)
 
     def healthcheck_for_state(

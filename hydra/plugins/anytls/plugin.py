@@ -269,15 +269,22 @@ class AnyTLSPlugin(DecoyThemeSupport, BasePlugin):
             )
         
         # 3. Firewall (порт 443 — если ещё не открыт naive)
+        from hydra.core.sni_router import get_effective_port
         from hydra.utils.firewall import open_tcp
+
         open_tcp(443, "anytls")
-        
-        # 4. iptables accounting
+
+        # 4. iptables accounting (only when listening directly on 443)
         self._remove_iptables_rules()
-        self._add_iptables_rules()
-        
+        if get_effective_port("anytls", state) == 443:
+            self._add_iptables_rules()
+
     def on_disable(self, state: PluginStateAccess) -> None:
+        from hydra.utils.firewall import close_tcp
+
+        del state
         self._remove_iptables_rules()
+        close_tcp(443, "anytls")
         
     # ═════════════════════════════════════════════════════════════════════
     #  Статус / подключенные клиенты
@@ -297,10 +304,18 @@ class AnyTLSPlugin(DecoyThemeSupport, BasePlugin):
                 installed = bool(ps.installed and runtime_installed)
                 enabled = bool(ps.enabled and installed)
 
+        effective_port = 443
+        if state:
+            try:
+                from hydra.core.sni_router import get_effective_port
+                effective_port = get_effective_port("anytls", state)
+            except Exception:
+                pass
+
         info = {}
         if installed and enabled:
             try:
-                total = self._get_total_traffic()
+                total = self._get_total_traffic(state)
                 size = float(total)
                 for unit in ('B', 'KB', 'MB', 'GB', 'TB'):
                     if size < 1024.0:
@@ -310,14 +325,6 @@ class AnyTLSPlugin(DecoyThemeSupport, BasePlugin):
                 else:
                     formatted = f"{size:.2f} PB"
                 info["Общий трафик"] = formatted
-            except Exception:
-                pass
-
-        effective_port = 443
-        if state:
-            try:
-                from hydra.core.sni_router import get_effective_port
-                effective_port = get_effective_port("anytls", state)
             except Exception:
                 pass
 
@@ -363,30 +370,30 @@ class AnyTLSPlugin(DecoyThemeSupport, BasePlugin):
                 continue
             local_port = int(local_port_str)
             
-            # Фильтруем по внутреннему эффективному порту или по 443
-            if local_port == effective_port or local_port == 443:
+            if local_port == effective_port:
                 remote_addr = parts[3]
                 remote_parts = remote_addr.split(":")
                 remote_ip = ":".join(remote_parts[:-1]).strip("[]")
                 ip_counts[remote_ip] = ip_counts.get(remote_ip, 0) + 1
                 
-        # rx/tx из iptables accounting
+        # rx/tx из iptables accounting только в direct-режиме (не на общем :443 за caddy-l4)
         rx_bytes = 0
         tx_bytes = 0
-        r_rx = HOST.run(["iptables", "-t", "filter", "-L", "INPUT", "-n", "-v", "-x"], capture_output=True, text=True)
-        if r_rx.returncode == 0:
-            for line in r_rx.stdout.splitlines():
-                if "anytls-rx" in line:
-                    parts = line.split()
-                    if len(parts) >= 2 and parts[1].isdigit():
-                        rx_bytes += int(parts[1])
-        r_tx = HOST.run(["iptables", "-t", "filter", "-L", "OUTPUT", "-n", "-v", "-x"], capture_output=True, text=True)
-        if r_tx.returncode == 0:
-            for line in r_tx.stdout.splitlines():
-                if "anytls-tx" in line:
-                    parts = line.split()
-                    if len(parts) >= 2 and parts[1].isdigit():
-                        tx_bytes += int(parts[1])
+        if effective_port == 443:
+            r_rx = HOST.run(["iptables", "-t", "filter", "-L", "INPUT", "-n", "-v", "-x"], capture_output=True, text=True)
+            if r_rx.returncode == 0:
+                for line in r_rx.stdout.splitlines():
+                    if "anytls-rx" in line:
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[1].isdigit():
+                            rx_bytes += int(parts[1])
+            r_tx = HOST.run(["iptables", "-t", "filter", "-L", "OUTPUT", "-n", "-v", "-x"], capture_output=True, text=True)
+            if r_tx.returncode == 0:
+                for line in r_tx.stdout.splitlines():
+                    if "anytls-tx" in line:
+                        parts = line.split()
+                        if len(parts) >= 2 and parts[1].isdigit():
+                            tx_bytes += int(parts[1])
                         
         clients = []
         now_ts = int(time.time())
@@ -448,8 +455,13 @@ class AnyTLSPlugin(DecoyThemeSupport, BasePlugin):
             "-m", "comment", "--comment", "anytls-tx"
         ], capture_output=True)
 
-    def _get_total_traffic(self) -> int:
-        """Суммарный трафик через iptables accounting."""
+    def _get_total_traffic(self, state: PluginStateAccess | None = None) -> int:
+        """Суммарный трафик: учёт по пользователям за mux или iptables accounting на 443."""
+        if state is not None:
+            from hydra.core.sni_router import get_effective_port
+
+            if get_effective_port("anytls", state) != 443:
+                return sum(self.traffic(state).values())
         total_bytes = 0
         for chain in ("INPUT", "OUTPUT"):
             r = HOST.run(

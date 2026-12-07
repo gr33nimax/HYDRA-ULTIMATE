@@ -384,14 +384,24 @@ class VlessCdnPlugin(BasePlugin):
         # condition install() checks. Reading a separate persisted flag let it
         # drift: an enabled, working inbound reported installed=False and
         # produced a permanent drift=missing that `apply` cannot clear.
-        from hydra.core.singbox import is_installed
+        from hydra.core import sni_router
+        from hydra.core.singbox import is_installed, is_running
 
+        installed = is_installed()
         plugin_state = state.protocols.get(PROTOCOL_NAME) if state else None
         config = plugin_state.config if plugin_state else {}
+        enabled = bool(plugin_state and plugin_state.enabled)
+        running = bool(
+            installed
+            and enabled
+            and self._ready(config)
+            and is_running()
+            and sni_router.is_active()
+        )
         return PluginStatus(
-            installed=is_installed(),
-            enabled=bool(plugin_state and plugin_state.enabled),
-            running=bool(plugin_state and plugin_state.enabled and self._ready(config)),
+            installed=installed,
+            enabled=enabled,
+            running=running,
             # Порт ядра выбирается при установке и живёт в состоянии. Обзор протоколов
             # берёт строку порта из статуса, поэтому без этого поля там «—», хотя
             # inbound на этом порту слушает.

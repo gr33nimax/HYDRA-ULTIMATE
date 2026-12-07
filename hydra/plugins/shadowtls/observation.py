@@ -22,21 +22,18 @@ def status(
         else None
     )
     enabled = bool(protocol and protocol.enabled)
-    info = {}
-    if installed and enabled:
-        try:
-            info["Общий трафик"] = _format_bytes(
-                get_total_traffic()
-            )
-        except Exception:
-            pass
-
     effective_port = 443
     if state is not None:
         try:
             from hydra.core.sni_router import get_effective_port
 
             effective_port = get_effective_port("shadowtls", state)
+        except Exception:
+            pass
+    info = {}
+    if installed and enabled:
+        try:
+            info["Общий трафик"] = _format_bytes(get_total_traffic())
         except Exception:
             pass
     return PluginStatus(
@@ -92,15 +89,16 @@ def connected_clients(
         result.stdout,
         effective_port=effective_port,
     )
-    rx_bytes = _iptables_counter(
-        host,
-        chain="INPUT",
-        marker="shadowtls-rx",
+    direct_443 = effective_port == 443
+    rx_bytes = (
+        _iptables_counter(host, chain="INPUT", marker="shadowtls-rx")
+        if direct_443
+        else 0
     )
-    tx_bytes = _iptables_counter(
-        host,
-        chain="OUTPUT",
-        marker="shadowtls-tx",
+    tx_bytes = (
+        _iptables_counter(host, chain="OUTPUT", marker="shadowtls-tx")
+        if direct_443
+        else 0
     )
     client_count = len(ip_counts)
     timestamp = int(now())
@@ -138,7 +136,7 @@ def _connected_ips(
         if not local_port_text.isdigit():
             continue
         local_port = int(local_port_text)
-        if local_port not in (effective_port, 443):
+        if local_port != effective_port:
             continue
         remote_parts = parts[3].split(":")
         remote_ip = ":".join(remote_parts[:-1]).strip("[]")

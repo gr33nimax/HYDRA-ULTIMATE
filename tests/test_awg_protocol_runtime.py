@@ -250,7 +250,8 @@ def test_enabling_creates_the_profile_and_gives_users_addresses():
     )
     state.network.server_ip = "203.0.113.10"
 
-    plugin.on_enable(state)
+    with patch("hydra.utils.firewall.open_udp"):
+        plugin.on_enable(state)
 
     config = _desktop_config(state)
     assert "desktop" in config["profiles"]

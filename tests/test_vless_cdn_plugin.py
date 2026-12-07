@@ -170,11 +170,24 @@ def test_summary_and_status_report_what_the_operator_set():
         "ready": True,
     }
 
-    status = plugin.status(state)
+    with (
+        patch("hydra.core.singbox.is_installed", return_value=True),
+        patch("hydra.core.singbox.is_running", return_value=True),
+        patch("hydra.core.sni_router.is_active", return_value=True),
+    ):
+        status = plugin.status(state)
     assert status.enabled is True
     assert status.running is True
     assert status.port == 0, "без выбранного порта строка порта в обзоре пустая"
     assert status.info["origin_host"] == "origin.example.com"
+
+    with (
+        patch("hydra.core.singbox.is_installed", return_value=True),
+        patch("hydra.core.singbox.is_running", return_value=False),
+        patch("hydra.core.sni_router.is_active", return_value=True),
+    ):
+        assert plugin.status(state).running is False
+        assert plugin.healthcheck_for_state(state).healthy is False
 
     state.protocols[PROTOCOL_NAME].config["core_port"] = 34123
     assert plugin.status(state).port == 34123, "обзор показывает порт ядра из состояния"
@@ -185,7 +198,12 @@ def test_status_is_not_running_until_both_names_are_set():
     plugin = VlessCdnPlugin()
     state.protocols[PROTOCOL_NAME].enabled = True
 
-    assert plugin.status(state).running is False
+    with (
+        patch("hydra.core.singbox.is_installed", return_value=True),
+        patch("hydra.core.singbox.is_running", return_value=True),
+        patch("hydra.core.sni_router.is_active", return_value=True),
+    ):
+        assert plugin.status(state).running is False
     assert plugin.get_summary(state)["ready"] is False
 
 

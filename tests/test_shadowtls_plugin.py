@@ -326,3 +326,28 @@ def test_status_delegates_to_singbox():
         assert status.enabled is True
         assert status.port == 20446
         assert status.info["Общий трафик"] == "1.00 KB"
+
+
+def test_on_disable_closes_tcp_443_and_muxed_clients_ignore_443():
+    p = ShadowTLSPlugin()
+    state = _state(naive_enabled=True)
+
+    with patch("hydra.utils.firewall.close_tcp") as mock_close:
+        p.on_disable(state)
+    mock_close.assert_called_once_with(443, "shadowtls")
+
+    ss_output = (
+        "0 0 10.0.0.1:443 198.51.100.1:50000\n"
+        "0 0 127.0.0.1:20446 198.51.100.2:50001\n"
+    )
+    with (
+        patch("shutil.which", return_value="/usr/bin/ss"),
+        patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ss_output)),
+    ):
+        clients = p.connected_clients(state)
+
+    assert len(clients) == 1
+    assert "198.51.100.2" in clients[0]["email"]
+    assert clients[0]["rx"] == 0
+    assert clients[0]["tx"] == 0
+

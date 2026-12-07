@@ -174,7 +174,7 @@ class AwgConfigurationMixin:
         for octet in range(2, 255):
             if str(octet) not in used:
                 return str(octet)
-        return "254"
+        raise ValueError("В подсети AmneziaWG закончились свободные адреса (достигнут предел 253 клиента)")
 
 
 def _is_address(value: str) -> bool:

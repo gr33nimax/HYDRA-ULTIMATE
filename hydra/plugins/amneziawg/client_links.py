@@ -123,9 +123,9 @@ class AwgClientLinksMixin:
     @staticmethod
     def _public_ip() -> str:
         """The address clients dial when desired state recorded none."""
-        result = HOST.run(["hostname", "-I"], capture_output=True, text=True)
-        addresses = (result.stdout or "").split()
-        return addresses[0] if addresses else "127.0.0.1"
+        from hydra.utils.net import public_ip
+
+        return public_ip()
 
     def _render_client_config(
         self,
@@ -156,13 +156,18 @@ class AwgClientLinksMixin:
                 continue
             # The two 3.1 flags are booleans in the stored material; a client configuration carries tokens.
             lines.append(f"{key} = {str(value).lower() if isinstance(value, bool) else value}")
+        endpoint_host = (
+            f"[{profile.endpoint}]"
+            if ":" in profile.endpoint and not profile.endpoint.startswith("[")
+            else profile.endpoint
+        )
         lines.extend(
             (
                 "",
                 "[Peer]",
                 f"PublicKey = {profile.server_public_key}",
                 f"PresharedKey = {profile.keys['preshared_key']}",
-                f"Endpoint = {profile.endpoint}:{profile.port}",
+                f"Endpoint = {endpoint_host}:{profile.port}",
                 "AllowedIPs = 0.0.0.0/0",
                 "PersistentKeepalive = 25",
             )
@@ -334,6 +339,8 @@ class AwgClientLinksMixin:
         if not endpoint or ":" not in endpoint:
             return ""
         host, port = endpoint.rsplit(":", 1)
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
         params = []
         if field("PrivateKey"):
             params.append(f"private_key={field('PrivateKey')}")
