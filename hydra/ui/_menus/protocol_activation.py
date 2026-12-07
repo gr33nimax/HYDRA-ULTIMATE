@@ -83,7 +83,7 @@ def _prepare_shadowtls_sni(
     if str(protocol.config.get("handshake_sni", "")).strip():
         return True
 
-    from hydra.ui._menus.shadowtls_settings import choose_shadowtls_sni
+    from hydra.ui._menus.plugin_settings import choose_shadowtls_sni
 
     value = choose_shadowtls_sni()
     if not value:

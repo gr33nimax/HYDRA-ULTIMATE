@@ -311,7 +311,7 @@ def test_prepare_enable_provisions_keys_port_and_origin_cert_and_node_preserves_
     from hydra.core.state_models import User
     from hydra.services.managed_nodes.apply import _is_private_material_key
     from hydra.services.protocol_setup import ProtocolSetupService
-    from hydra.ui._menus.node_protocol_fields import PROTOCOL_FIELDS, preflight_protocol
+    from hydra.ui._menus.node_protocols import PROTOCOL_FIELDS, preflight_protocol
 
     plugin = VlessCdnPlugin()
     state = AppState(

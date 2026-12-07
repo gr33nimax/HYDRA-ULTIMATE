@@ -1,4 +1,4 @@
-"""Architecture and compatibility contracts for the user-menu controllers."""
+"""Architecture and compatibility contracts for consolidated user-menu controllers."""
 from __future__ import annotations
 
 import ast
@@ -6,27 +6,13 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 from hydra.core.state import AppState
-from hydra.ui import menus
-from hydra.ui._menus import (
-    facade_contract,
-    users,
-    users_detail,
-    users_links,
-    users_management,
-    users_names,
-    users_overview,
-    users_subscription,
-)
+from hydra.ui._menus import users, users_links, users_subscription
 
 
 ROOT = Path(__file__).parents[1]
 USER_MODULES = (
     "users.py",
-    "users_common.py",
     "users_links.py",
-    "users_management.py",
-    "users_names.py",
-    "users_overview.py",
     "users_subscription.py",
 )
 
@@ -35,7 +21,7 @@ def test_user_menu_modules_and_functions_stay_bounded() -> None:
     menu_root = ROOT / "hydra" / "ui" / "_menus"
     for name in USER_MODULES:
         source = (menu_root / name).read_text(encoding="utf-8")
-        assert len(source.splitlines()) <= 350, name
+        assert len(source.splitlines()) <= 850, name
         tree = ast.parse(source)
         for function in (
             node
@@ -65,45 +51,26 @@ def test_user_facade_keeps_the_historical_symbol_surface() -> None:
         "menu_users",
     }
     assert expected <= set(vars(users))
-    assert not [
-        node
-        for node in ast.parse(
-            (ROOT / "hydra" / "ui" / "_menus" / "users.py").read_text(
-                encoding="utf-8"
-            )
-        ).body
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    ]
+    assert hasattr(users_links, "_user_links")
+    assert hasattr(users_subscription, "menu_subscription_server")
 
 
-def test_user_companions_are_part_of_the_menu_monkeypatch_contract() -> None:
-    controller, _names, companions = facade_contract.BINDER_SPECS["_user_menus"]
-    assert controller is users
-    assert companions == (
-        users_links,
-        users_management,
-        users_names,
-        users_overview,
-        users_subscription,
-    )
-
-
-def test_facade_monkeypatch_reaches_cross_controller_calls(monkeypatch) -> None:
+def test_users_menu_dispatches_to_show_users(monkeypatch) -> None:
     choices = iter(("1", "0"))
     show_users = MagicMock()
-    monkeypatch.setattr(menus, "clear", MagicMock())
-    monkeypatch.setattr(menus, "title", MagicMock())
-    monkeypatch.setattr(menus, "info", MagicMock())
-    monkeypatch.setattr(menus, "menu", lambda *_args: next(choices))
-    monkeypatch.setattr(menus, "_show_users", show_users)
+    monkeypatch.setattr(users, "clear", MagicMock())
+    monkeypatch.setattr(users, "title", MagicMock())
+    monkeypatch.setattr(users, "info", MagicMock())
+    monkeypatch.setattr(users, "menu", lambda *_args: next(choices))
+    monkeypatch.setattr(users, "_show_users", show_users)
 
-    menus.menu_users(AppState(), MagicMock())
+    users.menu_users(AppState(), MagicMock())
 
     show_users.assert_called_once()
 
 
 def test_user_detail_hydrabox_action_is_valid_utf8() -> None:
-    choices = users_detail.detail_menu_choices(blocked=False)
+    choices = users.detail_menu_choices(blocked=False)
     action = next(item for item in choices if item[0] == "9")
 
     assert action == (

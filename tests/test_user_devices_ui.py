@@ -15,7 +15,7 @@ from hydra.services.subscriptions.devices import (
     register_subscription_device,
     subscription_fingerprint,
 )
-from hydra.ui._menus import monitoring_devices, users_devices
+from hydra.ui._menus import monitoring_traffic as monitoring_devices, users_links as users_devices
 
 
 def _user(**devices: dict) -> User:

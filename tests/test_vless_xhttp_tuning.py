@@ -10,7 +10,7 @@ from hydra.core.state import AppState, PluginState, User
 from hydra.plugins.vless_xhttp import presets, tuning
 from hydra.plugins.vless_xhttp.plugin import ROUTE_CONFIG_KEY, VlessXhttpPlugin
 from hydra.services.protocol_setup import normalize_protocol_config
-from hydra.ui._menus import vless_xhttp_settings, vless_xhttp_tuning
+from hydra.ui._menus import vless_xhttp_settings
 
 
 LEGACY_TRANSPORT = {
@@ -341,17 +341,17 @@ def test_tuning_menu_edits_a_scalar_knob():
 
     with (
         patch.object(
-            vless_xhttp_tuning,
+            vless_xhttp_settings,
             "menu",
             side_effect=[index, "0"],
         ),
         patch.object(
-            vless_xhttp_tuning,
+            vless_xhttp_settings,
             "prompt",
             side_effect=["300-900", ""],
         ),
     ):
-        vless_xhttp_tuning.open_menu(state, app)
+        vless_xhttp_settings.open_tuning_menu(state, app)
 
     app.plugin_command.assert_called_once_with(
         state,
@@ -370,13 +370,13 @@ def test_tuning_menu_toggles_a_boolean_knob():
 
     with (
         patch.object(
-            vless_xhttp_tuning,
+            vless_xhttp_settings,
             "menu",
             side_effect=[index, "0"],
         ),
-        patch.object(vless_xhttp_tuning, "prompt", return_value=""),
+        patch.object(vless_xhttp_settings, "prompt", return_value=""),
     ):
-        vless_xhttp_tuning.open_menu(state, app)
+        vless_xhttp_settings.open_tuning_menu(state, app)
 
     app.plugin_command.assert_called_once_with(
         state,
@@ -395,17 +395,17 @@ def test_tuning_menu_removes_a_header():
 
     with (
         patch.object(
-            vless_xhttp_tuning,
+            vless_xhttp_settings,
             "menu",
             side_effect=[index, "2", "0"],
         ),
         patch.object(
-            vless_xhttp_tuning,
+            vless_xhttp_settings,
             "prompt",
             side_effect=["X-Trace", ""],
         ),
     ):
-        vless_xhttp_tuning.open_menu(state, app)
+        vless_xhttp_settings.open_tuning_menu(state, app)
 
     app.plugin_command.assert_called_once_with(
         state,

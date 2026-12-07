@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState, PluginState, User
-from hydra.ui import menus
+from hydra.ui._menus import users
 
 
 def test_monitoring_user_detail_contains_stats_but_no_secrets_or_system_plugins(capsys):
@@ -24,9 +24,9 @@ def test_monitoring_user_detail_contains_stats_but_no_secrets_or_system_plugins(
     app = MagicMock()
     app.protocols.enabled_names.return_value = {"anytls", "mieru"}
 
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "prompt", return_value=""):
-        menus._show_user_detail(state, user, app)
+    with patch.object(users, "clear"), \
+         patch.object(users, "prompt", return_value=""):
+        users._show_user_detail(state, user, app)
 
     output = capsys.readouterr().out
     assert "AnyTLS" in output

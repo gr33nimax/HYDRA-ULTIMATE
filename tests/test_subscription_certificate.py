@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState
-from hydra.ui import menus
+from hydra.ui._menus import users_subscription
 
 
 def _state() -> AppState:
@@ -24,8 +24,8 @@ def _application(result):
 def test_subscription_certificate_uses_injected_admin_boundary():
     result = SimpleNamespace(ok=True, code="issued", message="", detail="")
     app, obtain = _application(result)
-    with patch.object(menus, "success") as success_message:
-        assert menus._obtain_cert_for_sub(_state(), app) is True
+    with patch.object(users_subscription, "success") as success_message:
+        assert users_subscription._obtain_cert_for_sub(_state(), app) is True
 
     obtain.assert_called_once_with("sub.example.com")
     success_message.assert_called_once_with("Сертификат успешно получен!")
@@ -39,8 +39,8 @@ def test_subscription_certificate_reports_normalized_admin_failure():
         detail="challenge rejected",
     )
     app, obtain = _application(result)
-    with patch.object(menus, "error") as error_message:
-        assert menus._obtain_cert_for_sub(_state(), app) is False
+    with patch.object(users_subscription, "error") as error_message:
+        assert users_subscription._obtain_cert_for_sub(_state(), app) is False
 
     obtain.assert_called_once_with("sub.example.com")
     error_message.assert_called_once_with("Ошибка работы certbot!")

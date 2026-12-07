@@ -695,9 +695,7 @@ def test_compact_honeypot_dashboard_keeps_ip_rows_in_the_list(application):
 
 
 def test_admin_bot_installer_starts_and_verifies_service():
-    from hydra.ui import menus
-
-    menus_module: Any = menus
+    from hydra.ui._menus import telegram
 
     state = AppState(
         telegram=TelegramConfig(
@@ -707,8 +705,8 @@ def test_admin_bot_installer_starts_and_verifies_service():
     )
     install = MagicMock(return_value=SimpleNamespace(ok=True, code=""))
     app = SimpleNamespace(admin=SimpleNamespace(install_admin_bot=install))
-    with patch.object(menus, "success") as success_message, patch.object(menus, "prompt"):
-        menus_module._install_admin_bot(state, app)
+    with patch.object(telegram, "success") as success_message, patch.object(telegram, "prompt"):
+        telegram._install_admin_bot(state, app)
 
     install.assert_called_once_with(state)
     success_message.assert_called_once_with(

@@ -502,12 +502,10 @@ def test_generic_ui_layers_have_no_builtin_protocol_allowlist() -> None:
     }
     generic_modules = (
         "protocols.py",
-        "monitoring_connections.py",
-        "monitoring_services.py",
+        "monitoring.py",
         "monitoring_traffic.py",
         "security.py",
-        "users_overview.py",
-        "users_management.py",
+        "users.py",
         "users_links.py",
     )
     violations: list[str] = []

@@ -7,19 +7,13 @@ from dataclasses import dataclass
 
 from hydra.core.state_models import AppState, PluginState
 from hydra.plugins.base import BasePlugin
+from hydra.plugins.shadowtls.constants import SHADOWTLS_SNI_PRESETS
 from hydra.services.application import ApplicationService
-from hydra.ui._menus.mtproto_zig_settings import open_menu as _menu_mtproto_zig, option as _mtproto_zig_option
-from hydra.ui._menus.naive_uot_setting import (
-    UOT_OPTION,
-    change_uot,
-    uot_option_value,
-)
 from hydra.ui._menus.vless_xhttp_settings import (
     open_menu as _menu_vless_xhttp,
     option as _vless_xhttp_option,
 )
-from hydra.ui._menus.settings_support import desired_state, report_change
-from hydra.ui.tui import error, menu, prompt, success
+from hydra.ui.tui import confirm, error, info, menu, prompt, success
 from hydra.utils.crypto import gen_token
 
 
@@ -27,11 +21,40 @@ SettingsOption = tuple[str, str]
 OptionFactory = Callable[[PluginState], SettingsOption | None]
 SettingsHandler = Callable[[AppState, object, ApplicationService], None]
 
+FAILURE_TEXT = "Не удалось применить настройки; предыдущая конфигурация восстановлена"
+UOT_OPTION = "UDP через TCP (UoT)"
+
+_MTPROTO_ZIG_MODE_LABELS = {
+    "off": "выключен · только FakeTLS",
+    "hybrid": "FakeTLS + WEB",
+    "web-only": "только WEB",
+}
+
 
 @dataclass(frozen=True)
 class SettingsAdapter:
     option: OptionFactory
     open: SettingsHandler
+
+
+def desired_state(state: AppState, name: str) -> PluginState:
+    """Read one protocol's desired state, tolerating an unset protocol."""
+    return state.protocols.get(name) or PluginState()
+
+
+def report_change(
+    app: ApplicationService,
+    changed: bool,
+    success_text: str,
+    *,
+    report_success: Callable[[str], object],
+    report_error: Callable[[str], object],
+) -> None:
+    """Report a command result, preferring the recorded apply reason."""
+    if changed:
+        report_success(success_text)
+        return
+    report_error(app.apply_error() or FAILURE_TEXT)
 
 
 def _desired_state(state: AppState, name: str) -> PluginState:
@@ -47,6 +70,257 @@ def _parse_int(value: object, label: str) -> int:
         return int(value) if isinstance(value, (int, str)) else int(str(value))
     except (TypeError, ValueError) as exc:
         raise ValueError(f"{label}: требуется целое число") from exc
+
+
+def choose_shadowtls_sni(
+    *,
+    choose: Callable[..., str] = menu,
+    ask: Callable[..., str] = prompt,
+) -> str:
+    """Choose a curated TLS 1.3 SNI or collect a custom value."""
+    options = [
+        (str(index), domain, label)
+        for index, (domain, label) in enumerate(
+            SHADOWTLS_SNI_PRESETS,
+            start=1,
+        )
+    ]
+    custom_key = str(len(options) + 1)
+    options.extend(
+        [
+            (custom_key, "Свой домен", "Введите произвольный TLS 1.3 SNI"),
+            ("0", "Отмена", ""),
+        ],
+    )
+    choice = choose(options, "SNI ДЛЯ SHADOWTLS")
+    if choice == "0":
+        return ""
+    if choice == custom_key:
+        return ask("Введите сторонний TLS 1.3 домен").strip()
+    try:
+        return SHADOWTLS_SNI_PRESETS[int(choice) - 1][0]
+    except (ValueError, IndexError):
+        return ""
+
+
+def uot_desired(state: AppState) -> bool:
+    """The stored UoT mode; an absent value means enabled."""
+    protocol = state.protocols.get("naive", PluginState())
+    return bool(protocol.config.get("uot", True))
+
+
+def uot_option_value(state: AppState) -> str:
+    return "Включено" if uot_desired(state) else "Выключено"
+
+
+def change_uot(
+    state: AppState,
+    app: ApplicationService,
+) -> bool | None:
+    """Flip UoT; returns None when the operator cancelled the warning."""
+    enabled = uot_desired(state)
+    if enabled and not confirm(
+        "Выключить UoT? Caddy будет пересобран без него, и UDP по TCP-профилю перестанет ходить.",
+        default=False,
+    ):
+        return None
+    try:
+        changed = app.plugin_command(state, "naive", "set_uot", uot=not enabled)
+    except ValueError as exc:
+        error(str(exc))
+        prompt("Нажмите Enter")
+        return None
+    return changed
+
+
+def _mtproto_zig_configuration():
+    from hydra.plugins.mtproto_zig import configuration
+
+    return configuration
+
+
+def _mtproto_zig_web_mode(desired: PluginState) -> str:
+    return _mtproto_zig_configuration().web_mode(desired.config)
+
+
+def _mtproto_zig_mode_label(mode: str) -> str:
+    return _MTPROTO_ZIG_MODE_LABELS.get(mode, mode)
+
+
+def _mtproto_zig_cover_domain(desired: PluginState) -> str:
+    return str(desired.config.get("domain", "")).strip().lower().rstrip(".")
+
+
+def mtproto_zig_option(desired: PluginState) -> SettingsOption:
+    cover = _mtproto_zig_cover_domain(desired) or "не задан"
+    return "⚙️ Настройки MTProto Zig", f"WEB: {_mtproto_zig_mode_label(_mtproto_zig_web_mode(desired))} · FakeTLS: {cover}"
+
+
+def open_mtproto_zig_menu(
+    state: AppState,
+    _plugin: object,
+    app: ApplicationService,
+) -> None:
+    """Open the two independent settings: WEB access mode and FakeTLS cover."""
+    desired = desired_state(state, "mtproto_zig")
+    selected = menu(
+        [
+            ("1", "🌐 Режим WEB", _mtproto_zig_mode_label(_mtproto_zig_web_mode(desired))),
+            ("2", "🔒 Домен FakeTLS", _mtproto_zig_cover_domain(desired) or "не задан"),
+            ("0", "↩ Назад", ""),
+        ],
+        "НАСТРОЙКИ MTPROTO ZIG",
+    )
+    if selected == "1":
+        _open_mtproto_zig_web_mode(state, desired, app)
+    elif selected == "2":
+        _open_mtproto_zig_cover_domain(state, desired, app)
+
+
+def _open_mtproto_zig_web_mode(
+    state: AppState,
+    desired: PluginState,
+    app: ApplicationService,
+) -> None:
+    """Choose the WEB access mode through the transactional plugin command."""
+    configuration = _mtproto_zig_configuration()
+    mode = _mtproto_zig_web_mode(desired)
+    domain = configuration.web_domain(desired.config)
+    try:
+        changed = _change_mtproto_zig_mode(state, desired, app, mode, domain)
+    except (TypeError, ValueError) as exc:
+        error(str(exc))
+        prompt("Нажмите Enter")
+        return
+    if changed is None:
+        return
+    _report_change(app, changed, "Настройки WEB MTProto Zig обновлены")
+    prompt("Нажмите Enter")
+
+
+def _open_mtproto_zig_cover_domain(
+    state: AppState,
+    desired: PluginState,
+    app: ApplicationService,
+) -> None:
+    """Change the FakeTLS cover domain through the transactional command."""
+    configuration = _mtproto_zig_configuration()
+    current = _mtproto_zig_cover_domain(desired)
+    entered = prompt(
+        "Домен FakeTLS (чужой сайт для FakeTLS-handshake)",
+        default=current,
+    ).strip()
+    try:
+        chosen = configuration.normalize_cover_domain(entered)
+    except ValueError as exc:
+        error(str(exc))
+        prompt("Нажмите Enter")
+        return
+    if chosen == current:
+        info(f"Домен FakeTLS уже задан: {chosen}")
+        prompt("Нажмите Enter")
+        return
+    if current and not confirm(
+        "Смена домена FakeTLS сделает нерабочими все выданные FakeTLS-ссылки: "
+        "домен вшит в секрет (ee<secret><domain hex>). Продолжить?",
+        default=False,
+    ):
+        return
+    try:
+        changed = app.plugin_command(
+            state,
+            "mtproto_zig",
+            "set_domain",
+            domain=chosen,
+            confirm_change=True,
+        )
+    except (TypeError, ValueError) as exc:
+        error(str(exc))
+        prompt("Нажмите Enter")
+        return
+    _report_change(app, changed, f"Домен FakeTLS изменён на {chosen}")
+    prompt("Нажмите Enter")
+
+
+def _mtproto_zig_unchanged(
+    configuration,
+    target: str,
+    mode: str,
+    domain: str,
+    chosen: str,
+) -> bool:
+    """True when the operator re-selected exactly what is already stored."""
+    if target != mode:
+        return False
+    if target == "off":
+        return True
+    try:
+        return configuration.normalize_web_domain(chosen) == domain
+    except ValueError:
+        return False
+
+
+def _change_mtproto_zig_mode(
+    state: AppState,
+    _desired: PluginState,
+    app: ApplicationService,
+    mode: str,
+    domain: str,
+) -> bool | None:
+    """Return the command result, or ``None`` when cancelled or unchanged."""
+    configuration = _mtproto_zig_configuration()
+    mode_options = [
+        ("1", "off", "Без WEB · только FakeTLS", "Останутся обычные FakeTLS-ссылки"),
+        ("2", "hybrid", "FakeTLS + WEB", "Обе ссылки; WEB — Telegram Desktop 7.1+"),
+        ("3", "web-only", "Только WEB", "Прямые ссылки перестанут подключаться"),
+    ]
+    selected = menu(
+        [
+            (key, f"{label} · сейчас" if target_mode == mode else label, hint)
+            for key, target_mode, label, hint in mode_options
+        ]
+        + [("0", "Отмена", "")],
+        f"РЕЖИМ WEB MTPROTO ZIG · сейчас {_mtproto_zig_mode_label(mode)}",
+    )
+    target = {"1": "off", "2": "hybrid", "3": "web-only"}.get(selected)
+    if target is None:
+        return None
+    new_domain = ""
+    if target != "off":
+        entered = prompt(
+            "Домен WEB-релея (A-запись на этот сервер)",
+            default=domain,
+        ).strip()
+        try:
+            new_domain = configuration.normalize_web_domain(entered)
+        except ValueError:
+            # Let the command report the exact field error.
+            new_domain = entered
+        if domain and new_domain != domain:
+            if not confirm(
+                "Смена домена релея сделает нерабочими все выданные WEB-ссылки. Продолжить?",
+                default=False,
+            ):
+                return None
+    if target == "web-only" and mode != "web-only":
+        if not confirm(
+            "Прямые FakeTLS-ссылки перестанут подключаться: вход останется только через WEB. Переключить?",
+            default=False,
+        ):
+            return None
+    chosen = new_domain or domain
+    if _mtproto_zig_unchanged(configuration, target, mode, domain, chosen):
+        info(f"Режим WEB уже выбран: {target}")
+        prompt("Нажмите Enter")
+        return None
+    return app.plugin_command(
+        state,
+        "mtproto_zig",
+        "set_web_settings",
+        mode=target,
+        domain=chosen,
+        confirm_host_change=True,
+    )
 
 
 def _naive_option(desired: PluginState) -> SettingsOption | None:
@@ -135,8 +409,6 @@ def _menu_shadowtls(
     _plugin: object,
     app: ApplicationService,
 ) -> None:
-    from hydra.ui._menus.shadowtls_settings import choose_shadowtls_sni
-
     value = choose_shadowtls_sni()
     if not value:
         return
@@ -375,7 +647,6 @@ def _change_snell_generation(
     if generation is None:
         return None
     if generation == 6:
-        # A generation 6 server speaks v6 only: every issued v4 link stops working.
         confirmed = menu(
             [
                 ("1", "Переключить", "Выданные ссылки (v4) перестанут подключаться"),
@@ -449,7 +720,7 @@ def _change_snell_transport(
 
 SETTINGS_ADAPTERS: dict[str, SettingsAdapter] = {
     "naive": SettingsAdapter(_naive_option, _menu_naive),
-    "mtproto_zig": SettingsAdapter(_mtproto_zig_option, _menu_mtproto_zig),
+    "mtproto_zig": SettingsAdapter(mtproto_zig_option, open_mtproto_zig_menu),
     "shadowtls": SettingsAdapter(
         _shadowtls_option,
         _menu_shadowtls,
@@ -491,9 +762,19 @@ def open_settings(
 
 
 __all__ = [
+    "FAILURE_TEXT",
     "SETTINGS_ADAPTERS",
+    "UOT_OPTION",
+    "change_uot",
+    "choose_shadowtls_sni",
+    "desired_state",
     "menu_hysteria2_settings",
     "menu_snell_settings",
+    "mtproto_zig_option",
+    "open_mtproto_zig_menu",
     "open_settings",
+    "report_change",
     "settings_option",
+    "uot_desired",
+    "uot_option_value",
 ]

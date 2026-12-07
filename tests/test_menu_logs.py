@@ -69,11 +69,11 @@ def test_journal_status_distinguishes_active_and_missing_units():
             loaded=True,
         ),
     )
-    with patch("hydra.ui.menus._unit_active", return_value=True):
+    with patch("hydra.ui._menus.monitoring_logs._unit_active", return_value=True):
         assert _log_source_status("journal", "sing-box", app) == "активно"
 
-    with patch("hydra.ui.menus._unit_active", return_value=False), \
-         patch("hydra.ui.menus._unit_known", return_value=False):
+    with patch("hydra.ui._menus.monitoring_logs._unit_active", return_value=False), \
+         patch("hydra.ui._menus.monitoring_logs._unit_known", return_value=False):
         assert _log_source_status("journal", "missing", app) == "не установлено"
 
 

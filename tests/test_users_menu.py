@@ -1,19 +1,18 @@
 from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState, User
-from hydra.ui import menus
-from hydra.ui._menus import users_links, users_names
+from hydra.ui._menus import users, users_links
 
 
 def test_add_user_normalizes_email_and_rejects_case_insensitive_duplicate():
     state = AppState(users=[User(email="alice@example.com", uuid="existing")])
     app = MagicMock()
 
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "title"), \
-         patch.object(menus, "prompt", side_effect=["  ALICE@EXAMPLE.COM  ", ""]), \
-         patch.object(menus, "error") as show_error:
-        menus._add_user(state, app)
+    with patch.object(users, "clear"), \
+         patch.object(users, "title"), \
+         patch.object(users, "prompt", side_effect=["  ALICE@EXAMPLE.COM  ", ""]), \
+         patch.object(users, "error") as show_error:
+        users._add_user(state, app)
 
     app.add_user.assert_not_called()
     show_error.assert_called_once()
@@ -22,10 +21,10 @@ def test_add_user_normalizes_email_and_rejects_case_insensitive_duplicate():
 def test_add_user_accepts_username_without_email_domain():
     state = AppState()
     app = MagicMock()
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "title"), \
-         patch.object(menus, "prompt", side_effect=["testik", ""]):
-        menus._add_user(state, app)
+    with patch.object(users, "clear"), \
+         patch.object(users, "title"), \
+         patch.object(users, "prompt", side_effect=["testik", ""]):
+        users._add_user(state, app)
 
     assert app.add_user.call_args.args[1].email == "testik"
 
@@ -40,8 +39,8 @@ def test_reconcile_blocks_user_immediately_when_quota_is_exhausted():
     state = AppState(users=[user])
     app = MagicMock()
 
-    with patch.object(menus, "warn"):
-        menus._reconcile_user_access(state, user, app)
+    with patch.object(users, "warn"):
+        users._reconcile_user_access(state, user, app)
 
     app.block_user.assert_called_once_with(state, "alice@example.com")
 
@@ -51,9 +50,9 @@ def test_reconcile_offers_unblock_after_limits_are_extended():
     state = AppState(users=[user])
     app = MagicMock()
 
-    with patch.object(menus, "confirm", return_value=True), \
-         patch.object(menus, "success"):
-        menus._reconcile_user_access(state, user, app)
+    with patch.object(users, "confirm", return_value=True), \
+         patch.object(users, "success"):
+        users._reconcile_user_access(state, user, app)
 
     app.unblock_user.assert_called_once_with(state, "alice@example.com")
 
@@ -68,9 +67,9 @@ def test_manual_unblock_is_rejected_while_subscription_is_expired():
     state = AppState(users=[user])
     app = MagicMock()
 
-    with patch.object(menus, "error") as show_error, \
-         patch.object(menus, "prompt", return_value=""):
-        menus._toggle_block(state, user, app)
+    with patch.object(users, "error") as show_error, \
+         patch.object(users, "prompt", return_value=""):
+        users._toggle_block(state, user, app)
 
     app.unblock_user.assert_not_called()
     assert "срок истёк" in show_error.call_args.args[0]
@@ -83,12 +82,12 @@ def test_subscription_urls_are_hidden_until_server_is_ready():
     app.admin.unit_active.return_value = False
     app.admin.subscription_certificate.return_value = (None, None)
 
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "title"), \
-         patch.object(menus, "warn") as show_warning, \
-         patch.object(menus, "prompt"), \
-         patch.object(menus, "get_subscription_urls") as get_urls:
-        menus._show_subscription_links(state, user, app)
+    with patch.object(users_links, "clear"), \
+         patch.object(users_links, "title"), \
+         patch.object(users_links, "warn") as show_warning, \
+         patch.object(users_links, "prompt"), \
+         patch.object(users_links, "get_subscription_urls") as get_urls:
+        users_links._show_subscription_links(state, user, app)
 
     get_urls.assert_not_called()
     assert "не запущен" in show_warning.call_args.args[0]
@@ -101,12 +100,12 @@ def test_subscription_urls_are_hidden_without_https_material():
     app.admin.unit_active.return_value = True
     app.admin.subscription_certificate.return_value = (None, None)
 
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "title"), \
-         patch.object(menus, "warn") as show_warning, \
-         patch.object(menus, "prompt"), \
-         patch.object(menus, "get_subscription_urls") as get_urls:
-        menus._show_subscription_links(state, user, app)
+    with patch.object(users_links, "clear"), \
+         patch.object(users_links, "title"), \
+         patch.object(users_links, "warn") as show_warning, \
+         patch.object(users_links, "prompt"), \
+         patch.object(users_links, "get_subscription_urls") as get_urls:
+        users_links._show_subscription_links(state, user, app)
 
     get_urls.assert_not_called()
     assert "сертификат отсутствует" in show_warning.call_args.args[0]
@@ -151,13 +150,13 @@ def test_subscription_urls_are_printed_as_exact_unframed_lines():
         "hydrabox": "https://sub.example.com/sub/token?format=hydrabox",
     }
 
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "title"), \
-         patch.object(menus, "panel"), \
-         patch.object(menus, "prompt"), \
-         patch.object(menus, "get_subscription_urls", return_value=urls), \
+    with patch.object(users_links, "clear"), \
+         patch.object(users_links, "title"), \
+         patch.object(users_links, "panel"), \
+         patch.object(users_links, "prompt"), \
+         patch.object(users_links, "get_subscription_urls", return_value=urls), \
          patch("builtins.print") as output:
-        menus._show_subscription_links(state, user, app)
+        users_links._show_subscription_links(state, user, app)
 
     rendered = [call.args[0] for call in output.call_args_list if call.args]
     assert all(url in rendered for url in urls.values())
@@ -178,19 +177,19 @@ def test_global_configuration_name_editor_selects_from_visible_configs() -> None
 
     with (
         patch.object(
-            users_names,
+            users,
             "_client_artifacts",
             return_value=[artifact],
         ),
-        patch.object(users_names, "menu", return_value="1"),
+        patch.object(users, "menu", return_value="1"),
         patch.object(
-            users_names,
+            users,
             "prompt",
             side_effect=["Домашний VK", ""],
         ),
-        patch.object(users_names, "success"),
+        patch.object(users, "success"),
     ):
-        users_names.edit_configuration_name(
+        users.edit_configuration_name(
             state,
             user,
             app,

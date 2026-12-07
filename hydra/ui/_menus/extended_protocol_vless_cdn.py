@@ -36,7 +36,7 @@ from hydra.ui.tui import (
     success,
 )
 
-from hydra.ui._menus.extended_protocol_common import _application, _apply_error_text, _desired_state, _show_plugin_traffic
+from hydra.ui._menus.client_status import _application, _apply_error_text, _desired_state, _show_plugin_traffic
 
 
 def _set_enabled(state: AppState, desired: object, app: ApplicationService) -> bool:

@@ -2,7 +2,7 @@ from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState, PluginState
 from hydra.plugins.base import PluginStatus
-from hydra.ui import menus
+from hydra.ui._menus import extended_protocols, protocols
 
 
 def test_protocol_menu_refreshes_state_before_status_render():
@@ -13,10 +13,10 @@ def test_protocol_menu_refreshes_state_before_status_render():
     app.protocols.list.return_value = []
     app.protocols.statuses.return_value = {}
 
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "panel"), \
-         patch.object(menus, "menu", return_value="0"):
-        menus.menu_protocols(stale, app)
+    with patch.object(protocols, "clear"), \
+         patch.object(protocols, "panel"), \
+         patch.object(protocols, "menu", return_value="0"):
+        protocols.menu_protocols(stale, app)
 
     app.admin.load_state.assert_called_once_with()
     app.protocols.statuses.assert_called_once_with(fresh)
@@ -33,10 +33,10 @@ def test_anytls_menu_refreshes_state_before_choosing_action():
     app.protocols.status.return_value = PluginStatus(True, True, True, 20444)
     app.plugin_query.return_value = "web_browsing"
 
-    with patch.object(menus, "clear"), \
-         patch.object(menus, "protocol_status_panel"), \
-         patch.object(menus, "menu", return_value="0"):
-        menus._menu_anytls(stale, plugin, app)
+    with patch.object(extended_protocols, "clear"), \
+         patch.object(extended_protocols, "protocol_status_panel"), \
+         patch.object(extended_protocols, "menu", return_value="0"):
+        extended_protocols._menu_anytls(stale, plugin, app)
 
     app.admin.load_state.assert_called_once_with()
     app.protocols.status.assert_called_once_with("anytls")

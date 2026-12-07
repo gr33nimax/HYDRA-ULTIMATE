@@ -238,30 +238,32 @@ def test_menu_facade_is_decomposed_into_domain_controllers():
     facade = ROOT / "hydra" / "ui" / "menus.py"
     source = facade.read_text(encoding="utf-8")
     tree = ast.parse(source)
-    assert len(source.splitlines()) < 250
+    assert len(source.splitlines()) < 300
     assert {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))} == {
-        "_application",
-        "_apply_error_text",
-        "_bind_controller",
-        "_make_binder",
-        "_make_forwarder",
         "_open_diagnostics",
         "main_menu",
     }
 
     menu_root = ROOT / "hydra" / "ui" / "_menus"
+    assert not (menu_root / "facade_contract.py").exists()
     limits = {
         "client_status.py": 150,
-        "core.py": 350,
-        "extended_protocols.py": 950,
-        "facade_contract.py": 250,
-        "monitoring.py": 1000,
-        "plugin_dispatch.py": 100,
+        "core.py": 400,
+        "extended_protocol_awg.py": 550,
+        "extended_protocols.py": 800,
+        "managed_nodes.py": 850,
+        "monitoring.py": 650,
+        "monitoring_traffic.py": 650,
+        "node_protocols.py": 600,
+        "plugin_dispatch.py": 120,
+        "plugin_settings.py": 850,
         "protocols.py": 550,
         "root.py": 250,
         "security.py": 250,
-        "telegram.py": 100,
-        "users.py": 1000,
+        "telegram.py": 120,
+        "users.py": 850,
+        "users_links.py": 550,
+        "vless_xhttp_settings.py": 600,
     }
     assert set(limits) <= {path.name for path in menu_root.glob("*.py")}
     for name, limit in limits.items():

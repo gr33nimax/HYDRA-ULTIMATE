@@ -70,31 +70,27 @@ def test_legacy_menu_helpers_remain_importable_from_the_facade():
     assert all(callable(getattr(menus, name, None)) for name in LEGACY_MENU_EXPORTS)
 
 
-@pytest.mark.parametrize(
-    ("helper_name", "binder_name"),
-    (
-        ("_select_user", "_user_menus"),
-        ("_show_user_detail", "_user_menus"),
-        ("_show_connections", "_monitoring_menus"),
-        ("_install_admin_bot", "_telegram_menus"),
-        ("_show_plugin_clients", "_extended_protocol_menus"),
-        ("_apply_error_text", "_extended_protocol_menus"),
-        ("_manage_awg_profiles", "_extended_protocol_menus"),
-    ),
-)
-def test_menu_facade_forwards_legacy_helper_patches(helper_name, binder_name):
-    original = getattr(menus, helper_name)
+def test_menu_facade_reexports_domain_controllers_directly():
+    from hydra.ui._menus import (
+        extended_protocol_awg,
+        extended_protocols,
+        monitoring,
+        telegram,
+        users,
+    )
 
-    def replacement(*_args, **_kwargs):
-        return None
-
-    binder = getattr(menus, binder_name)
-    setattr(menus, helper_name, replacement)
-    try:
-        assert getattr(binder(), helper_name) is replacement
-    finally:
-        setattr(menus, helper_name, original)
-        binder()
+    assert not (ROOT / "hydra" / "ui" / "_menus" / "facade_contract.py").exists()
+    assert not any(
+        hasattr(menus, name)
+        for name in ("_bind_controller", "_make_binder", "_make_forwarder")
+    )
+    assert menus._select_user is users._select_user
+    assert menus._show_user_detail is users._show_user_detail
+    assert menus._show_connections is monitoring._show_connections
+    assert menus._install_admin_bot is telegram._install_admin_bot
+    assert menus._show_plugin_clients is extended_protocols._show_plugin_clients
+    assert menus._apply_error_text is extended_protocols._apply_error_text
+    assert menus._manage_awg_profiles is extended_protocol_awg._manage_awg_profiles
 
 
 def test_legacy_orchestrator_and_registry_facades_are_removed():

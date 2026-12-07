@@ -5,9 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState, PluginState
 
-# The public facade materialises its forwarders at import time, so a static analyser
-# cannot resolve these names even though the facade owns them.
-from hydra.ui.menus import _menu_hysteria2_settings, _menu_snell_settings  # type: ignore[attr-defined]
+from hydra.ui.menus import _menu_hysteria2_settings, _menu_snell_settings
 from hydra.ui._menus.extended_protocol_awg import _menu_amneziawg
 
 
@@ -27,7 +25,10 @@ def test_hysteria2_tui_changes_congestion_mode():
     app.admin.load_state.return_value = state
     app.plugin_command.return_value = True
 
-    with patch("hydra.ui.menus.menu", side_effect=["3", "1", "0"]), patch("hydra.ui.menus.prompt", return_value=""):
+    with (
+        patch("hydra.ui._menus.plugin_settings.menu", side_effect=["3", "1", "0"]),
+        patch("hydra.ui._menus.plugin_settings.prompt", return_value=""),
+    ):
         _menu_hysteria2_settings(state, plugin, app)
 
     app.plugin_command.assert_called_once_with(
@@ -55,8 +56,8 @@ def test_snell_tui_changes_obfs_to_tls_on_the_classic_generation():
     app.plugin_command.return_value = True
 
     with (
-        patch("hydra.ui.menus.menu", side_effect=["2", "2", "0"]),
-        patch("hydra.ui.menus.prompt", return_value="cdn.example.com"),
+        patch("hydra.ui._menus.plugin_settings.menu", side_effect=["2", "2", "0"]),
+        patch("hydra.ui._menus.plugin_settings.prompt", return_value="cdn.example.com"),
     ):
         _menu_snell_settings(state, plugin, app)
 
@@ -91,8 +92,8 @@ def test_snell_tui_switches_to_generation_six_after_the_warning():
     app.plugin_command.return_value = True
 
     with (
-        patch("hydra.ui.menus.menu", side_effect=["1", "2", "1", "0"]),
-        patch("hydra.ui.menus.prompt", return_value=""),
+        patch("hydra.ui._menus.plugin_settings.menu", side_effect=["1", "2", "1", "0"]),
+        patch("hydra.ui._menus.plugin_settings.prompt", return_value=""),
     ):
         _menu_snell_settings(state, plugin, app)
 
@@ -123,8 +124,8 @@ def test_snell_tui_keeps_the_generation_when_the_v6_warning_is_cancelled():
     app.plugin_command.return_value = True
 
     with (
-        patch("hydra.ui.menus.menu", side_effect=["1", "2", "0", "0"]),
-        patch("hydra.ui.menus.prompt", return_value=""),
+        patch("hydra.ui._menus.plugin_settings.menu", side_effect=["1", "2", "0", "0"]),
+        patch("hydra.ui._menus.plugin_settings.prompt", return_value=""),
     ):
         _menu_snell_settings(state, plugin, app)
 
@@ -185,7 +186,10 @@ def test_snell_tui_picks_a_v6_mode():
     app.admin.load_state.return_value = state
     app.plugin_command.return_value = True
 
-    with patch("hydra.ui.menus.menu", side_effect=["2", "3", "0"]), patch("hydra.ui.menus.prompt", return_value=""):
+    with (
+        patch("hydra.ui._menus.plugin_settings.menu", side_effect=["2", "3", "0"]),
+        patch("hydra.ui._menus.plugin_settings.prompt", return_value=""),
+    ):
         _menu_snell_settings(state, plugin, app)
 
     app.plugin_command.assert_called_once_with(
@@ -200,7 +204,7 @@ def test_snell_tui_picks_a_v6_mode():
 
 def test_anytls_disabled_still_offers_enable_alongside_decoy():
     from hydra.plugins.anytls.plugin import AnyTLSPlugin
-    from hydra.ui._menus import extended_protocol_anytls
+    from hydra.ui._menus import extended_protocols
 
     state = AppState(
         protocols={"anytls": PluginState(installed=True, enabled=False)},
@@ -218,11 +222,11 @@ def test_anytls_disabled_still_offers_enable_alongside_decoy():
         return "0"
 
     with (
-        patch.object(extended_protocol_anytls, "clear"),
-        patch.object(extended_protocol_anytls, "protocol_status_panel"),
-        patch.object(extended_protocol_anytls, "menu", side_effect=choose),
+        patch.object(extended_protocols, "clear"),
+        patch.object(extended_protocols, "protocol_status_panel"),
+        patch.object(extended_protocols, "menu", side_effect=choose),
     ):
-        extended_protocol_anytls._menu_anytls(state, AnyTLSPlugin(), app)
+        extended_protocols._menu_anytls(state, AnyTLSPlugin(), app)
 
     by_key = {key: label for key, label, _ in captured["options"]}
     assert by_key["1"] == "▶️  Включить"
@@ -231,7 +235,7 @@ def test_anytls_disabled_still_offers_enable_alongside_decoy():
 
 def test_anytls_uninstall_failure_does_not_exit_or_claim_success():
     from hydra.plugins.anytls.plugin import AnyTLSPlugin
-    from hydra.ui._menus import extended_protocol_anytls
+    from hydra.ui._menus import extended_protocols
 
     state = AppState(
         protocols={"anytls": PluginState(installed=True, enabled=False)},
@@ -249,22 +253,22 @@ def test_anytls_uninstall_failure_does_not_exit_or_claim_success():
     choices = iter(["9", "0"])
 
     with (
-        patch.object(extended_protocol_anytls, "clear"),
-        patch.object(extended_protocol_anytls, "protocol_status_panel"),
-        patch.object(extended_protocol_anytls, "menu", side_effect=lambda *_: next(choices)),
-        patch.object(extended_protocol_anytls, "confirm", return_value=True),
-        patch.object(extended_protocol_anytls, "error", errors.append),
-        patch.object(extended_protocol_anytls, "success", successes.append),
-        patch.object(extended_protocol_anytls, "prompt", return_value=""),
+        patch.object(extended_protocols, "clear"),
+        patch.object(extended_protocols, "protocol_status_panel"),
+        patch.object(extended_protocols, "menu", side_effect=lambda *_: next(choices)),
+        patch.object(extended_protocols, "confirm", return_value=True),
+        patch.object(extended_protocols, "error", errors.append),
+        patch.object(extended_protocols, "success", successes.append),
+        patch.object(extended_protocols, "prompt", return_value=""),
     ):
-        extended_protocol_anytls._menu_anytls(state, AnyTLSPlugin(), app)
+        extended_protocols._menu_anytls(state, AnyTLSPlugin(), app)
 
     assert errors == ["caddy failed"]
     assert successes == []
 
 
 def test_mieru_install_uses_transactional_activate_and_refreshes_state():
-    from hydra.ui._menus import extended_protocol_mieru
+    from hydra.ui._menus import extended_protocols
 
     stale = AppState(protocols={"mieru": PluginState(installed=False, enabled=False)})
     fresh = AppState(protocols={"mieru": PluginState(installed=True, enabled=True)})
@@ -279,14 +283,14 @@ def test_mieru_install_uses_transactional_activate_and_refreshes_state():
     choices = iter(["1", "0"])
 
     with (
-        patch.object(extended_protocol_mieru, "clear"),
-        patch.object(extended_protocol_mieru, "protocol_status_panel"),
-        patch.object(extended_protocol_mieru, "menu", side_effect=lambda *_: next(choices)),
-        patch.object(extended_protocol_mieru, "info"),
-        patch.object(extended_protocol_mieru, "success"),
-        patch.object(extended_protocol_mieru, "prompt", return_value=""),
+        patch.object(extended_protocols, "clear"),
+        patch.object(extended_protocols, "protocol_status_panel"),
+        patch.object(extended_protocols, "menu", side_effect=lambda *_: next(choices)),
+        patch.object(extended_protocols, "info"),
+        patch.object(extended_protocols, "success"),
+        patch.object(extended_protocols, "prompt", return_value=""),
     ):
-        extended_protocol_mieru._menu_mieru(stale, plugin, app)
+        extended_protocols._menu_mieru(stale, plugin, app)
 
     assert app.admin.load_state.call_count == 2
     app.protocols.activate.assert_called_once_with(stale, "mieru")
@@ -327,7 +331,7 @@ def test_shadowtls_cancel_does_not_prompt_for_enter():
     from hydra.ui._menus import plugin_settings
 
     with (
-        patch("hydra.ui._menus.shadowtls_settings.choose_shadowtls_sni", return_value=""),
+        patch("hydra.ui._menus.plugin_settings.choose_shadowtls_sni", return_value=""),
         patch.object(plugin_settings, "prompt") as prompt_mock,
     ):
         plugin_settings._menu_shadowtls(AppState(), object(), MagicMock())

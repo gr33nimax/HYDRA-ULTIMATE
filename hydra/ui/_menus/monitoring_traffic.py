@@ -1,4 +1,4 @@
-"""Traffic accounting controller for the monitoring UI."""
+"""Traffic accounting, active connections, and device views for monitoring UI."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -6,7 +6,16 @@ from datetime import datetime
 
 from hydra.core.state_models import AppState
 from hydra.plugins.base import PluginCategory
+from hydra.services.active_connections import (
+    tracked_active_connections,
+    traffic_daemon_fresh,
+)
 from hydra.services.application import ApplicationService
+from hydra.services.device_sessions import user_sessions
+from hydra.services.system_monitoring_compatibility import (
+    monitoring_from_application,
+)
+from hydra.ui._menus.device_formatting import address_label
 from hydra.ui._menus.monitoring_support import (
     ACCOUNTING_WIDTH,
     PROTOCOL_WIDTH,
@@ -28,7 +37,9 @@ from hydra.ui.tui import (
     DIM,
     GREEN,
     NC,
+    PANEL_W,
     RED,
+    WHITE,
     YELLOW,
     _bytes_auto,
     clear,
@@ -40,6 +51,239 @@ from hydra.ui.tui import (
     success,
     title,
 )
+
+
+@dataclass(frozen=True)
+class DeviceSummary:
+    """Aggregated device counters across every user."""
+
+    online_devices: int = 0
+    online_users: int = 0
+    over_limit_users: int = 0
+    registered_devices: int = 0
+
+    @property
+    def headline(self) -> str:
+        """Return the one-line summary shown on the monitoring overview."""
+        if not self.online_devices:
+            return f"{DIM}никто не подключён{NC}"
+        text = (
+            f"{CYAN}{self.online_devices}{NC} у "
+            f"{self.online_users} польз."
+        )
+        if self.over_limit_users:
+            text += f"  │  {RED}{self.over_limit_users} сверх лимита{NC}"
+        return text
+
+
+def summarize(state: AppState) -> DeviceSummary:
+    """Count online devices, users behind them and limit violations."""
+    online = 0
+    users_online = 0
+    over_limit = 0
+    for user in state.users:
+        sessions = [
+            session
+            for session in user_sessions(state, user.email)
+            if session.connections
+        ]
+        if not sessions:
+            continue
+        users_online += 1
+        online += len(sessions)
+        if any(not session.allowed for session in sessions):
+            over_limit += 1
+    return DeviceSummary(
+        online_devices=online,
+        online_users=users_online,
+        over_limit_users=over_limit,
+        registered_devices=sum(len(user.devices) for user in state.users),
+    )
+
+
+def _user_lines(state: AppState, user) -> list[str]:
+    sessions = user_sessions(state, user.email)
+    active = [session for session in sessions if session.connections]
+    if not active and not user.devices:
+        return []
+    limit = (
+        f"{user.device_limit} одновр."
+        if user.device_limit
+        else "без лимита"
+    )
+    marker = f"{GREEN}●{NC}" if active else f"{DIM}○{NC}"
+    lines = [
+        f"  {marker} {BOLD}{user.email[:28]:<28}{NC} "
+        f"{len(active)} онлайн · {len(user.devices)} известно · {limit}",
+    ]
+    for session in active[:4]:
+        flag = "" if session.allowed else f"  {RED}сверх лимита{NC}"
+        lines.append(
+            f"      {address_label(session.address):<30} "
+            f"{session.connections} соед.  "
+            f"{_bytes_auto(session.bytes_total)}{flag}",
+        )
+    if len(active) > 4:
+        lines.append(f"      {DIM}… ещё {len(active) - 4}{NC}")
+    return lines
+
+
+def _show_devices(
+    state: AppState,
+    app: ApplicationService | None = None,
+) -> None:
+    """Show which devices are connected right now, user by user."""
+    app = _application(app)
+    clear()
+    state = app.admin.load_state()
+    summary = summarize(state)
+    lines = [
+        f"  📱 {BOLD}Онлайн-устройств:{NC} {summary.headline}",
+        f"  🗂  {BOLD}Известно устройств:{NC} {summary.registered_devices} "
+        f"{DIM}(по запросам подписки){NC}",
+        "",
+        f"{BOLD}{WHITE}Пользователи:{NC}",
+    ]
+    reported = [
+        line
+        for user in sorted(state.users, key=lambda item: item.email)
+        for line in _user_lines(state, user)
+    ]
+    lines.extend(reported or [f"  {DIM}нет данных об устройствах{NC}"])
+    if summary.over_limit_users:
+        lines.extend(
+            [
+                "",
+                f"  {YELLOW}Устройство сверх лимита отключается автоматически;{NC}",
+                f"  {YELLOW}приоритет у тех, кто подключился раньше.{NC}",
+            ],
+        )
+    lines.extend(
+        [
+            "",
+            f"  {DIM}Устройство на канале данных — это адрес источника."
+            f" HWID известен{NC}",
+            f"  {DIM}только по запросам подписки и виден в карточке"
+            f" пользователя.{NC}",
+        ],
+    )
+    panel("📱  УСТРОЙСТВА И СЕССИИ", lines)
+    print()
+    prompt("Нажмите Enter")
+
+
+def _collect_connections(
+    state: AppState,
+    app: ApplicationService,
+) -> list[dict]:
+    clients = list(tracked_active_connections(state))
+    for plugin_name in sorted(
+        app.protocols.enabled_names(state, PluginCategory.TRANSPORT),
+    ):
+        try:
+            for client in app.protocols.connection_activity(
+                state,
+                plugin_name,
+            ):
+                row = dict(client)
+                row["plugin"] = plugin_name
+                clients.append(row)
+        except Exception:
+            pass
+    clients.sort(key=lambda item: (
+        str(item.get("plugin", "")),
+        str(item.get("email", "")).lower(),
+    ))
+    return clients
+
+
+def _activity_text(client: dict, now_timestamp: int) -> str:
+    handshake = client.get("last_handshake", 0)
+    if handshake > 0:
+        elapsed = now_timestamp - handshake
+        if elapsed < 0:
+            return "сейчас"
+        if elapsed < 60:
+            return f"{elapsed} сек"
+        if elapsed < 3600:
+            return f"{elapsed // 60} мин"
+        return f"{elapsed // 3600} ч"
+    return "активен" if client.get("online", True) else "—"
+
+
+def _render_connections(clients: list[dict], now_timestamp: int) -> None:
+    if not clients:
+        print(
+            f"  {YELLOW}Нет активных подключений "
+            f"в данный момент.{NC}",
+        )
+        print()
+        return
+    print(
+        f"  {BOLD}{'Протокол':<12} {'Пользователь':<30} "
+        f"{'Rx / Tx':<20} {'Активность':<15}{NC}",
+    )
+    print(f"  {DIM}{'─' * PANEL_W}{NC}")
+    for client in clients:
+        plugin_name = client.get("plugin", "unknown")
+        email = client.get("email", "?")
+        profiles = client.get("profiles", [])
+        if profiles:
+            email = f"{email} [{'/'.join(profiles)}]"
+        elif client.get("connections", 0) > 1:
+            email = f"{email} ({client['connections']} сесс.)"
+        rx = client.get("rx", 0)
+        tx = client.get("tx", 0)
+        online = client.get("online", True)
+        recent = client.get("activity_kind") == "recent"
+        status = (
+            f"{GREEN}●{NC}" if online
+            else f"{YELLOW}◐{NC}" if recent
+            else f"{DIM}●{NC}"
+        )
+        traffic = (
+            f"{_bytes_auto(rx)} / {_bytes_auto(tx)}"
+            if rx or tx else "—"
+        )
+        display_email = email if len(email) <= 30 else email[:27] + "..."
+        print(
+            f"  {plugin_name:<12} {status} "
+            f"{BOLD}{display_email:<28}{NC} {traffic:<20} "
+            f"{_activity_text(client, now_timestamp):<15}",
+        )
+    print()
+    print(f"  {DIM}● Активно ◐ Активно (5 мин){NC}")
+
+
+def _render_connection_warning(state: AppState) -> None:
+    if not state.network.clash_api_enabled:
+        print(
+            f"  {YELLOW}Атрибуция Sing-Box соединений недоступна: "
+            f"Clash API и демон статистики выключены.{NC}",
+        )
+    elif not traffic_daemon_fresh(state):
+        print(
+            f"  {YELLOW}Данные Clash API устарели: проверьте службу "
+            f"hydra-traffic-daemon.{NC}",
+        )
+
+
+def _show_connections(state: AppState, app: ApplicationService):
+    monitoring = monitoring_from_application(app)
+    while True:
+        clear()
+        title("🔌 Подключения и активность")
+        print()
+        state = app.admin.load_state()
+        clients = _collect_connections(state, app)
+        _render_connections(clients, int(monitoring.now()))
+        _render_connection_warning(state)
+        choice = menu([
+            ("R", "🔄 Обновить список", ""),
+            ("0", "↩ Назад", ""),
+        ], "ПОДКЛЮЧЕНИЯ И АКТИВНОСТЬ")
+        if choice == "0":
+            break
 
 
 @dataclass(frozen=True)

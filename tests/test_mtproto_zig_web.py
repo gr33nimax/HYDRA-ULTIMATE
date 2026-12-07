@@ -943,7 +943,7 @@ def test_status_reports_an_inactive_relay_unit_by_name():
 def test_web_mode_picker_marks_the_current_mode_and_never_says_disable_when_off():
     # A host with WEB off used to show an imperative "Выключить WEB" option and a
     # raw "сейчас off" header — a button to turn off something already off.
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state()  # WEB off by default
     calls: list = []
@@ -954,8 +954,8 @@ def test_web_mode_picker_marks_the_current_mode_and_never_says_disable_when_off(
         return "1" if len(calls) == 1 else "0"
 
     app = cast(ApplicationService, SimpleNamespace(plugin_command=Mock()))
-    with patch.object(mtproto_zig_settings, "menu", side_effect=picker_menu):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+    with patch.object(plugin_settings, "menu", side_effect=picker_menu):
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     options, header = calls[1]
     labels = {key: label for key, label, _hint in options}
@@ -965,10 +965,10 @@ def test_web_mode_picker_marks_the_current_mode_and_never_says_disable_when_off(
 
 
 def test_settings_row_names_both_values_behind_one_entry():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     rows = {
-        mode: mtproto_zig_settings.option(_state(mode).protocols["mtproto_zig"])
+        mode: plugin_settings.mtproto_zig_option(_state(mode).protocols["mtproto_zig"])
         for mode in ("off", "hybrid", "web-only")
     }
 
@@ -980,7 +980,7 @@ def test_settings_row_names_both_values_behind_one_entry():
 
 
 def test_cancelling_the_web_only_confirmation_changes_nothing():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state("hybrid")
     command = Mock(return_value=True)
@@ -993,18 +993,18 @@ def test_cancelling_the_web_only_confirmation_changes_nothing():
     )
 
     with (
-        patch.object(mtproto_zig_settings, "menu", side_effect=["1", "3"]),
-        patch.object(mtproto_zig_settings, "prompt", return_value=WEB_DOMAIN),
-        patch.object(mtproto_zig_settings, "confirm", return_value=False) as confirm,
+        patch.object(plugin_settings, "menu", side_effect=["1", "3"]),
+        patch.object(plugin_settings, "prompt", return_value=WEB_DOMAIN),
+        patch.object(plugin_settings, "confirm", return_value=False) as confirm,
     ):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     confirm.assert_called_once()
     command.assert_not_called()
 
 
 def test_confirming_web_only_goes_through_the_plugin_command():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state("hybrid")
     command = Mock(return_value=True)
@@ -1017,12 +1017,12 @@ def test_confirming_web_only_goes_through_the_plugin_command():
     )
 
     with (
-        patch.object(mtproto_zig_settings, "menu", side_effect=["1", "3"]),
-        patch.object(mtproto_zig_settings, "prompt", return_value=WEB_DOMAIN),
-        patch.object(mtproto_zig_settings, "confirm", return_value=True),
-        patch.object(mtproto_zig_settings, "_report_change"),
+        patch.object(plugin_settings, "menu", side_effect=["1", "3"]),
+        patch.object(plugin_settings, "prompt", return_value=WEB_DOMAIN),
+        patch.object(plugin_settings, "confirm", return_value=True),
+        patch.object(plugin_settings, "_report_change"),
     ):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     command.assert_called_once_with(
         state,
@@ -1035,7 +1035,7 @@ def test_confirming_web_only_goes_through_the_plugin_command():
 
 
 def test_reselecting_the_same_mode_is_reported_as_a_no_op():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state("hybrid")
     command = Mock(return_value=True)
@@ -1049,12 +1049,12 @@ def test_reselecting_the_same_mode_is_reported_as_a_no_op():
     messages: list[str] = []
 
     with (
-        patch.object(mtproto_zig_settings, "menu", side_effect=["1", "2"]),
-        patch.object(mtproto_zig_settings, "prompt", return_value="Relay.Example."),
-        patch.object(mtproto_zig_settings, "info", messages.append),
-        patch.object(mtproto_zig_settings, "error", messages.append),
+        patch.object(plugin_settings, "menu", side_effect=["1", "2"]),
+        patch.object(plugin_settings, "prompt", return_value="Relay.Example."),
+        patch.object(plugin_settings, "info", messages.append),
+        patch.object(plugin_settings, "error", messages.append),
     ):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     command.assert_not_called()
     assert messages and "уже выбран" in messages[0]
@@ -1062,7 +1062,7 @@ def test_reselecting_the_same_mode_is_reported_as_a_no_op():
 
 def test_settings_row_opens_the_mode_chooser_directly():
     """One settings menu, then the chooser: no menu repeats the pressed row."""
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state("hybrid")
     app = cast(
@@ -1073,8 +1073,8 @@ def test_settings_row_opens_the_mode_chooser_directly():
         ),
     )
 
-    with patch.object(mtproto_zig_settings, "menu", side_effect=["1", "0"]) as drawn:
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+    with patch.object(plugin_settings, "menu", side_effect=["1", "0"]) as drawn:
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     assert drawn.call_count == 2
     settings_items = drawn.call_args_list[0][0][0]
@@ -1084,16 +1084,16 @@ def test_settings_row_opens_the_mode_chooser_directly():
 
 
 def test_cancelling_the_mode_chooser_draws_no_second_menu():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state("hybrid")
     app = cast(ApplicationService, SimpleNamespace(plugin_command=Mock()))
 
     with (
-        patch.object(mtproto_zig_settings, "menu", side_effect=["1", "0"]) as drawn,
-        patch.object(mtproto_zig_settings, "prompt") as wait,
+        patch.object(plugin_settings, "menu", side_effect=["1", "0"]) as drawn,
+        patch.object(plugin_settings, "prompt") as wait,
     ):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     assert drawn.call_count == 2, "the settings menu and one chooser, nothing more"
     wait.assert_not_called()
@@ -1202,35 +1202,35 @@ def test_cover_domain_change_runs_through_the_transactional_command_service():
 
 
 def test_settings_menu_shows_both_rows_without_repeating_the_pressed_row():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state("hybrid")
     app = cast(ApplicationService, SimpleNamespace(plugin_command=Mock()))
 
-    with patch.object(mtproto_zig_settings, "menu", side_effect=["0"]) as drawn:
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+    with patch.object(plugin_settings, "menu", side_effect=["0"]) as drawn:
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     items = drawn.call_args[0][0]
     assert [item[1] for item in items[:2]] == ["🌐 Режим WEB", "🔒 Домен FakeTLS"]
     assert items[1][2] == COVER_DOMAIN, "the FakeTLS row shows the current cover domain"
     assert drawn.call_args[0][1] == "НАСТРОЙКИ MTPROTO ZIG"
-    entry, _value = mtproto_zig_settings.option(state.protocols["mtproto_zig"])
+    entry, _value = plugin_settings.mtproto_zig_option(state.protocols["mtproto_zig"])
     assert entry not in [item[1] for item in items]
 
 
 def test_cover_domain_change_needs_confirmation():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state()
     command = Mock(return_value=True)
     app = cast(ApplicationService, SimpleNamespace(plugin_command=command))
 
     with (
-        patch.object(mtproto_zig_settings, "menu", side_effect=["2"]),
-        patch.object(mtproto_zig_settings, "prompt", return_value="new-cover.example"),
-        patch.object(mtproto_zig_settings, "confirm", return_value=False) as confirm,
+        patch.object(plugin_settings, "menu", side_effect=["2"]),
+        patch.object(plugin_settings, "prompt", return_value="new-cover.example"),
+        patch.object(plugin_settings, "confirm", return_value=False) as confirm,
     ):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     confirm.assert_called_once()
     assert "ссылк" in confirm.call_args[0][0]
@@ -1239,19 +1239,19 @@ def test_cover_domain_change_needs_confirmation():
 
 
 def test_confirmed_cover_domain_change_goes_through_the_plugin_command():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state()
     command = Mock(return_value=True)
     app = cast(ApplicationService, SimpleNamespace(plugin_command=command))
 
     with (
-        patch.object(mtproto_zig_settings, "menu", side_effect=["2"]),
-        patch.object(mtproto_zig_settings, "prompt", return_value="New-Cover.Example."),
-        patch.object(mtproto_zig_settings, "confirm", return_value=True),
-        patch.object(mtproto_zig_settings, "_report_change"),
+        patch.object(plugin_settings, "menu", side_effect=["2"]),
+        patch.object(plugin_settings, "prompt", return_value="New-Cover.Example."),
+        patch.object(plugin_settings, "confirm", return_value=True),
+        patch.object(plugin_settings, "_report_change"),
     ):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     command.assert_called_once_with(
         state,
@@ -1263,7 +1263,7 @@ def test_confirmed_cover_domain_change_goes_through_the_plugin_command():
 
 
 def test_an_ip_literal_cover_domain_is_refused_before_confirmation_and_command():
-    from hydra.ui._menus import mtproto_zig_settings
+    from hydra.ui._menus import plugin_settings
 
     state = _state()
     command = Mock(return_value=True)
@@ -1271,12 +1271,12 @@ def test_an_ip_literal_cover_domain_is_refused_before_confirmation_and_command()
     messages: list[str] = []
 
     with (
-        patch.object(mtproto_zig_settings, "menu", side_effect=["2"]),
-        patch.object(mtproto_zig_settings, "prompt", return_value="10.0.0.1"),
-        patch.object(mtproto_zig_settings, "confirm") as confirm,
-        patch.object(mtproto_zig_settings, "error", messages.append),
+        patch.object(plugin_settings, "menu", side_effect=["2"]),
+        patch.object(plugin_settings, "prompt", return_value="10.0.0.1"),
+        patch.object(plugin_settings, "confirm") as confirm,
+        patch.object(plugin_settings, "error", messages.append),
     ):
-        mtproto_zig_settings.open_menu(state, SimpleNamespace(), app)
+        plugin_settings.open_mtproto_zig_menu(state, SimpleNamespace(), app)
 
     confirm.assert_not_called()
     command.assert_not_called()

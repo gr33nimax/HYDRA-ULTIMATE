@@ -3,11 +3,11 @@
 from unittest.mock import MagicMock, patch
 
 from hydra.core.state_models import AppState, PluginState, User
-from hydra.ui._menus import users_detail, users_management
+from hydra.ui._menus import users
 
 
 def test_detail_menu_offers_personal_protocol_access():
-    choices = users_detail.detail_menu_choices(blocked=False)
+    choices = users.detail_menu_choices(blocked=False)
     assert any("протокол" in label.lower() for _, label, _ in choices)
 
 
@@ -31,13 +31,13 @@ def test_protocol_menu_uses_restored_user_after_apply_failure():
         return "1" if len(offered) == 1 else "0"
 
     with (
-        patch.object(users_management, "clear"),
-        patch.object(users_management, "title"),
-        patch.object(users_management, "menu", side_effect=choose),
-        patch.object(users_management, "error"),
-        patch.object(users_management, "prompt"),
+        patch.object(users, "clear"),
+        patch.object(users, "title"),
+        patch.object(users, "menu", side_effect=choose),
+        patch.object(users, "error"),
+        patch.object(users, "prompt"),
     ):
-        users_management._change_protocol_access(state, user, app)
+        users._change_protocol_access(state, user, app)
 
     assert "Разрешено" in str(offered[1])
 
@@ -64,12 +64,12 @@ def test_protocol_menu_toggles_a_user_and_never_offers_wdtt():
         return "1" if len(offered) == 1 else "0"
 
     with (
-        patch.object(users_management, "clear"),
-        patch.object(users_management, "title"),
-        patch.object(users_management, "menu", side_effect=choose),
-        patch.object(users_management, "success"),
+        patch.object(users, "clear"),
+        patch.object(users, "title"),
+        patch.object(users, "menu", side_effect=choose),
+        patch.object(users, "success"),
     ):
-        users_management._change_protocol_access(state, user, app)
+        users._change_protocol_access(state, user, app)
 
     assert user.disabled_protocols == ["anytls"]
     assert all("wdtt" not in str(options).lower() for options in offered)

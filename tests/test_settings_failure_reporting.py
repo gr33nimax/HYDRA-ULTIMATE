@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 from hydra.core.state import AppState, PluginState
 from hydra.services.application import ApplicationService
-from hydra.ui._menus import mtproto_zig_settings, plugin_settings, settings_support
+from hydra.ui._menus import plugin_settings
 
 REASON = "Не удалось применить конфигурацию плагина: route is not active"
 
@@ -51,7 +51,7 @@ def test_a_failed_change_shows_the_recorded_reason():
 
 
 def test_a_failed_change_without_a_reason_keeps_the_generic_text():
-    assert _naive_domain_change("") == [settings_support.FAILURE_TEXT]
+    assert _naive_domain_change("") == [plugin_settings.FAILURE_TEXT]
 
 
 def test_a_successful_change_is_reported_as_before():
@@ -72,7 +72,7 @@ def test_a_successful_change_is_reported_as_before():
 def test_the_mtproto_adapter_uses_the_same_shared_reporting():
     errors: list[str] = []
 
-    with patch.object(mtproto_zig_settings, "error", errors.append):
-        mtproto_zig_settings._report_change(_app(REASON), False, "не используется")
+    with patch.object(plugin_settings, "error", errors.append):
+        plugin_settings._report_change(_app(REASON), False, "не используется")
 
     assert errors == [REASON]

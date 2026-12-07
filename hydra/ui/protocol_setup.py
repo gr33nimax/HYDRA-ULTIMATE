@@ -11,7 +11,7 @@ def choose_shadowtls_sni(
     choose: Callable[..., str] = menu,
     ask: Callable[..., str] = prompt,
 ) -> str:
-    from hydra.ui._menus.shadowtls_settings import (
+    from hydra.ui._menus.plugin_settings import (
         choose_shadowtls_sni as choose_value,
     )
 

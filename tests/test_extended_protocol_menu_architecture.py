@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 from hydra.core.state import AppState, PluginState
 from hydra.plugins.base import PluginStatus
-from hydra.ui import menus
+from hydra.ui._menus import client_status, extended_protocols
 
 
 ROOT = Path(__file__).parents[1]
@@ -18,75 +18,67 @@ def _functions(path: Path) -> set[str]:
     return {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
 
-def test_extended_protocol_facade_is_thin_and_protocol_logic_is_partitioned():
+def test_extended_protocol_controllers_are_consolidated_and_bounded():
     expected = {
-        "extended_protocol_common.py": {
+        "client_status.py": {
             "_application",
             "_apply_error_text",
             "_desired_state",
-            "_show_plugin_traffic",
+            "show_plugin_traffic",
         },
         "extended_protocol_awg.py": {
+            "_awg_generate_wizard",
+            "_awg_generate_wizard_menu",
+            "_awg_switch_version",
+            "_manage_awg_profiles",
             "_menu_amneziawg",
+            "_rotate_awg_obfuscation",
             "_tune_awg_hardware",
         },
-        "extended_protocol_awg_version.py": {"_awg_switch_version"},
-        "extended_protocol_awg_profiles.py": {
-            "_awg_generate_wizard_menu",
-            "_manage_awg_profiles",
-            "_rotate_awg_obfuscation",
-        },
-        "extended_protocol_awg_wizard.py": {"_awg_generate_wizard"},
-        "extended_protocol_mieru.py": {
-            "_menu_mieru",
-            "_menu_mieru_obfuscation",
-        },
-        "extended_protocol_anytls.py": {
+        "extended_protocols.py": {
+            "_endpoint_details",
             "_menu_anytls",
             "_menu_anytls_obfuscation",
-        },
-        "extended_protocol_trusttunnel.py": {"_menu_trusttunnel"},
-        "extended_protocol_vless.py": {
-            "_endpoint_details",
+            "_menu_mieru",
+            "_menu_mieru_obfuscation",
+            "_menu_trusttunnel",
             "_menu_vless",
         },
     }
 
-    facade = MENU_ROOT / "extended_protocols.py"
-    assert len(facade.read_text(encoding="utf-8").splitlines()) < 150
-    assert _functions(facade) == {"_bind", "_make_forwarder"}
     for filename, functions in expected.items():
         path = MENU_ROOT / filename
         assert path.is_file()
-        assert len(path.read_text(encoding="utf-8").splitlines()) < 220
-        assert _functions(path) == functions
+        assert len(path.read_text(encoding="utf-8").splitlines()) < 800
+        assert functions <= _functions(path)
+    assert hasattr(client_status, "_show_plugin_traffic")
+    assert hasattr(client_status, "_show_plugin_clients")
+    assert not any(
+        (MENU_ROOT / obsolete).exists()
+        for obsolete in (
+            "extended_protocol_common.py",
+            "extended_protocol_anytls.py",
+            "extended_protocol_mieru.py",
+            "extended_protocol_trusttunnel.py",
+            "extended_protocol_vless.py",
+            "extended_protocol_awg_version.py",
+            "extended_protocol_awg_profiles.py",
+            "extended_protocol_awg_wizard.py",
+        )
+    )
 
 
-def test_protocol_controllers_do_not_depend_on_unrelated_protocol_menus():
-    protocol_modules = {
-        "extended_protocol_anytls.py": "extended_protocol_anytls",
-        "extended_protocol_mieru.py": "extended_protocol_mieru",
-        "extended_protocol_trusttunnel.py": "extended_protocol_trusttunnel",
-        "extended_protocol_vless.py": "extended_protocol_vless",
+def test_client_status_does_not_depend_on_protocol_menus():
+    tree = ast.parse((MENU_ROOT / "client_status.py").read_text(encoding="utf-8"))
+    imports = {
+        node.module
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module
     }
-    violations: list[str] = []
-    for filename, own_module in protocol_modules.items():
-        tree = ast.parse((MENU_ROOT / filename).read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.ImportFrom) or not node.module:
-                continue
-            if node.module.startswith("hydra.ui._menus.extended_protocol_") and node.module not in {
-                "hydra.ui._menus.extended_protocol_common",
-                f"hydra.ui._menus.{own_module}",
-            }:
-                violations.append(f"{filename}:{node.lineno} {node.module}")
-
-    assert violations == []
+    assert not any(mod.startswith("hydra.ui._menus.extended_protocol") for mod in imports)
 
 
-def test_legacy_facade_propagates_menu_and_nested_helper_monkeypatches(
-    monkeypatch,
-):
+def test_anytls_menu_dispatches_to_obfuscation_submenu(monkeypatch):
     state = AppState(
         protocols={
             "anytls": PluginState(installed=True, enabled=True),
@@ -106,17 +98,15 @@ def test_legacy_facade_propagates_menu_and_nested_helper_monkeypatches(
     choices = iter(("3", "0"))
     nested = MagicMock()
 
-    monkeypatch.setattr(menus, "clear", MagicMock())
-    monkeypatch.setattr(menus, "protocol_status_panel", MagicMock())
-    monkeypatch.setattr(menus, "menu", lambda *_args: next(choices))
+    monkeypatch.setattr(extended_protocols, "clear", MagicMock())
+    monkeypatch.setattr(extended_protocols, "protocol_status_panel", MagicMock())
+    monkeypatch.setattr(extended_protocols, "menu", lambda *_args: next(choices))
     monkeypatch.setattr(
-        menus,
+        extended_protocols,
         "_menu_anytls_obfuscation",
         nested,
     )
 
-    # The legacy facade binds these forwarders at import time, so the test asks for the attribute
-    # the same way the facade creates it instead of asserting a static one exists.
-    getattr(menus, "_menu_anytls")(state, plugin, app)
+    extended_protocols._menu_anytls(state, plugin, app)
 
     nested.assert_called_once_with(state, plugin, app)

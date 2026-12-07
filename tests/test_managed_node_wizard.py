@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 from hydra.contracts.managed_node_installation import InstallPlan
 from hydra.contracts.managed_node_models import NodeDefinition, Operation, ProtocolAssignment
-from hydra.ui._menus import nodes_setup
-from hydra.ui._menus.node_protocol_fields import collect_protocol_config, preflight_protocol
+from hydra.ui._menus import managed_nodes
+from hydra.ui._menus.node_protocols import collect_protocol_config, preflight_protocol
 
 _FINGERPRINT = "SHA256:" + "A" * 43
 _SHA = "a" * 40
@@ -26,22 +26,22 @@ def _fake_fields(monkeypatch, calls):
         calls.append(label)
         return fields.get(label)
 
-    monkeypatch.setattr(nodes_setup, "_required", required)
-    monkeypatch.setattr(nodes_setup, "ask_secret", lambda _label: calls.append("password") or "")
+    monkeypatch.setattr(managed_nodes, "_required", required)
+    monkeypatch.setattr(managed_nodes, "ask_secret", lambda _label: calls.append("password") or "")
     monkeypatch.setattr(
-        nodes_setup,
+        managed_nodes,
         "_collect_protocols",
         lambda _app: calls.append("protocols") or [ProtocolAssignment("vless", {"port": 443})],
     )
-    monkeypatch.setattr(nodes_setup, "_confirm_plan", lambda _plan, _count: True)
-    monkeypatch.setattr(nodes_setup, "confirm", lambda _message, default=False: True)
+    monkeypatch.setattr(managed_nodes, "_confirm_plan", lambda _plan, _count: True)
+    monkeypatch.setattr(managed_nodes, "confirm", lambda _message, default=False: True)
 
 
 def test_install_wizard_uses_identity_branch_port_protocol_order_and_preserves_choices(monkeypatch):
     calls = []
     _fake_fields(monkeypatch, calls)
     menu_choices = iter(("2", "2"))
-    monkeypatch.setattr(nodes_setup, "menu", lambda _items, title: calls.append(title) or next(menu_choices))
+    monkeypatch.setattr(managed_nodes, "menu", lambda _items, title: calls.append(title) or next(menu_choices))
     captured = {}
 
     class Nodes:
@@ -80,7 +80,7 @@ def test_install_wizard_uses_identity_branch_port_protocol_order_and_preserves_c
             calls.append("install")
             return Operation("install-1", "install", plan.definition.id, "b" * 64, "succeeded")
 
-    result = nodes_setup.install_node(SimpleNamespace(users=[]), SimpleNamespace(nodes=Nodes()))
+    result = managed_nodes.install_node(SimpleNamespace(users=[]), SimpleNamespace(nodes=Nodes()))
     request = captured["request"]
 
     assert result is not None and result.state == "succeeded"
@@ -93,10 +93,10 @@ def test_install_wizard_uses_identity_branch_port_protocol_order_and_preserves_c
 
 def test_protocol_parameter_form_rejects_missing_transport_requirements_and_secrets(monkeypatch):
     from hydra.contracts.managed_node_models import ProtocolAssignment
-    from hydra.ui._menus import node_protocol_fields
+    from hydra.ui._menus import node_protocols
 
-    monkeypatch.setattr(node_protocol_fields, "prompt", lambda _label, _default="": "node.example.com")
-    monkeypatch.setattr(node_protocol_fields, "menu", lambda _items, _title: "0")
+    monkeypatch.setattr(node_protocols, "prompt", lambda _label, _default="": "node.example.com")
+    monkeypatch.setattr(node_protocols, "menu", lambda _items, _title: "0")
     parameters = collect_protocol_config("anytls", {})
 
     assert parameters is not None
@@ -115,9 +115,9 @@ def test_protocol_parameter_form_rejects_missing_transport_requirements_and_secr
 def test_cancelled_branch_stops_before_protocol_input_or_mutation(monkeypatch):
     calls = []
     _fake_fields(monkeypatch, calls)
-    monkeypatch.setattr(nodes_setup, "menu", lambda _items, title: calls.append(title) or "0")
+    monkeypatch.setattr(managed_nodes, "menu", lambda _items, title: calls.append(title) or "0")
 
-    result = nodes_setup.install_node(SimpleNamespace(users=[]), SimpleNamespace(nodes=object()))
+    result = managed_nodes.install_node(SimpleNamespace(users=[]), SimpleNamespace(nodes=object()))
 
     assert result is None
     assert "protocols" not in calls
