@@ -49,8 +49,7 @@ fi
 
 if ((journal_changed)); then
     systemctl restart systemd-journald.service
+    # Rotation makes the size bound effective for journals created before HYDRA
+    # installed this policy. Only archives outside the 128 MiB budget are removed.
+    journalctl --rotate --vacuum-size=128M --quiet >/dev/null 2>&1
 fi
-
-# Rotation makes the size bound effective for journals created before HYDRA
-# installed this policy. Only archives outside the 128 MiB budget are removed.
-journalctl --rotate --vacuum-size=128M
