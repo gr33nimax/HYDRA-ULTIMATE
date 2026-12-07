@@ -2,7 +2,7 @@ from subprocess import CompletedProcess, TimeoutExpired
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from hydra.plugins.wdtt import manager
+from hydra.ui.plugin_managers import wdtt as manager
 
 
 def test_diagnostic_output_times_out_instead_of_freezing():

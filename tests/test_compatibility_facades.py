@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import ast
-import importlib
 import inspect
 from pathlib import Path
 
@@ -104,54 +103,6 @@ def test_registry_reexports_historical_plugin_classes_and_status():
         assert name in registry.__all__
     assert registry.PluginStatus is PluginStatus
     assert "PluginStatus" in registry.__all__
-
-
-@pytest.mark.parametrize(
-    ("legacy_module", "canonical_module", "exports"),
-    (
-        (
-            "hydra.ui.network_info",
-            "hydra.services.network_info",
-            ("NetworkSnapshot", "is_private_ip", "snapshot", "start"),
-        ),
-        (
-            "hydra.plugins.tls_support",
-            "hydra.utils.tls",
-            ("resolve_tls_material",),
-        ),
-        (
-            "hydra.plugins.config",
-            "hydra.contracts",
-            (
-                "ConfigFragment",
-                "ConfigurationError",
-                "FragmentValidationError",
-                "PluginConfig",
-            ),
-        ),
-    ),
-)
-def test_dependency_migration_facades_are_thin_and_exact(
-    legacy_module,
-    canonical_module,
-    exports,
-):
-    legacy = importlib.import_module(legacy_module)
-    canonical = importlib.import_module(canonical_module)
-    source_path = Path(inspect.getsourcefile(legacy) or "")
-    tree = ast.parse(source_path.read_text(encoding="utf-8"))
-
-    assert len(source_path.read_text(encoding="utf-8").splitlines()) < 40
-    assert not any(
-        isinstance(
-            node,
-            (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
-        )
-        for node in tree.body
-    )
-    for name in exports:
-        assert getattr(legacy, name) is getattr(canonical, name)
-        assert name in legacy.__all__
 
 
 @pytest.mark.parametrize(("plugin_type", "method_name"), PURE_COMMAND_HELPERS)

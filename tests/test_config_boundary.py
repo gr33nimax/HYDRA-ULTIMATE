@@ -1,22 +1,16 @@
 import pytest
 
 from hydra.contracts import (
-    ConfigFragment as ContractConfigFragment,
-    FragmentValidationError as ContractFragmentValidationError,
-    PluginConfig as ContractPluginConfig,
-    validate_fragment as contract_validate_fragment,
-)
-from hydra.core.errors import ConfigurationError
-from hydra.core.state import AppState, PluginState, validate_state
-from hydra.plugins.base import ConfigFragment as BaseConfigFragment
-from hydra.plugins.config import (
     ConfigFragment,
-    ConfigurationError as LegacyConfigurationError,
+    ConfigurationError,
     FragmentValidationError,
     PluginConfig,
     normalize_plugin_config,
     validate_fragment,
 )
+from hydra.core.errors import ConfigurationError as CoreConfigurationError
+from hydra.core.state import AppState, PluginState, validate_state
+from hydra.plugins.base import ConfigFragment as BaseConfigFragment
 
 
 def test_config_fragment_serializes_through_typed_json_boundary():
@@ -61,17 +55,15 @@ def test_state_rejects_non_json_plugin_config():
         validate_state(state)
 
 
-def test_legacy_config_adapter_copies_valid_dict():
+def test_config_adapter_copies_valid_dict():
     source = {"domain": "example.com", "options": {"enabled": True}}
     normalized = normalize_plugin_config(source)
     source["options"]["enabled"] = False
     assert normalized["options"]["enabled"] is True
 
 
-def test_legacy_plugin_contract_imports_reexport_neutral_objects():
-    assert ConfigFragment is ContractConfigFragment is BaseConfigFragment
-    assert LegacyConfigurationError is ConfigurationError
-    assert FragmentValidationError is ContractFragmentValidationError
+def test_plugin_contract_reexports_neutral_objects():
+    assert ConfigFragment is BaseConfigFragment
+    assert ConfigurationError is CoreConfigurationError
     assert issubclass(FragmentValidationError, ConfigurationError)
-    assert PluginConfig is ContractPluginConfig
-    assert validate_fragment is contract_validate_fragment
+    assert PluginConfig is not None
