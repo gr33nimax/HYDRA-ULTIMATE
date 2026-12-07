@@ -290,3 +290,94 @@ def test_kernel_stop_failure_still_restarts_previous_running_service(tmp_path) -
 
     assert target.read_bytes() == b"old"
     assert events == ["stop", "start"]
+
+
+def test_kernel_service_check_updates_persists_latest_release() -> None:
+    runtime = Runtime()
+    runtime.status = KernelRuntimeStatus(
+        True,
+        running=True,
+        provider=KERNEL_HYDRACORE,
+        version="hydracore-sbe-1.14.0-rc-1",
+    )
+    runtime.latest_release = lambda provider, channel: "hydracore-sbe-1.14.0"
+    saved: list[dict] = []
+    state = AppState()
+    service = KernelService(runtime, save_state=lambda current: saved.append(dict(current.install)))
+
+    result = service.check_updates(state)
+
+    assert result.ok is True
+    assert result.current_version == "hydracore-sbe-1.14.0-rc-1"
+    assert result.latest_version == "hydracore-sbe-1.14.0"
+    assert result.update_available is True
+    assert state.install["singbox_latest_version"] == "hydracore-sbe-1.14.0"
+    assert state.install["singbox_update_available"] is True
+    assert saved
+
+
+def test_kernel_inspect_binary_returns_clean_version_token(tmp_path) -> None:
+    runtime = KernelInfrastructure(
+        SimpleNamespace(
+            run=lambda args, **_kwargs: (
+                CompletedProcess(args, 0, stdout="sing-box version hydracore-sbe-1.14.0\n", stderr="")
+                if args[1] == "version"
+                else CompletedProcess(
+                    args,
+                    0,
+                    stdout='{"contract_version": 1, "core_id": "io.hydrabox.hydracore", "role": "vps", "calls_mode": "vk_parasite"}',
+                    stderr="",
+                )
+            ),
+        ),
+        lock_path=tmp_path / "kernel.lock",
+    )
+
+    status = runtime._inspect_binary(tmp_path / "sing-box", running=True)
+
+    assert status.provider == KERNEL_HYDRACORE
+    assert status.version == "hydracore-sbe-1.14.0"
+
+
+def test_kernel_candidate_validation_checks_migrated_legacy_dns_without_mutating_disk(tmp_path) -> None:
+    config = tmp_path / "config.json"
+    legacy_payload = (
+        '{"dns": {"servers": ['
+        '{"tag": "dns-remote", "address": "https://dns.quad9.net/dns-query", '
+        '"address_resolver": "dns-direct", "strategy": "ipv4_only", "detour": "direct"},'
+        '{"tag": "dns-direct", "address": "1.1.1.1", "detour": "direct"}'
+        '], "rules": []}}'
+    )
+    config.write_text(legacy_payload, encoding="utf-8")
+    checked_paths: list[str] = []
+
+    def fake_run(binary, *arguments):
+        if arguments[0] == "check":
+            checked_path = Path(arguments[2])
+            checked_paths.append(str(checked_path))
+            assert '"type": "https"' in checked_path.read_text(encoding="utf-8")
+        return CompletedProcess(binary, 0, stdout="", stderr="")
+
+    runtime = KernelInfrastructure(
+        HostBackend(),
+        config_path=config,
+        lock_path=tmp_path / "kernel.lock",
+    )
+    runtime._inspect_binary = lambda binary, *, running: KernelRuntimeStatus(
+        True,
+        provider=KERNEL_HYDRACORE,
+    )
+    runtime._contract_payload = lambda binary: {
+        "contract_version": 1,
+        "core_id": "io.hydrabox.hydracore",
+        "role": "vps",
+        "calls_mode": "vk_parasite",
+    }
+    runtime._run = fake_run
+
+    status = runtime._validate_candidate(tmp_path / "sing-box", KERNEL_HYDRACORE)
+
+    assert status.provider == KERNEL_HYDRACORE
+    assert len(checked_paths) == 1
+    assert checked_paths[0] != str(config)
+    assert config.read_text(encoding="utf-8") == legacy_payload

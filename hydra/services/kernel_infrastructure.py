@@ -13,6 +13,8 @@ from typing import Callable
 
 from hydra.contracts.hydracore_calls import supports_native_vk_calls, supports_vps_contract
 from hydra.core.host import HostBackend
+from hydra.core.singbox_config import migrate_legacy_default_dns
+from hydra.core.singbox_upgrade import version_token
 from hydra.core.state_kernel_models import (
     KERNEL_HYDRACORE,
 )
@@ -21,6 +23,7 @@ from hydra.core.kernel_release_channels import kernel_release_selection
 from hydra.utils.downloader import (
     download_github_asset_filtered,
     extract_tarball,
+    latest_release as fetch_latest_release,
     verify_elf,
 )
 from hydra.utils.net import detect_arch
@@ -218,11 +221,12 @@ class KernelInfrastructure:
         else:
             provider = "unknown"
         version_line = version_output.splitlines()[0] if version_output else ""
+        parsed_version = version_token(version_line) or version_line
         return KernelRuntimeStatus(
             True,
             running=running,
             provider=provider,
-            version=version_line,
+            version=parsed_version,
             binary_path=str(binary),
         )
 
@@ -240,6 +244,18 @@ class KernelInfrastructure:
                 provider="unknown",
                 binary_path=str(binary),
             )
+
+    def latest_release(self, provider: str, channel: str) -> str:
+        if provider not in _TRUSTED_RELEASES:
+            raise ValueError(f"unsupported kernel provider: {provider}")
+        spec = _TRUSTED_RELEASES[provider]
+        selection = kernel_release_selection(provider, channel)
+        return fetch_latest_release(
+            spec.repository,
+            include_prerelease=selection.include_prerelease,
+            prerelease_tag_markers=selection.prerelease_tag_markers,
+            prerelease_exclude_markers=selection.prerelease_exclude_markers,
+        )
 
     def _download_candidate(self, provider: str, channel: str, directory: Path) -> Path:
         spec = _TRUSTED_RELEASES[provider]
@@ -273,6 +289,23 @@ class KernelInfrastructure:
         candidates[0].chmod(0o755)
         return candidates[0]
 
+    def _check_config_for_candidate(self, candidate: Path) -> object:
+        try:
+            raw = json.loads(self._config_path.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            raw = None
+        if isinstance(raw, dict):
+            migrated, changed = migrate_legacy_default_dns(raw)
+            if changed:
+                with tempfile.TemporaryDirectory(prefix="hydra-kernel-check-") as temp_dir:
+                    temp_config = Path(temp_dir) / "config.json"
+                    temp_config.write_text(
+                        json.dumps(migrated, indent=2, ensure_ascii=False),
+                        encoding="utf-8",
+                    )
+                    return self._run(candidate, "check", "-c", str(temp_config))
+        return self._run(candidate, "check", "-c", str(self._config_path))
+
     def _validate_candidate(
         self,
         candidate: Path,
@@ -289,7 +322,7 @@ class KernelInfrastructure:
                 "Hydracore must expose identity, the VPS Calls role, and vk_parasite mode",
             )
         if self._config_path.exists():
-            checked = self._run(candidate, "check", "-c", str(self._config_path))
+            checked = self._check_config_for_candidate(candidate)
             if checked.returncode != 0:
                 # The checker's own output stays out of the message on purpose: it carries the
                 # configuration it read, secrets included (test_kernel_candidate_error_redacts…).

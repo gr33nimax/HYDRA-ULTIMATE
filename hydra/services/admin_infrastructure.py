@@ -399,16 +399,6 @@ WantedBy=timers.target
             config_check_detail=detail,
         )
 
-    def install_singbox(self, *, force: bool = False) -> bool:
-        from hydra.core.singbox import install
-
-        return bool(install(force=force))
-
-    def update_singbox(self) -> tuple[bool, str]:
-        from hydra.core.singbox import update_kernel
-
-        return update_kernel()
-
     def start_singbox(self) -> bool:
         from hydra.core.singbox import start
 
@@ -418,6 +408,11 @@ WantedBy=timers.target
         from hydra.core.singbox import stop
 
         return bool(stop())
+
+    def network_tuning_status(self) -> bool:
+        from hydra.core.network_tuning import tuning_is_applied
+
+        return bool(tuning_is_applied())
 
     def apply_network_tuning(self) -> dict[str, Any]:
         from hydra.core.network_tuning import apply_network_tuning
