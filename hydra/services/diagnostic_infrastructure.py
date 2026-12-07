@@ -306,20 +306,3 @@ class HostDiagnosticOperations(DiagnosticOperations):
 
 HOST_DIAGNOSTICS = HostDiagnosticOperations()
 
-
-def legacy_dependency(name: str) -> Any:
-    """Resolve modules retained as patch points by the old public facade."""
-
-    dependencies = {
-        "os": os,
-        "shutil": shutil,
-        "socket": socket,
-        "subprocess": subprocess,
-        "time": time,
-        "urllib": urllib,
-    }
-    try:
-        return dependencies[name]
-    except KeyError as exc:
-        raise AttributeError(name) from exc
-

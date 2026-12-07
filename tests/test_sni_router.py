@@ -453,9 +453,9 @@ def test_rebuild_starts_caddy():
         patch("hydra.core.sni_router.CADDY_CFG", mock_cfg), \
         patch("hydra.core.sni_router.CADDY_CFG_DIR", mock_cfg_dir), \
         patch("hydra.core.sni_router.is_active", return_value=True), \
-        patch("hydra.core.sni_router._install_source_service"), \
+        patch("hydra.core.sni_router._remove_source_service"), \
         patch("hydra.core.sni_router._install_service", return_value=True), \
-        patch("hydra.core.source_transparency.apply"), \
+        patch("hydra.core.source_transparency.clear"), \
         patch("hydra.core.sni_router.HOST.run") as mock_run:
         
         mock_run.return_value = MagicMock(returncode=0)
@@ -485,9 +485,9 @@ def test_rebuild_restarts_when_admin_endpoint_migration_breaks_reload():
          patch("hydra.core.sni_router.CADDY_CFG", mock_cfg), \
          patch("hydra.core.sni_router.CADDY_CFG_DIR", MagicMock()), \
          patch("hydra.core.sni_router.is_active", return_value=True), \
-         patch("hydra.core.sni_router._install_source_service"), \
+         patch("hydra.core.sni_router._remove_source_service"), \
          patch("hydra.core.sni_router._install_service", return_value=True), \
-         patch("hydra.core.source_transparency.apply"), \
+         patch("hydra.core.source_transparency.clear"), \
          patch("hydra.core.sni_router.HOST.run", side_effect=run) as mock_run:
         assert rebuild(s) is True
 
@@ -635,9 +635,7 @@ def test_rollback_runtime_restores_binary_before_single_restart(tmp_path):
     backup = RuntimeBackup(
         config=b"{}",
         caddy_unit=None,
-        source_unit=None,
         relay_unit=None,
-        source_transparency=False,
     )
     host = MagicMock()
     host.run.side_effect = (

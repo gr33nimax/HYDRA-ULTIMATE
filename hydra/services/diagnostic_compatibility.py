@@ -5,13 +5,10 @@ strictly ``compatibility -> infrastructure -> port`` and avoids an SCC.
 """
 from __future__ import annotations
 
-from typing import Any
-
 from hydra.services.diagnostic_infrastructure import (
     HOST_DIAGNOSTICS,
     IP_VERSION_SELECTOR,
     address_family,
-    legacy_dependency,
     original_getaddrinfo,
 )
 from hydra.services.diagnostics import (
@@ -40,15 +37,8 @@ def selector_state() -> object:
     return IP_VERSION_SELECTOR
 
 
-def compatibility_dependency(name: str) -> Any:
-    """Expose historical monkeypatch targets owned by infrastructure."""
-
-    return legacy_dependency(name)
-
-
 __all__ = [
     "address_family",
-    "compatibility_dependency",
     "current_diagnostic_operations",
     "operations_from_application",
     "original_getaddrinfo",

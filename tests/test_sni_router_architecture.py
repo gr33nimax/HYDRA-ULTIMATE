@@ -91,18 +91,14 @@ def test_planning_facade_delegates_with_current_port_policy() -> None:
 def test_rendering_facade_passes_dynamic_settings_and_patchable_callbacks() -> None:
     state = AppState()
     rendered = {"sentinel": True}
-    with (
-        patch.object(
-            sni_router._rendering,
-            "generate_config",
-            return_value=rendered,
-        ) as delegate,
-        patch.object(sni_router, "SOURCE_PRESERVATION_ENABLED", True),
-    ):
+    with patch.object(
+        sni_router._rendering,
+        "generate_config",
+        return_value=rendered,
+    ) as delegate:
         assert sni_router._generate_config([], state) is rendered
 
     _backends, _state, settings = delegate.call_args.args
-    assert settings.source_preservation_enabled is True
     assert settings.internal_ports is sni_router._INTERNAL_PORTS
     assert delegate.call_args.kwargs["quic_owner"] is sni_router.get_quic_owner
     assert delegate.call_args.kwargs["proxy_factory"] is sni_router._proxy_handler

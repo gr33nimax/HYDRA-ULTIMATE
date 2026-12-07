@@ -1,7 +1,7 @@
-"""Per-protocol traffic projection for protocol screens."""
+"""Shared application and client-status helpers for protocol screens."""
 from __future__ import annotations
 
-from hydra.core.state_models import AppState
+from hydra.core.state_models import AppState, PluginState
 from hydra.services.application import ApplicationService
 from hydra.ui.tui import (
     BOLD,
@@ -17,6 +17,23 @@ from hydra.ui.tui import (
     panel,
     prompt,
 )
+
+
+def _application(app: ApplicationService | None = None) -> ApplicationService:
+    if app is None:
+        raise RuntimeError("extended protocol controller requires an application")
+    return app
+
+
+def _apply_error_text(
+    default: str = "Ошибка применения конфигурации",
+    app: ApplicationService | None = None,
+) -> str:
+    return _application(app).apply_error() or default
+
+
+def _desired_state(state: AppState, name: str) -> PluginState:
+    return state.protocols.get(name) or PluginState()
 
 
 def show_plugin_traffic(
@@ -57,8 +74,18 @@ def show_plugin_traffic(
     prompt("Нажмите Enter")
 
 
-# Historical name kept for adapters that still import it.
+# Historical aliases kept for sibling extended protocol modules and adapters.
 show_plugin_clients = show_plugin_traffic
+_show_plugin_traffic = show_plugin_traffic
+_show_plugin_clients = show_plugin_traffic
 
 
-__all__ = ["show_plugin_clients", "show_plugin_traffic"]
+__all__ = [
+    "_application",
+    "_apply_error_text",
+    "_desired_state",
+    "_show_plugin_clients",
+    "_show_plugin_traffic",
+    "show_plugin_clients",
+    "show_plugin_traffic",
+]

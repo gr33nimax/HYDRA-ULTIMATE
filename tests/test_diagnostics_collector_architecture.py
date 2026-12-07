@@ -90,54 +90,37 @@ def test_collector_layers_stay_within_size_budgets() -> None:
 
 
 def test_every_extracted_collector_is_routed_without_orphans() -> None:
-    expected_routes: dict[str, str] = {}
-    for owner, expected_functions in EXPECTED_OWNERS.items():
+    expected_functions: dict[str, str] = {}
+    for owner, names in EXPECTED_OWNERS.items():
         definitions = {
             node.name
             for node in _tree(owner).body
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
         }
-        assert definitions == expected_functions
-        expected_routes.update(
-            {function_name: owner for function_name in expected_functions}
-        )
+        assert definitions == names
+        expected_functions.update({name: owner for name in names})
 
-    actual_routes = {
-        name: module.__name__.rsplit(".", 1)[-1]
-        for name, module in diagnostics._ROUTES.items()
-    }
-    assert actual_routes == expected_routes
-
-    for name, owner in expected_routes.items():
-        assert diagnostics._IMPLEMENTATIONS[name].__module__ == (
-            f"hydra.ui._diagnostics.{owner}"
-        )
+    facade_exports = set(vars(diagnostics))
+    assert set(expected_functions) <= facade_exports
+    assert "_bind_collectors" not in facade_exports
+    assert "_bind_render" not in facade_exports
+    assert "__getattr__" not in facade_exports
 
 
 @pytest.mark.parametrize(
-    ("name", "args"),
+    ("owner", "name"),
     [
-        ("_command_argv", ("echo ok",)),
-        ("query_primary_geoip", ("203.0.113.2", "RIPE")),
-        ("classify_censor_status", (200, 200)),
-        ("run_http_speed", ("https://example.com/file",)),
+        (system_checks, "_command_argv"),
+        (network_checks, "query_primary_geoip"),
+        (censorship_checks, "classify_censor_status"),
+        (performance_checks, "run_http_speed"),
     ],
 )
 def test_facade_delegates_to_each_cohesive_module(
-    monkeypatch: pytest.MonkeyPatch,
+    owner: object,
     name: str,
-    args: tuple[object, ...],
 ) -> None:
-    calls: list[tuple[object, ...]] = []
-    sentinel = object()
-
-    def implementation(*received):
-        calls.append(received)
-        return sentinel
-
-    monkeypatch.setitem(diagnostics._IMPLEMENTATIONS, name, implementation)
-    assert getattr(diagnostics, name)(*args) is sentinel
-    assert calls == [args]
+    assert getattr(diagnostics, name) is getattr(owner, name)
 
 
 def test_extracted_collectors_do_not_bypass_the_application_port() -> None:

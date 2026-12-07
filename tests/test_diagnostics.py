@@ -1,19 +1,31 @@
 """Герметичные контрактные тесты для :mod:`hydra.ui.diagnostics`."""
 from __future__ import annotations
 
+from email.message import Message
 import io
 import json
-from email.message import Message
+import os
+import shutil
 import socket
 import ssl
+import subprocess
+import time
 import urllib.error
-from unittest.mock import MagicMock, call, mock_open, patch
+import urllib.request
+from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
 
 from hydra.core.state import AppState
 from hydra.services.admin import SingboxDiagnostics
 from hydra.ui import diagnostics
+from hydra.ui._diagnostics import (
+    censorship_checks,
+    network_checks,
+    performance_checks,
+    render,
+    system_checks,
+)
 
 
 def _set_ip_version(value: int | None) -> None:
@@ -51,7 +63,7 @@ def reset_ip_selector():
 @pytest.fixture
 def resolved_dns(monkeypatch):
     monkeypatch.setattr(
-        diagnostics.socket,
+        socket,
         "getaddrinfo",
         lambda *_args, **_kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", 0))],
     )
@@ -64,7 +76,7 @@ class TestSocketAndPackageHelpers:
     )
     def test_filtered_getaddrinfo_selects_family(self, version, expected_family):
         _set_ip_version(version)
-        with patch.object(diagnostics, "original_getaddrinfo", return_value=["ok"]) as original:
+        with patch.object(system_checks, "original_getaddrinfo", return_value=["ok"]) as original:
             assert diagnostics.filtered_getaddrinfo("example.com", 443) == ["ok"]
         original.assert_called_once_with("example.com", 443, expected_family, 0, 0, 0)
 
@@ -75,7 +87,7 @@ class TestSocketAndPackageHelpers:
             sock.connect.side_effect = connect_error
         socket_cm = MagicMock()
         socket_cm.__enter__.return_value = sock
-        with patch.object(diagnostics.socket, "socket", return_value=socket_cm) as socket_class:
+        with patch.object(socket, "socket", return_value=socket_cm) as socket_class:
             assert diagnostics.check_system_ipv6() is expected
         socket_class.assert_called_once_with(socket.AF_INET6, socket.SOCK_STREAM)
         sock.settimeout.assert_called_once_with(1.0)
@@ -84,7 +96,7 @@ class TestSocketAndPackageHelpers:
 
     def test_ensure_packages_skips_install_when_present(self):
         app = diagnostic_app()
-        with patch.object(diagnostics.shutil, "which", return_value="/usr/bin/tool"):
+        with patch.object(shutil, "which", return_value="/usr/bin/tool"):
             assert diagnostics.ensure_packages(["dnsutils", "sysbench"], app) is True
         app.admin.install_packages.assert_not_called()
 
@@ -92,9 +104,9 @@ class TestSocketAndPackageHelpers:
     def test_ensure_packages_install_outcomes(self, confirm_install, returncode, expected):
         app = diagnostic_app()
         app.admin.install_packages.return_value = returncode == 0
-        with patch.object(diagnostics.shutil, "which", return_value=None), patch.object(
-            diagnostics, "confirm", return_value=confirm_install
-        ), patch.object(diagnostics, "prompt"):
+        with patch.object(shutil, "which", return_value=None), patch.object(
+            system_checks, "confirm", return_value=confirm_install
+        ), patch.object(system_checks, "prompt"):
             assert diagnostics.ensure_packages(["dnsutils"], app) is expected
         if confirm_install:
             app.admin.install_packages.assert_called_once_with(["dnsutils"])
@@ -108,7 +120,7 @@ class TestSocketAndPackageHelpers:
             sock.bind.side_effect = bind_error
         socket_cm = MagicMock()
         socket_cm.__enter__.return_value = sock
-        with patch.object(diagnostics.socket, "socket", return_value=socket_cm):
+        with patch.object(socket, "socket", return_value=socket_cm):
             assert diagnostics.is_port_listening(443) is expected
         sock.bind.assert_called_once_with(("127.0.0.1", 443))
         socket_cm.__exit__.assert_called_once()
@@ -125,8 +137,8 @@ class TestCommandRunners:
         popen = app.admin.popen_command
         popen.assert_called_once_with(
             ["echo", "ok"],
-            stdout=diagnostics.subprocess.PIPE,
-            stderr=diagnostics.subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
         )
 
@@ -151,7 +163,7 @@ class TestCommandRunners:
 
     def test_run_direct_cmd_uses_argv_without_shell(self):
         app = diagnostic_app()
-        with patch.object(diagnostics, "clear"):
+        with patch.object(system_checks, "clear"):
             diagnostics.run_direct_cmd("title", "tool --flag", app)
         run = app.admin.run_command
         run.assert_called_once_with(["tool", "--flag"], timeout=diagnostics.DEFAULT_TIMEOUT, check=False)
@@ -160,7 +172,7 @@ class TestCommandRunners:
 class TestHttpAndAddressHelpers:
     def test_make_http_request_builds_post_contract_without_mutating_headers(self):
         original_headers = {"X-Test": "yes"}
-        with patch.object(diagnostics.urllib.request, "urlopen", return_value=response(b"OK")) as opened:
+        with patch.object(urllib.request, "urlopen", return_value=response(b"OK")) as opened:
             assert diagnostics.make_http_request(
                 "https://example.com/api",
                 method="POST",
@@ -184,7 +196,7 @@ class TestHttpAndAddressHelpers:
         assert context.verify_mode == ssl.CERT_REQUIRED
 
     def test_make_http_request_preserves_explicit_content_type(self):
-        with patch.object(diagnostics.urllib.request, "urlopen", return_value=response(b"{}")) as opened:
+        with patch.object(urllib.request, "urlopen", return_value=response(b"{}")) as opened:
             diagnostics.make_http_request(
                 "https://example.com", method="POST", headers={"Content-Type": "text/plain"}, body="x"
             )
@@ -194,16 +206,16 @@ class TestHttpAndAddressHelpers:
         http_error = urllib.error.HTTPError(
             "https://example.com", 403, "Forbidden", Message(), io.BytesIO(b"Forbidden body")
         )
-        with patch.object(diagnostics.urllib.request, "urlopen", side_effect=http_error):
+        with patch.object(urllib.request, "urlopen", side_effect=http_error):
             assert diagnostics.make_http_request("https://example.com") == "Forbidden body"
 
     def test_make_http_request_returns_empty_string_on_transport_error(self):
-        with patch.object(diagnostics.urllib.request, "urlopen", side_effect=OSError("offline")):
+        with patch.object(urllib.request, "urlopen", side_effect=OSError("offline")):
             assert diagnostics.make_http_request("https://example.com") == ""
 
     def test_get_ip_address_falls_back_and_clears_selector(self):
         with patch.object(
-            diagnostics.urllib.request,
+            urllib.request,
             "urlopen",
             side_effect=[urllib.error.URLError("first failed"), response(b"203.0.113.7\n")],
         ) as opened:
@@ -213,7 +225,7 @@ class TestHttpAndAddressHelpers:
 
     def test_get_ip_address_rejects_malformed_and_wrong_version_values(self):
         with patch.object(
-            diagnostics.urllib.request,
+            urllib.request,
             "urlopen",
             side_effect=[response(b"error: unavailable"), response(b"2001:db8::1"), response(b"198.51.100.8")],
         ) as opened:
@@ -222,7 +234,7 @@ class TestHttpAndAddressHelpers:
         assert _ip_version() is None
 
     def test_get_ip_address_returns_empty_when_all_endpoints_fail(self):
-        with patch.object(diagnostics.urllib.request, "urlopen", side_effect=OSError("offline")) as opened:
+        with patch.object(urllib.request, "urlopen", side_effect=OSError("offline")) as opened:
             assert diagnostics.get_ip_address(6) == ""
         assert opened.call_count == 3
         assert _ip_version() is None
@@ -245,20 +257,20 @@ class TestGeoIPAndCustomServices:
     )
     def test_query_primary_geoip_json_contracts(self, service, payload, expected):
         with patch.object(
-            diagnostics.urllib.request, "urlopen", return_value=response(json.dumps(payload).encode())
+            urllib.request, "urlopen", return_value=response(json.dumps(payload).encode())
         ):
             assert diagnostics.query_primary_geoip("203.0.113.5", service) == expected
         assert _ip_version() is None
 
     def test_query_primary_geoip_plain_text_and_unknown_service(self):
-        with patch.object(diagnostics.urllib.request, "urlopen", return_value=response(b" gb\n")):
+        with patch.object(urllib.request, "urlopen", return_value=response(b" gb\n")):
             assert diagnostics.query_primary_geoip("203.0.113.5", "IFCONFIG_CO") == "GB"
         assert diagnostics.query_primary_geoip("203.0.113.5", "UNKNOWN") == "—"
         assert diagnostics.query_primary_geoip("—", "RIPE") == "—"
 
     def test_query_primary_geoip_uses_fallback(self):
         with patch.object(
-            diagnostics.urllib.request,
+            urllib.request,
             "urlopen",
             side_effect=[OSError("primary down"), response(b'{"countryCode": "IT"}')],
         ) as opened:
@@ -278,13 +290,13 @@ class TestGeoIPAndCustomServices:
         ],
     )
     def test_custom_service_parsers(self, service, payload, expected):
-        with patch.object(diagnostics, "make_http_request", return_value=payload):
+        with patch.object(network_checks, "make_http_request", return_value=payload):
             assert diagnostics.check_custom_service(service, 4, system_has_ipv6=False) == expected
         assert _ip_version() is None
 
     def test_custom_service_direct_http_parsers(self):
         with patch.object(
-            diagnostics.urllib.request,
+            urllib.request,
             "urlopen",
             side_effect=[response(b'itemprop="priceCurrency" content="USD"'), response(status=200)],
         ):
@@ -294,7 +306,7 @@ class TestGeoIPAndCustomServices:
     def test_custom_service_disney_three_step_exchange(self):
         nested_result = {"data": {"session": {"countryCode": "AU"}}}
         with patch.object(
-            diagnostics.urllib.request,
+            urllib.request,
             "urlopen",
             side_effect=[
                 response(b'{"assertion":"assert"}'),
@@ -312,14 +324,14 @@ class TestGeoIPAndCustomServices:
         assert _ip_version() is None
 
     def test_custom_service_malformed_response_is_no(self):
-        with patch.object(diagnostics, "make_http_request", return_value="not json"):
+        with patch.object(network_checks, "make_http_request", return_value="not json"):
             assert diagnostics.check_custom_service("Netflix", 4, False) == "No"
         assert _ip_version() is None
 
 
 class TestCensorcheck:
     def test_check_domain_censor_success_contract(self, resolved_dns):
-        with patch.object(diagnostics.urllib.request, "urlopen", return_value=response(status=204)) as opened:
+        with patch.object(urllib.request, "urlopen", return_value=response(status=204)) as opened:
             assert diagnostics.check_domain_censor("example.com", secure=True) == 204
         req = opened.call_args.args[0]
         assert req.full_url == "https://example.com"
@@ -328,16 +340,16 @@ class TestCensorcheck:
 
     def test_check_domain_censor_detects_dns_spoof(self, monkeypatch):
         monkeypatch.setattr(
-            diagnostics.socket,
+            socket,
             "getaddrinfo",
             lambda *_args, **_kwargs: [(socket.AF_INET, 0, 0, "", (next(iter(diagnostics.RKN_STUB_IPS)), 0))],
         )
-        with patch.object(diagnostics.urllib.request, "urlopen") as opened:
+        with patch.object(urllib.request, "urlopen") as opened:
             assert diagnostics.check_domain_censor("example.com") == -4
         opened.assert_not_called()
 
     def test_check_domain_censor_detects_dns_failure(self, monkeypatch):
-        monkeypatch.setattr(diagnostics.socket, "getaddrinfo", MagicMock(side_effect=socket.gaierror("NXDOMAIN")))
+        monkeypatch.setattr(socket, "getaddrinfo", MagicMock(side_effect=socket.gaierror("NXDOMAIN")))
         assert diagnostics.check_domain_censor("example.com") == -3
 
     def test_check_domain_censor_detects_regional_block_in_success_body(self, resolved_dns):
@@ -346,21 +358,21 @@ class TestCensorcheck:
             status=200,
             headers={"Content-Type": "text/html; charset=utf-8"},
         )
-        with patch.object(diagnostics.urllib.request, "urlopen", return_value=blocked):
+        with patch.object(urllib.request, "urlopen", return_value=blocked):
             assert diagnostics.check_domain_censor("openai.com") == -5
 
     def test_check_domain_censor_detects_regional_block_in_http_error(self, resolved_dns):
         http_error = urllib.error.HTTPError(
             "https://openai.com", 403, "Forbidden", Message(), io.BytesIO(b"not available in your country")
         )
-        with patch.object(diagnostics.urllib.request, "urlopen", side_effect=http_error):
+        with patch.object(urllib.request, "urlopen", side_effect=http_error):
             assert diagnostics.check_domain_censor("openai.com") == -5
 
     def test_check_domain_censor_returns_plain_http_error_code(self, resolved_dns):
         http_error = urllib.error.HTTPError(
             "https://example.com", 451, "Unavailable", Message(), io.BytesIO(b"legal")
         )
-        with patch.object(diagnostics.urllib.request, "urlopen", side_effect=http_error):
+        with patch.object(urllib.request, "urlopen", side_effect=http_error):
             assert diagnostics.check_domain_censor("example.com") == 451
 
     @pytest.mark.parametrize(
@@ -369,22 +381,22 @@ class TestCensorcheck:
     )
     def test_check_domain_censor_maps_url_errors(self, resolved_dns, reason, expected):
         with patch.object(
-            diagnostics.urllib.request, "urlopen", side_effect=urllib.error.URLError(reason)
+            urllib.request, "urlopen", side_effect=urllib.error.URLError(reason)
         ):
             assert diagnostics.check_domain_censor("example.com") == expected
 
     def test_check_domain_censor_maps_ssl_error(self, resolved_dns):
-        with patch.object(diagnostics.urllib.request, "urlopen", side_effect=ssl.SSLError("bad TLS")):
+        with patch.object(urllib.request, "urlopen", side_effect=ssl.SSLError("bad TLS")):
             assert diagnostics.check_domain_censor("example.com") == -6
 
     def test_run_censorcheck_returns_complete_sorted_result_and_asn(self, monkeypatch):
-        monkeypatch.setattr(diagnostics, "GEO_BLOCKED_SITES", ["z.example", "a.example", "m.example"])
+        monkeypatch.setattr(censorship_checks, "GEO_BLOCKED_SITES", ["z.example", "a.example", "m.example"])
 
         def status(domain, secure=True):
             return len(domain) + (100 if secure else 0)
 
-        with patch.object(diagnostics, "check_domain_censor", side_effect=status) as check, patch.object(
-            diagnostics.urllib.request,
+        with patch.object(censorship_checks, "check_domain_censor", side_effect=status) as check, patch.object(
+            urllib.request,
             "urlopen",
             return_value=response(b'{"status":"success","as":"AS64500 Test"}'),
         ):
@@ -432,9 +444,9 @@ class TestCensorcheck:
                 }
             ],
         }
-        with patch.object(diagnostics, "clear"), patch.object(diagnostics, "title"), patch.object(
-            diagnostics, "run_function_with_spinner", return_value=data
-        ), patch.object(diagnostics, "prompt"):
+        with patch.object(censorship_checks, "clear"), patch.object(censorship_checks, "title"), patch.object(
+            censorship_checks, "run_function_with_spinner", return_value=data
+        ), patch.object(censorship_checks, "prompt"):
             diagnostics.test_censorcheck("geoblock")
         output = capsys.readouterr().out
         assert "BLOCKED" in output
@@ -445,19 +457,19 @@ class TestCensorcheck:
 class TestRadarSpeedAndConfig:
     def test_get_reality_sni_reads_nested_config(self):
         config = {"inbounds": [{"tls": {"reality": {"server_names": ["cdn.example.com"]}}}]}
-        with patch.object(diagnostics.os.path, "exists", return_value=True), patch(
+        with patch.object(os.path, "exists", return_value=True), patch(
             "builtins.open", mock_open(read_data=json.dumps(config))
         ):
             assert diagnostics.get_reality_sni() == "cdn.example.com"
 
     def test_get_reality_sni_falls_back_on_invalid_config(self):
-        with patch.object(diagnostics.os.path, "exists", return_value=True), patch(
+        with patch.object(os.path, "exists", return_value=True), patch(
             "builtins.open", mock_open(read_data="not json")
         ):
             assert diagnostics.get_reality_sni() == "dl.google.com"
 
     def test_run_tspu_radar_handles_create_error(self):
-        with patch.object(diagnostics.urllib.request, "urlopen", side_effect=OSError("API down")):
+        with patch.object(urllib.request, "urlopen", side_effect=OSError("API down")):
             result = diagnostics.run_tspu_radar("203.0.113.2", "cdn.example.com")
         assert result["status"] == "error"
         assert "API create error" in result["message"]
@@ -465,14 +477,14 @@ class TestRadarSpeedAndConfig:
     def test_run_tspu_radar_aggregates_probe_results(self):
         probes = [{"cert": "ok"} for _ in range(32)] + [{"prb_id": 77}]
         with patch.object(
-            diagnostics.urllib.request,
+            urllib.request,
             "urlopen",
             side_effect=[
                 response(b'{"measurements":[42]}'),
                 response(json.dumps(probes).encode()),
                 response(b'{"results":[{"id":77,"asn_v4":64500}]}'),
             ],
-        ), patch.object(diagnostics.time, "sleep"):
+        ), patch.object(time, "sleep"):
             result = diagnostics.run_tspu_radar("203.0.113.2", "cdn.example.com")
         assert result == {
             "status": "success",
@@ -506,8 +518,8 @@ class TestRadarSpeedAndConfig:
     def test_run_http_speed_calculates_mbps(self):
         stream = response()
         stream.__enter__.return_value.read.side_effect = [b"x" * 125_000, b""]
-        with patch.object(diagnostics.urllib.request, "urlopen", return_value=stream), patch.object(
-            diagnostics.time, "time", side_effect=[100.0, 101.0]
+        with patch.object(urllib.request, "urlopen", return_value=stream), patch.object(
+            time, "time", side_effect=[100.0, 101.0]
         ):
             assert diagnostics.run_http_speed("https://example.com/file") == pytest.approx(1.0)
 
@@ -517,7 +529,7 @@ class TestRadarSpeedAndConfig:
             opened = MagicMock(return_value=response(b""))
         else:
             opened = MagicMock(side_effect=effect)
-        with patch.object(diagnostics.urllib.request, "urlopen", opened):
+        with patch.object(urllib.request, "urlopen", opened):
             assert diagnostics.run_http_speed("https://example.com/file") == 0.0
 
 
@@ -529,13 +541,13 @@ class TestReportsAndMenus:
         app.admin.singbox_diagnostics.return_value = SingboxDiagnostics(False)
         app.admin.read_text_lines.side_effect = FileNotFoundError
         app.apply_error.return_value = ""
-        with patch.object(diagnostics.os.path, "exists", return_value=False), patch.object(
-            diagnostics, "get_ip_address", side_effect=["203.0.113.4", ""]
-        ), patch.object(diagnostics, "check_system_ipv6", return_value=False), patch.object(
-            diagnostics, "query_primary_geoip", return_value="DE"
-        ) as geoip, patch.object(diagnostics, "check_custom_service", return_value="Yes") as custom, patch.object(
-            diagnostics, "check_domain_censor", return_value=200
-        ) as censor, patch.object(diagnostics.os, "makedirs"), patch(
+        with patch.object(os.path, "exists", return_value=False), patch.object(
+            network_checks, "get_ip_address", side_effect=["203.0.113.4", ""]
+        ), patch.object(system_checks, "check_system_ipv6", return_value=False), patch.object(
+            network_checks, "query_primary_geoip", return_value="DE"
+        ) as geoip, patch.object(network_checks, "check_custom_service", return_value="Yes") as custom, patch.object(
+            censorship_checks, "check_domain_censor", return_value=200
+        ) as censor, patch.object(os, "makedirs"), patch(
             "builtins.open", writer
         ):
             result = diagnostics.run_diagnostics_report(app)
@@ -552,11 +564,11 @@ class TestReportsAndMenus:
 
     def test_generate_report_success_contract(self):
         app = diagnostic_app()
-        with patch.object(diagnostics, "clear"), patch.object(diagnostics, "title"), patch.object(
-            diagnostics, "run_function_with_spinner", return_value="HYDRA report"
-        ) as spinner, patch("builtins.print") as output, patch.object(diagnostics, "prompt"):
+        with patch.object(render, "clear"), patch.object(render, "title"), patch.object(
+            render, "run_function_with_spinner", return_value="HYDRA report"
+        ) as spinner, patch("builtins.print") as output, patch.object(render, "prompt"):
             diagnostics.test_generate_report(app)
-        assert spinner.call_args.args[1] is diagnostics.run_diagnostics_report
+        assert spinner.call_args.args[1] is render.run_diagnostics_report
         assert spinner.call_args.args[2] is app
         assert output.call_args_list[-1].args == ("HYDRA report",)
 
@@ -571,11 +583,11 @@ Latency (ms):
          avg: 0.81
          max: 2.40
 """
-        with patch.object(diagnostics, "clear"), patch.object(diagnostics, "title"), patch.object(
-            diagnostics, "ensure_packages", return_value=True
-        ), patch.object(diagnostics, "run_with_spinner", return_value=output), patch.object(
-            diagnostics, "panel"
-        ) as panel, patch.object(diagnostics, "prompt"):
+        with patch.object(performance_checks, "clear"), patch.object(performance_checks, "title"), patch.object(
+            performance_checks, "ensure_packages", return_value=True
+        ), patch.object(performance_checks, "run_with_spinner", return_value=output), patch.object(
+            performance_checks, "panel"
+        ) as panel, patch.object(performance_checks, "prompt"):
             diagnostics.test_cpu_sysbench(app)
         rendered = "\n".join(panel.call_args.args[1])
         for value in ("1234.50", "12346", "10.001s", "0.70", "0.81", "2.40"):
@@ -585,16 +597,16 @@ Latency (ms):
         app = diagnostic_app()
 
         def spinner(_title, func, nodes, injected_app):
-            assert func is diagnostics.run_parallel_pings
+            assert func is performance_checks.run_parallel_pings
             assert injected_app is app
             return {node["url"]: (f"{index + 1}.0 ms", float(index + 1)) for index, node in enumerate(nodes)}
 
-        with patch.object(diagnostics, "clear"), patch.object(diagnostics, "title"), patch.object(
-            diagnostics, "ensure_packages", return_value=True
-        ), patch.object(diagnostics, "menu", return_value="1"), patch.object(
-            diagnostics, "run_function_with_spinner", side_effect=spinner
-        ), patch.object(diagnostics, "run_http_speed", return_value=250.0) as speed, patch.object(
-            diagnostics, "prompt"
+        with patch.object(performance_checks, "clear"), patch.object(performance_checks, "title"), patch.object(
+            performance_checks, "ensure_packages", return_value=True
+        ), patch.object(performance_checks, "menu", return_value="1"), patch.object(
+            performance_checks, "run_function_with_spinner", side_effect=spinner
+        ), patch.object(performance_checks, "run_http_speed", return_value=250.0) as speed, patch.object(
+            performance_checks, "prompt"
         ):
             diagnostics.test_bench_speedtest(app)
         assert speed.call_count == 5
@@ -615,10 +627,10 @@ Latency (ms):
 
         app = diagnostic_app()
         app.admin.run_command.side_effect = run_command
-        with patch.object(diagnostics, "clear"), patch.object(diagnostics, "title"), patch.object(
-            diagnostics, "ensure_packages", return_value=True
-        ), patch.object(diagnostics.socket, "socket", return_value=socket_cm), patch.object(
-            diagnostics, "prompt"
+        with patch.object(performance_checks, "clear"), patch.object(performance_checks, "title"), patch.object(
+            performance_checks, "ensure_packages", return_value=True
+        ), patch.object(socket, "socket", return_value=socket_cm), patch.object(
+            performance_checks, "prompt"
         ):
             diagnostics.test_iperf3_ru(app)
 
@@ -633,14 +645,14 @@ Latency (ms):
     def test_menu_diagnostics_dispatches_every_action(self):
         actions = ["1", "2", "3", "4", "5", "6", "7", "0"]
         app = diagnostic_app()
-        with patch.object(diagnostics, "clear"), patch.object(diagnostics, "panel"), patch.object(
-            diagnostics, "menu", side_effect=actions
-        ), patch.object(diagnostics, "test_ip_region") as ip_region, patch.object(
-            diagnostics, "test_censorcheck"
-        ) as censor, patch.object(diagnostics, "test_bench_speedtest") as global_speed, patch.object(
-            diagnostics, "test_iperf3_ru"
-        ) as ru_speed, patch.object(diagnostics, "test_cpu_sysbench") as cpu, patch.object(
-            diagnostics, "test_generate_report"
+        with patch.object(render, "clear"), patch.object(render, "panel"), patch.object(
+            render, "menu", side_effect=actions
+        ), patch.object(render, "test_ip_region") as ip_region, patch.object(
+            render, "test_censorcheck"
+        ) as censor, patch.object(render, "test_bench_speedtest") as global_speed, patch.object(
+            render, "test_iperf3_ru"
+        ) as ru_speed, patch.object(render, "test_cpu_sysbench") as cpu, patch.object(
+            render, "test_generate_report"
         ) as report:
             diagnostics.menu_diagnostics(MagicMock(), app)
 
@@ -678,7 +690,7 @@ def test_diagnostics_stage4_hardening():
 
     probes = [{"cert": "ok"} for _ in range(32)] + [{"prb_id": 77}]
     with patch.object(
-        diagnostics.urllib.request,
+        urllib.request,
         "urlopen",
         side_effect=[
             response(b'{"measurements":[42]}'),
@@ -686,11 +698,11 @@ def test_diagnostics_stage4_hardening():
             response(json.dumps(probes).encode()),
             response(b'{"results":[{"id":77,"asn_v4":64500}]}'),
         ],
-    ), patch.object(diagnostics.time, "sleep"):
+    ), patch.object(time, "sleep"):
         radar = censorship_radar.run_tspu_radar("203.0.113.2", "cdn.example.com")
     assert radar["status"] == "success" and radar["blocked"] == 1
 
-    with patch.object(diagnostics.urllib.request, "urlopen", side_effect=OSError("offline")):
+    with patch.object(urllib.request, "urlopen", side_effect=OSError("offline")):
         assert diagnostics.check_custom_service("Steam", 4, False) == "No"
 
     class LowerHeaderResp:
@@ -706,12 +718,12 @@ def test_diagnostics_stage4_hardening():
         def read(self):
             return b"Sorry, you have been blocked"
 
-    with patch.object(diagnostics.socket, "getaddrinfo", return_value=[(socket.AF_INET, 0, 0, "", ("1.2.3.4", 0))]), \
-         patch.object(diagnostics.urllib.request, "urlopen", return_value=LowerHeaderResp()):
+    with patch.object(socket, "getaddrinfo", return_value=[(socket.AF_INET, 0, 0, "", ("1.2.3.4", 0))]), \
+         patch.object(urllib.request, "urlopen", return_value=LowerHeaderResp()):
         assert diagnostics.check_domain_censor("openai.com", secure=True) == -5
 
     cfg = {"inbounds": [{"dest": "127.0.0.1:443", "tls": {"reality": {"server_names": ["example.com:443"]}}}]}
-    with patch.object(diagnostics.os.path, "exists", return_value=True), \
+    with patch.object(os.path, "exists", return_value=True), \
          patch("builtins.open", mock_open(read_data=json.dumps(cfg))):
         assert diagnostics.get_reality_sni() == "example.com"
 
@@ -724,8 +736,6 @@ def test_diagnostics_stage4_hardening():
 
 def test_ensure_packages_maps_iputils_ping_to_ping_binary():
     app = diagnostic_app()
-    with patch.object(diagnostics.shutil, "which", return_value="/bin/ping") as mock_which:
+    with patch.object(shutil, "which", return_value="/bin/ping") as mock_which:
         assert diagnostics.ensure_packages(["iputils-ping"], app) is True
     mock_which.assert_called_once_with("ping")
-
-

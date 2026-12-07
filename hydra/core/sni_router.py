@@ -68,10 +68,6 @@ _UDP_SOURCE_RELAY_PORTS = {
     "naive": 21443,
     "trusttunnel": 21445,
 }
-_SOURCE_PRESERVED_BACKENDS = frozenset({"naive", "anytls", "trusttunnel", "shadowtls"})
-# Non-local loopback source binding is disabled on supported production kernels.
-# Runtime rollback remains in place to clean up hosts that used the experiment.
-SOURCE_PRESERVATION_ENABLED = False
 
 
 @dataclass(frozen=True)
@@ -80,9 +76,7 @@ class RuntimeBackup:
 
     config: bytes | None
     caddy_unit: bytes | None
-    source_unit: bytes | None
     relay_unit: bytes | None
-    source_transparency: bool
 
 
 @dataclass(frozen=True)
@@ -114,8 +108,6 @@ def _render_settings() -> _rendering.RenderSettings:
         decoy_ports=_DECOY_HTTP_PORTS,
         relay_ports=_SOURCE_RELAY_PORTS,
         udp_relay_ports=_UDP_SOURCE_RELAY_PORTS,
-        preserved_backends=_SOURCE_PRESERVED_BACKENDS,
-        source_preservation_enabled=SOURCE_PRESERVATION_ENABLED,
         decoy_log=str(DECOY_LOG),
         trusttunnel_log=str(TRUSTTUNNEL_LOG),
         vless_cdn_decoy_log=str(VLESS_CDN_DECOY_LOG),
@@ -126,13 +118,10 @@ def _render_settings() -> _rendering.RenderSettings:
 def _proxy_handler(
     address: str,
     *,
-    preserve_source: bool = False,
     proxy_protocol: bool = False,
 ) -> dict:
     return _rendering.proxy_handler(
         address,
-        source_preservation_enabled=SOURCE_PRESERVATION_ENABLED,
-        preserve_source=preserve_source,
         proxy_protocol=proxy_protocol,
     )
 
@@ -198,24 +187,6 @@ def _generate_config(backends: list[dict], state: AppState) -> dict:
         quic_owner=get_quic_owner,
         proxy_factory=_proxy_handler,
         listener_wrappers=_decoy_listener_wrappers,
-    )
-
-
-def _has_source_preservation(config: object) -> bool:
-    return _planning.has_source_preservation(config)
-
-
-def _source_preservation_ports(
-    backends: list[dict],
-    quic_owner: str | None,
-) -> tuple[set[int], set[int]]:
-    return _planning.source_preservation_ports(
-        backends,
-        quic_owner,
-        enabled=SOURCE_PRESERVATION_ENABLED,
-        internal_ports=_INTERNAL_PORTS,
-        decoy_ports=_DECOY_HTTP_PORTS,
-        preserved_backends=_SOURCE_PRESERVED_BACKENDS,
     )
 
 
@@ -492,39 +463,6 @@ def probe_tls_route(
     return True, ""
 
 
-def _install_source_service(tcp_ports: set[int], udp_ports: set[int]) -> None:
-    """Install the oneshot policy-routing unit used by transparent sockets."""
-    root = _project_root()
-    tcp = ",".join(str(port) for port in sorted(tcp_ports))
-    udp = ",".join(str(port) for port in sorted(udp_ports))
-    interpreter = python_executable(root)
-    unit = f"""[Unit]
-Description=Hydra Caddy source-address reply routing
-After=network-online.target
-Before={SERVICE_NAME}.service
-
-[Service]
-Type=oneshot
-WorkingDirectory={root}
-Environment=PYTHONPATH={root}
-ExecStart={interpreter} -m hydra.core.source_transparency apply --tcp {tcp} --udp {udp}
-ExecStop={interpreter} -m hydra.core.source_transparency clear
-RemainAfterExit=yes
-
-[Install]
-WantedBy=multi-user.target
-"""
-    SOURCE_SERVICE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SOURCE_SERVICE_FILE.write_text(unit, encoding="utf-8")
-    HOST.run(["systemctl", "daemon-reload"], capture_output=True)
-    result = HOST.run(
-        ["systemctl", "enable", SOURCE_SERVICE_NAME],
-        capture_output=True,
-    )
-    if result.returncode != 0:
-        raise RuntimeError("cannot enable persistent Caddy source routing")
-
-
 def _remove_source_service() -> None:
     """Disable and remove the transparent-source routing unit."""
     HOST.run(
@@ -615,19 +553,16 @@ def _restore_unit_file(path: Path, content: bytes | None) -> None:
 
 def _install_service(
     *,
-    source_required: bool = False,
     relay_required: bool = False,
 ) -> bool:
     """Render and install the Caddy L4 systemd unit."""
-    source_after = f" {SOURCE_SERVICE_NAME}.service" if source_required else ""
-    source_requires = f"Requires={SOURCE_SERVICE_NAME}.service\n" if source_required else ""
     relay_after = f" {RELAY_SERVICE_NAME}.service" if relay_required else ""
     relay_requires = f"Requires={RELAY_SERVICE_NAME}.service\n" if relay_required else ""
     unit = f"""[Unit]
 Description=Caddy L4 (TLS multiplexer + decoy)
-After=network-online.target sing-box.service{source_after}{relay_after}
+After=network-online.target sing-box.service{relay_after}
 Wants=network-online.target
-{source_requires}{relay_requires}
+{relay_requires}
 
 [Service]
 Type=notify
@@ -722,17 +657,10 @@ def _restore_routing_units(backup: RuntimeBackup) -> None:
     from hydra.core import source_transparency
 
     _restore_unit_file(SERVICE_FILE, backup.caddy_unit)
-    _restore_unit_file(SOURCE_SERVICE_FILE, backup.source_unit)
     _restore_unit_file(RELAY_SERVICE_FILE, backup.relay_unit)
     HOST.run(["systemctl", "daemon-reload"], capture_output=True)
-    if backup.source_transparency:
-        HOST.run(
-            ["systemctl", "restart", SOURCE_SERVICE_NAME],
-            capture_output=True,
-        )
-    else:
-        _remove_source_service()
-        source_transparency.clear()
+    _remove_source_service()
+    source_transparency.clear()
     if backup.relay_unit is None:
         _remove_relay_service()
     else:
@@ -787,15 +715,8 @@ def _validate_pending(state: AppState, pending: Path) -> ValidationOutcome:
         str(pending),
     ]
     result = HOST.run(command, capture_output=True, text=True)
-    upgraded = False
-    output = f"{result.stderr}\n{result.stdout}"
-    if result.returncode != 0 and "local_address" in output:
-        print("  Updating Caddy L4 for source-address preservation...")
-        upgraded = install(state=state, force=True)
-        if upgraded:
-            result = HOST.run(command, capture_output=True, text=True)
     detail = str(result.stderr or result.stdout or "")
-    return ValidationOutcome(result.returncode == 0, upgraded, detail)
+    return ValidationOutcome(result.returncode == 0, False, detail)
 
 
 def _read_optional(path: Path) -> bytes | None:
@@ -803,19 +724,10 @@ def _read_optional(path: Path) -> bytes | None:
 
 
 def _capture_backup() -> RuntimeBackup:
-    config = _read_optional(CADDY_CFG)
-    source_transparency = False
-    if config is not None:
-        try:
-            source_transparency = _has_source_preservation(json.loads(config))
-        except (TypeError, ValueError):
-            pass
     return RuntimeBackup(
-        config=config,
+        config=_read_optional(CADDY_CFG),
         caddy_unit=_read_optional(SERVICE_FILE),
-        source_unit=_read_optional(SOURCE_SERVICE_FILE),
         relay_unit=_read_optional(RELAY_SERVICE_FILE),
-        source_transparency=source_transparency,
     )
 
 
@@ -826,21 +738,15 @@ def _apply_routing(
 ) -> None:
     from hydra.core import source_transparency
 
-    tcp_ports, udp_ports = _source_preservation_ports(backends, quic_owner)
     relay_routes = _relay_routes(backends, state)
     udp_relay_routes = _udp_relay_routes(backends, state)
-    if tcp_ports or udp_ports:
-        source_transparency.apply(tcp_ports, udp_ports)
-        _install_source_service(tcp_ports, udp_ports)
-    else:
-        _remove_source_service()
-        source_transparency.clear()
+    _remove_source_service()
+    source_transparency.clear()
     if relay_routes or udp_relay_routes:
         _install_relay_service(relay_routes, udp_relay_routes)
     else:
         _remove_relay_service()
     if not _install_service(
-        source_required=bool(tcp_ports or udp_ports),
         relay_required=bool(relay_routes or udp_relay_routes),
     ):
         raise RuntimeError("cannot install Caddy L4 systemd unit")

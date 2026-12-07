@@ -37,8 +37,6 @@ class RenderSettings:
     decoy_ports: Mapping[str, int]
     relay_ports: Mapping[str, int]
     udp_relay_ports: Mapping[str, int]
-    preserved_backends: frozenset[str]
-    source_preservation_enabled: bool
     decoy_log: str
     trusttunnel_log: str
     vless_cdn_decoy_log: str
@@ -48,17 +46,12 @@ class RenderSettings:
 def proxy_handler(
     address: str,
     *,
-    source_preservation_enabled: bool,
-    preserve_source: bool = False,
     proxy_protocol: bool = False,
 ) -> dict[str, Any]:
     """Build a Caddy L4 proxy handler."""
-    upstream: dict[str, Any] = {"dial": [address]}
-    if preserve_source and source_preservation_enabled:
-        upstream["local_address"] = ["{l4.conn.remote_addr}"]
     handler: dict[str, Any] = {
         "handler": "proxy",
-        "upstreams": [upstream],
+        "upstreams": [{"dial": [address]}],
     }
     if proxy_protocol:
         handler["proxy_protocol"] = "v2"
@@ -708,7 +701,6 @@ def _quic_server(
                 "handle": [
                     proxy_factory(
                         f"udp/127.0.0.1:{target_port}",
-                        preserve_source=(backend["name"] in settings.preserved_backends),
                         proxy_protocol=udp_relay_enabled,
                     ),
                 ],

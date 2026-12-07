@@ -432,43 +432,6 @@ def _dynamic_backend(
     return backend
 
 
-def has_source_preservation(config: object) -> bool:
-    """Inspect a rendered document without touching the filesystem."""
-    if isinstance(config, dict):
-        if config.get("local_address") == ["{l4.conn.remote_addr}"]:
-            return True
-        return any(has_source_preservation(value) for value in config.values())
-    if isinstance(config, list):
-        return any(has_source_preservation(value) for value in config)
-    return False
-
-
-def source_preservation_ports(
-    backends: list[dict[str, Any]],
-    quic_owner: str | None,
-    *,
-    enabled: bool,
-    internal_ports: Mapping[str, int],
-    decoy_ports: Mapping[str, int],
-    preserved_backends: frozenset[str],
-) -> tuple[set[int], set[int]]:
-    """Plan transparent-source routing ports."""
-    if not enabled:
-        return set(), set()
-    tcp_ports: set[int] = set()
-    udp_ports: set[int] = set()
-    names = {str(backend["name"]) for backend in backends}
-    if "naive" in names:
-        tcp_ports.add(internal_ports["naive"])
-    if "anytls" in names:
-        tcp_ports.update((internal_ports["anytls"], decoy_ports["anytls"]))
-    if "trusttunnel" in names:
-        tcp_ports.add(decoy_ports["trusttunnel"])
-    if quic_owner in preserved_backends:
-        udp_ports.add(internal_ports[quic_owner])
-    return tcp_ports, udp_ports
-
-
 def relay_routes(
     backends: list[dict[str, Any]],
     state: AppState,
