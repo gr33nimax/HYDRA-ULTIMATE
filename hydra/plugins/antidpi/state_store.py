@@ -59,17 +59,26 @@ def lock_state_file(path: Path) -> Iterator[None]:
         return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.with_suffix(".lock").open("w", encoding="utf-8") as lock_file:
-            fcntl.flock(lock_file, fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                try:
-                    fcntl.flock(lock_file, fcntl.LOCK_UN)
-                except OSError:
-                    pass
+        lock_file = path.with_suffix(".lock").open("w", encoding="utf-8")
     except OSError as exc:
         raise RuntimeError(f"could not lock AntiDPI state: {exc}") from exc
+    try:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise RuntimeError(f"could not lock AntiDPI state: {exc}") from exc
+        try:
+            yield
+        finally:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        try:
+            lock_file.close()
+        except OSError:
+            pass
 
 
 class AntiDPIStateStore:

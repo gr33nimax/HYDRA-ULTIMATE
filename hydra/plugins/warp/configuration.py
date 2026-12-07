@@ -57,6 +57,8 @@ def read_custom_profiles(
 ) -> list[tuple[str, ParsedProfile]]:
     profiles = []
     for path in sorted(profiles_dir.glob("*.conf")):
+        if path.is_symlink() or not path.is_file():
+            continue
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", path.stem):
             continue
         try:
@@ -85,13 +87,23 @@ def _addresses(
 
 def _amnezia_parameters(interface: dict[str, str]) -> dict[str, object]:
     result: dict[str, object] = {}
-    integer_keys = ("s1", "s2", "s3", "s4", "jc", "jmin", "jmax", "h1", "h2", "h3", "h4")
+    integer_keys = ("s1", "s2", "s3", "s4", "jc", "jmin", "jmax")
     for key in integer_keys:
         if key in interface:
             try:
                 result[key] = int(interface[key])
             except ValueError:
                 pass
+    for key in ("h1", "h2", "h3", "h4"):
+        if key not in interface:
+            continue
+        raw = interface[key].strip()
+        if not raw:
+            continue
+        if re.fullmatch(r"\d+", raw):
+            result[key] = int(raw)
+        elif re.fullmatch(r"\d+-\d+", raw):
+            result[key] = raw
     for key in ("i1", "i2", "i3", "i4", "i5"):
         if key in interface and interface[key].strip():
             result[key] = interface[key].strip()
@@ -122,36 +134,34 @@ def render_custom_profile(
         mtu = int(parsed["interface"].get("mtu", 1280))
     except ValueError:
         return None
-    allowed_ips = [
-        value.strip()
-        for value in parsed["peer"].get("allowedips", "0.0.0.0/0, ::/0").split(",")
-        if validate_ip(value.strip())
-    ]
+    allowed_ips = _addresses(
+        parsed["peer"].get("allowedips", "0.0.0.0/0, ::/0"),
+        validate_ip=validate_ip,
+    )
     if not addresses or not allowed_ips or not 576 <= mtu <= 65535:
         return None
 
     tag = f"warp_{name}"
+    peer_entry: dict[str, object] = {
+        "address": server_ip,
+        "port": port,
+        "public_key": parsed["peer"].get("publickey", ""),
+        "allowed_ips": allowed_ips,
+    }
+    psk = parsed["peer"].get("presharedkey", "").strip()
+    if psk:
+        peer_entry["pre_shared_key"] = psk
     endpoint = {
         "type": "wireguard",
         "tag": f"{tag}_ep",
         "address": addresses,
         "private_key": parsed["interface"].get("privatekey", ""),
         "mtu": mtu,
-        "peers": [
-            {
-                "address": server_ip,
-                "port": port,
-                "public_key": parsed["peer"].get("publickey", ""),
-                "allowed_ips": allowed_ips,
-            }
-        ],
+        "peers": [peer_entry],
     }
-    interface = parsed["interface"]
-    amnezia_keys = ("s1", "s2", "jc", "jmin", "jmax", "h1", "h2", "h3", "h4")
-    if any(key in interface for key in amnezia_keys):
-        amnezia = _amnezia_parameters(interface)
-        if amnezia:
-            endpoint["amnezia"] = amnezia
+    amnezia = _amnezia_parameters(parsed["interface"])
+    if amnezia:
+        endpoint["amnezia"] = amnezia
     outbound = {"type": "selector", "tag": tag, "outbounds": [f"{tag}_ep"]}
     return endpoint, outbound
 
@@ -176,7 +186,8 @@ def load_external_rules(cache: Path) -> dict:
     if not cache.exists():
         return {}
     try:
-        return json.loads(cache.read_text(encoding="utf-8"))
+        data = json.loads(cache.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 

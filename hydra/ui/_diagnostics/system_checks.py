@@ -1,6 +1,7 @@
 """System, package and command helpers for diagnostics."""
 from __future__ import annotations
 
+import contextvars
 import re
 import shlex
 import sys
@@ -103,49 +104,71 @@ def run_with_spinner(
         text=True,
     )
 
+    output_holder: list[str] = []
+    error_holder: list[BaseException] = []
+
+    def reader() -> None:
+        try:
+            stdout, _ = process.communicate()
+            output_holder.append(stdout or "")
+        except BaseException as exc:
+            error_holder.append(exc)
+
+    reader_thread = threading.Thread(target=reader, daemon=True)
+    reader_thread.start()
+
     spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     idx = 0
     deadline = operations.monotonic() + DEFAULT_TIMEOUT
     try:
-        while process.poll() is None:
+        while reader_thread.is_alive() or process.poll() is None:
             if operations.monotonic() >= deadline:
                 process.kill()
                 process.wait()
+                reader_thread.join(timeout=1.0)
                 raise TimeoutError(f"Команда превысила таймаут {DEFAULT_TIMEOUT} секунд")
             sys.stdout.write(f"\r  {CYAN}[{spinner[idx]}]{NC} {title_text}...")
             sys.stdout.flush()
             idx = (idx + 1) % len(spinner)
-            operations.sleep(0.1)
+            reader_thread.join(timeout=0.1)
+            if not reader_thread.is_alive() and process.poll() is not None:
+                break
+            if reader_thread.is_alive():
+                operations.sleep(0.0)
     except KeyboardInterrupt:
         process.terminate()
         process.wait()
+        reader_thread.join(timeout=1.0)
         sys.stdout.write(f"\r  {RED}✗{NC} {title_text}: выполнение прервано.\n")
         sys.stdout.flush()
         raise KeyboardInterrupt
 
-    stdout, _ = process.communicate()
+    reader_thread.join(timeout=1.0)
     sys.stdout.write("\r" + " " * 80 + "\r")  # Очистка строки
     sys.stdout.flush()
 
+    if error_holder:
+        raise error_holder[0]
     if process.returncode != 0:
         raise Exception(f"Команда завершилась с ошибкой ({process.returncode})")
 
-    return stdout
+    return output_holder[0] if output_holder else ""
 
 
 def run_function_with_spinner(title_text: str, func, *args, **kwargs):
     """Запускает Python-функцию в фоновом потоке и показывает красивый спиннер в TUI."""
     operations = current_diagnostic_operations()
     result = []
-    error_container = []
+    error_container: list[BaseException] = []
 
     def target():
         try:
             result.append(func(*args, **kwargs))
-        except Exception as e:
+        except BaseException as e:
             error_container.append(e)
 
-    t = threading.Thread(target=target)
+    ctx = contextvars.copy_context()
+    t = threading.Thread(target=ctx.run, args=(target,), daemon=True)
     t.start()
 
     spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
@@ -161,6 +184,7 @@ def run_function_with_spinner(title_text: str, func, *args, **kwargs):
         sys.stdout.flush()
         raise KeyboardInterrupt
 
+    t.join()
     sys.stdout.write("\r" + " " * 80 + "\r")  # Очистка строки
     sys.stdout.flush()
 
@@ -227,7 +251,7 @@ def run_streaming_cmd(
             visible_w = len(plain)
 
             if visible_w > 76:
-                padded_line = line_val[:76]
+                padded_line = plain[:76]
             else:
                 padded_line = line_val + " " * (76 - visible_w)
 
@@ -242,10 +266,13 @@ def run_streaming_cmd(
         print(f"\n  {RED}[!] Выполнение прервано.{NC}")
         raise KeyboardInterrupt
 
-    process.wait(timeout=DEFAULT_TIMEOUT)
+    returncode = process.wait(timeout=DEFAULT_TIMEOUT)
     print(f"  {CYAN}╚{'═' * 76}╝{NC}")
     print()
-    success("Тест завершен.")
+    if returncode != 0:
+        error(f"Команда завершилась с ошибкой ({returncode}).")
+    else:
+        success("Тест завершен.")
 
 
 def run_direct_cmd(

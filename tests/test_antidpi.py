@@ -433,3 +433,26 @@ def test_reconciliation_keeps_the_underlying_step_cause(wired):
 
     assert "INPUT rules" in plugin.last_error
     assert "Can't open socket to ipset" in plugin.last_error
+
+
+def test_lock_state_file_does_not_mask_caller_oserror(tmp_path):
+    from hydra.plugins.antidpi.state_store import lock_state_file
+
+    with pytest.raises(FileNotFoundError, match="inner-missing"):
+        with lock_state_file(tmp_path / "antidpi.json"):
+            raise FileNotFoundError("inner-missing")
+
+
+def test_unban_strips_whitespace_and_selftest_targets_handles_none_snell(wired):
+    from hydra.core.state import User
+    from hydra.plugins.antidpi.selftest_targets import targets
+
+    _state_file, runner = wired
+    plugin = AntiDPIPlugin()
+    plugin.manual_ban("198.51.100.77", source="tui")
+    runner.reset_mock()
+    assert plugin.unban(" 198.51.100.77 ") is True
+
+    state = AppState(users=[User(email="u@x", uuid="u", credentials={"snell": None})])
+    assert targets(state, "snell", effective_port=lambda *_a: 0) == []
+

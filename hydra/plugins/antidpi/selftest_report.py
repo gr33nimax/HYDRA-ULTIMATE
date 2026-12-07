@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import re
 import tarfile
@@ -14,6 +15,7 @@ from pathlib import Path
 from hydra.core.state_models import AppState
 from hydra.plugins.antidpi.adapters import decode_log_message, parse_protocol_line
 from hydra.plugins.antidpi.normalization import normalize_decoy_record
+from hydra.utils.commands import CommandError
 
 
 def environment(
@@ -32,26 +34,32 @@ def environment(
     )
     services = {}
     for unit in units:
-        result = host.run(
-            ["systemctl", "is-active", unit],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        services[unit] = result.stdout.strip() or "unknown"
+        try:
+            result = host.run(
+                ["systemctl", "is-active", unit],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            services[unit] = result.stdout.strip() or "unknown"
+        except (OSError, CommandError):
+            services[unit] = "unknown"
     binaries = {}
     for name in ("sing-box", "awg", "caddy-l4", "caddy-naive"):
         executable = host.which(name)
         if not executable:
             continue
-        result = host.run(
-            [executable, "version"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        output = (result.stdout or result.stderr or "").strip().splitlines()
-        binaries[name] = " | ".join(output[:3])[:500] if output else "unknown"
+        try:
+            result = host.run(
+                [executable, "version"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            output = (result.stdout or result.stderr or "").strip().splitlines()
+            binaries[name] = " | ".join(output[:3])[:500] if output else "unknown"
+        except (OSError, CommandError):
+            binaries[name] = "unknown"
     return {
         "hydra_version": version,
         "kernel": platform.release(),
@@ -115,13 +123,16 @@ def journal(
         commands.append([*base, "-k"])
     records = []
     for journal_command in commands:
-        result = host.run(
-            journal_command,
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
+        try:
+            result = host.run(
+                journal_command,
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+        except (OSError, CommandError):
+            continue
         for line in result.stdout.splitlines():
             try:
                 record = json.loads(line)
@@ -316,11 +327,14 @@ def log_filter_matches(
 
 def archive_path(output: str | None, *, kind: str, stamp: str) -> Path:
     """Resolve where a diagnostic bundle is written, creating its parent."""
-    archive = Path(output) if output else Path(f"/tmp/hydra-antidpi-{kind}-{stamp}.tar.gz")
-    if archive.is_dir():
-        archive = archive / f"hydra-antidpi-{kind}-{stamp}.tar.gz"
-    archive.parent.mkdir(parents=True, exist_ok=True)
-    return archive
+    if output:
+        archive = Path(output)
+        if archive.is_dir():
+            archive = archive / f"hydra-antidpi-{kind}-{stamp}.tar.gz"
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        return archive
+    private_dir = Path(tempfile.mkdtemp(prefix=f"hydra-antidpi-{kind}-"))
+    return private_dir / f"hydra-antidpi-{kind}-{stamp}.tar.gz"
 
 
 def write_selftest_archive(
@@ -331,6 +345,7 @@ def write_selftest_archive(
     redact: Callable[[str], str],
     full: bool,
 ) -> None:
+    archive.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
         prefix="hydra-antidpi-selftest-",
     ) as temp_name:
@@ -358,9 +373,16 @@ def write_selftest_archive(
             encoding="utf-8",
         )
         _write_raw_selftest(root, raw, redact)
-        with tarfile.open(archive, "w:gz") as bundle:
-            bundle.add(root, arcname=root.name)
-    archive.chmod(0o600)
+        fd, tmp_name = tempfile.mkstemp(prefix=".selftest-", suffix=".tar.gz", dir=str(archive.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            os.close(fd)
+            tmp_path.chmod(0o600)
+            with tarfile.open(tmp_path, "w:gz") as bundle:
+                bundle.add(root, arcname=root.name)
+            tmp_path.replace(archive)
+        finally:
+            tmp_path.unlink(missing_ok=True)
 
 
 def _write_raw_selftest(

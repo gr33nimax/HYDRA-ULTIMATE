@@ -145,7 +145,7 @@ class WarpPlugin(masque_scan.MasqueScannerActions, WarpMaintenanceMixin, BasePlu
         return PluginStatus(
             installed=installed,
             enabled=enabled,
-            running=enabled and is_running(),
+            running=installed and enabled and is_running(),
         )
 
     def preload_external_rules(self) -> tuple[bool, str]:

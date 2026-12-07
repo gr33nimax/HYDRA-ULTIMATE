@@ -55,20 +55,39 @@ def remove_legacy_install(paths: tuple[Path, ...]) -> list[str]:
     return removed
 
 
+_AMNEZIA_KEYS = {"jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5"}
+
+
 def manager_observation(
     profiles_dir: Path,
 ) -> dict[str, object]:
     profiles_dir.mkdir(parents=True, exist_ok=True)
     profiles: list[dict[str, object]] = []
     for path in sorted(profiles_dir.glob("*.conf")):
+        if path.is_symlink() or not path.is_file():
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", path.stem):
+            continue
         is_amnezia = False
         h4_warning = False
         try:
             content = path.read_text(encoding="utf-8", errors="replace")
-            lowered = content.lower()
-            is_amnezia = any(key in lowered for key in ("s1", "s2", "jc", "jmin", "jmax"))
-            match = re.search(r"H4\s*=\s*(\d+)", content, re.IGNORECASE)
-            h4_warning = bool(match and int(match.group(1)) > 255)
+            in_interface = False
+            for raw_line in content.splitlines():
+                line = re.sub(r"[#;].*$", "", raw_line).strip()
+                if not line:
+                    continue
+                if line.startswith("[") and line.endswith("]"):
+                    in_interface = line[1:-1].strip().lower() == "interface"
+                    continue
+                if not in_interface or "=" not in line:
+                    continue
+                key, value = (part.strip() for part in line.split("=", 1))
+                key_l = key.lower()
+                if key_l in _AMNEZIA_KEYS:
+                    is_amnezia = True
+                if key_l == "h4" and value.isdigit() and int(value) > 255:
+                    h4_warning = True
         except Exception:
             pass
         profiles.append(

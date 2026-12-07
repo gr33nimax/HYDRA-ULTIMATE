@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import ipaddress
 import json
 from collections.abc import Callable
 
@@ -46,11 +47,14 @@ def _ip_details(ip: str) -> dict[str, str]:
     if not ip or ip == _UNKNOWN:
         return details
     try:
+        validated = str(ipaddress.ip_address(ip.strip()))
         response = current_diagnostic_operations().request(
-            f"http://ip-api.com/json/{ip}",
+            f"http://ip-api.com/json/{validated}",
             headers=_DETAIL_HEADERS,
             timeout=2.0,
         )
+        if response.error_kind:
+            return details
         payload = json.loads(response.text())
         if payload.get("status") != "success":
             return details
@@ -69,6 +73,13 @@ def _ip_details(ip: str) -> dict[str, str]:
     return details
 
 
+def _safe_future_result(future: concurrent.futures.Future[str], fallback: str) -> str:
+    try:
+        return future.result()
+    except Exception:
+        return fallback
+
+
 def _parallel_results(
     services: tuple[str, ...],
     lookup: Callable[[str, int], str],
@@ -80,11 +91,11 @@ def _parallel_results(
         v4_futures = {executor.submit(lookup, name, 4): name for name in services}
         v6_futures = {executor.submit(lookup, name, 6): name for name in services}
         v4 = {
-            v4_futures[future]: future.result()
+            v4_futures[future]: _safe_future_result(future, fallback)
             for future in concurrent.futures.as_completed(v4_futures)
         }
         v6 = {
-            v6_futures[future]: future.result()
+            v6_futures[future]: _safe_future_result(future, fallback)
             for future in concurrent.futures.as_completed(v6_futures)
         }
     return [

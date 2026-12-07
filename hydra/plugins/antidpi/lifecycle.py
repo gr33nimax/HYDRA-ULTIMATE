@@ -61,15 +61,29 @@ class AntiDPILifecycleMixin:
         self._runtime().install_dependencies(missing)
 
     def uninstall(self) -> bool:
-        self._command(["systemctl", "disable", "--now", "hydra-antidpi"])
-        ok = self._remove_obsolete_telemetry()
+        ok = True
+        disabled = self._command(["systemctl", "disable", "--now", "hydra-antidpi"], text=True)
+        if getattr(disabled, "returncode", 1) != 0:
+            detail = str(getattr(disabled, "stderr", "") or getattr(disabled, "stdout", "") or "").lower()
+            if not any(msg in detail for msg in ("not loaded", "does not exist", "no such file", "not found")):
+                self._fail(self._result_error(disabled, "systemctl disable hydra-antidpi"))
+                ok = False
+        ok = self._remove_obsolete_telemetry() and ok
         ok = self._remove_rules() and ok
         for name in (SET_V4, SET_V6):
-            self._command(["ipset", "flush", name])
-            self._command(["ipset", "destroy", name])
+            for op in ("flush", "destroy"):
+                res = self._command(["ipset", op, name], text=True)
+                if getattr(res, "returncode", 1) != 0:
+                    detail = str(getattr(res, "stderr", "") or getattr(res, "stdout", "") or "").lower()
+                    if "does not exist" not in detail:
+                        self._fail(self._result_error(res, f"ipset {op} {name}"))
+                        ok = False
         paths = self._runtime_paths()
+        had_service = paths.service.exists()
         for path in (paths.script, paths.service, paths.state):
             path.unlink(missing_ok=True)
+        if had_service:
+            self._command(["systemctl", "daemon-reload"], text=True)
         return ok
 
     def _restore_bans(self) -> bool:

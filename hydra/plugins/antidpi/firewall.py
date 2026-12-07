@@ -114,16 +114,28 @@ class FirewallAdapter:
                 "DROP",
             ]
             for _ in range(32):
-                if getattr(self.run(check), "returncode", 1) != 0:
+                checked = self.run(check, text=True)
+                rc = getattr(checked, "returncode", 1)
+                if rc != 0:
+                    detail = str(
+                        getattr(checked, "stderr", "") or getattr(checked, "stdout", "") or "",
+                    ).lower()
+                    if rc != 1 or any(
+                        token in detail
+                        for token in (
+                            "permission denied",
+                            "operation not permitted",
+                            "cap_net_raw",
+                            "could not acquire",
+                            "another app is currently holding",
+                        )
+                    ):
+                        self.fail(self.result_error(checked, f"проверка правила {binary} для {name}"))
+                        ok = False
                     break
-                if (
-                    getattr(
-                        self.run([binary, "-D", *check[2:]]),
-                        "returncode",
-                        1,
-                    )
-                    != 0
-                ):
+                deleted = self.run([binary, "-D", *check[2:]], text=True)
+                if getattr(deleted, "returncode", 1) != 0:
+                    self.fail(self.result_error(deleted, f"удаление правила {binary} для {name}"))
                     ok = False
                     break
         return ok
@@ -136,7 +148,11 @@ class FirewallAdapter:
         """
         ok = True
         for binary in ("iptables", "ip6tables"):
-            for spec in self._obsolete_input_rules(binary):
+            specs = self._obsolete_input_rules(binary)
+            if specs is None:
+                ok = False
+                specs = []
+            for spec in specs:
                 for _ in range(32):
                     if (
                         getattr(
@@ -158,7 +174,7 @@ class FirewallAdapter:
                         ok = False
                         break
             self.run([binary, "-F", OBSOLETE_UDP_PROBE_CHAIN])
-            result = self.run([binary, "-X", OBSOLETE_UDP_PROBE_CHAIN])
+            result = self.run([binary, "-X", OBSOLETE_UDP_PROBE_CHAIN], text=True)
             if getattr(result, "returncode", 1) != 0:
                 detail = str(
                     getattr(result, "stderr", "") or getattr(result, "stdout", "") or "",
@@ -167,11 +183,11 @@ class FirewallAdapter:
                     ok = False
         return ok
 
-    def _obsolete_input_rules(self, binary: str) -> list[list[str]]:
+    def _obsolete_input_rules(self, binary: str) -> list[list[str]] | None:
         """Return INPUT rule specs whose markers belong to obsolete telemetry."""
         result = self.run([binary, "-S", "INPUT"], text=True)
         if getattr(result, "returncode", 1) != 0:
-            return []
+            return None
         markers = (*OBSOLETE_RULE_COMMENTS, *OBSOLETE_LOG_PREFIXES)
         specs: list[list[str]] = []
         for line in str(getattr(result, "stdout", "") or "").splitlines():
@@ -223,4 +239,5 @@ class FirewallAdapter:
         return getattr(self.run(command), "returncode", 1) == 0
 
     def _obsolete_telemetry_absent(self, binary: str) -> bool:
-        return not self._obsolete_input_rules(binary)
+        specs = self._obsolete_input_rules(binary)
+        return specs is not None and not specs

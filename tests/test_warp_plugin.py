@@ -584,3 +584,40 @@ def test_wireguard_parser_preserves_repeated_ipv4_and_ipv6_lines():
     assert parsed is not None
     assert parsed["interface"]["address"] == "172.16.0.2/32, 2606:4700:110::2/128"
     assert parsed["peer"]["allowedips"] == "0.0.0.0/0, ::/0"
+
+
+def test_warp_stage4_hardening(tmp_path):
+    from hydra.plugins.warp import configuration as warp_cfg, rules as warp_rules
+
+    assert parsing.is_valid_domain("192.168.1.999") is False
+    assert parsing.parse_endpoint("2001:db8::1") is None
+
+    parsed = parsing.parse_wg_conf(
+        "[ Interface ]\nPrivateKey = priv\nAddress = 10.0.0.2/32\nH1 = 1000-2000\nI1 = <b 0x1234>\n"
+        "[Peer]\nPublicKey = pub\nPresharedKey = psk123\nEndpoint = 1.2.3.4:2408\nAllowedIPs = 10.0.0.1\n"
+    )
+    assert parsed is not None
+    rendered = warp_cfg.render_custom_profile(
+        "test", parsed, parse_endpoint=parsing.parse_endpoint, validate_ip=parsing.is_ip_or_cidr, resolve_host=lambda h: h
+    )
+    assert rendered is not None
+    endpoint, _outbound = rendered
+    assert endpoint["peers"][0]["allowed_ips"] == ["10.0.0.1/32"]
+    assert endpoint["peers"][0]["pre_shared_key"] == "psk123"
+    assert endpoint["amnezia"] == {"h1": "1000-2000", "i1": "<b 0x1234>"}
+
+    _dl, errors = warp_rules.download_rule_lists(
+        ["evil"],
+        {"evil": {"name": "evil", "url": "file:///etc/passwd"}},
+        validate_ip=parsing.is_ip_or_cidr,
+        validate_domain=parsing.is_valid_domain,
+    )
+    assert errors and "схема" in errors[0]
+
+    profiles_dir = tmp_path / "profiles"
+    profiles_dir.mkdir()
+    (profiles_dir / "plain.conf").write_text("[Interface]\nPrivateKey = AAs1JcKey==\n# H4 = 300\n", encoding="utf-8")
+    with patch("hydra.plugins.warp.plugin.WARP_PROFILES_DIR", profiles_dir):
+        obs = WarpPlugin.manager_observation()
+    assert obs["profiles"] == [{"name": "plain", "is_amnezia": False, "h4_warning": False}]
+

@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 from typing import Any, Callable
+import urllib.parse
 import urllib.request
 
 from hydra.plugins.context import PluginStateAccess
@@ -35,6 +37,9 @@ def parse_rule_list(
         line = raw_line.strip()
         if not line or line.startswith(("#", "//", ";")):
             continue
+        line = re.split(r"\s+(?:#|//|;)", line, maxsplit=1)[0].strip()
+        if not line:
+            continue
         for token in line.split():
             token = token.strip()
             if validate_ip(token):
@@ -58,11 +63,17 @@ def download_rule_lists(
             errors.append(f"Неизвестный источник: {key}")
             continue
         item = catalog[key]
-        raw_urls = item.get("urls")
-        url_list = raw_urls.splitlines() if raw_urls else [item["url"]]
         try:
+            raw_urls = item.get("urls")
+            url_list = [u.strip() for u in raw_urls.splitlines() if u.strip()] if raw_urls else [item.get("url", "")]
+            url_list = [u for u in url_list if u]
+            if not url_list:
+                raise ValueError("пустой URL источника")
             chunks = []
             for source_url in url_list:
+                scheme = urllib.parse.urlsplit(source_url).scheme.lower()
+                if scheme not in {"https", "http"}:
+                    raise ValueError(f"недопустимая схема URL: {scheme or 'empty'}")
                 request = urllib.request.Request(
                     source_url,
                     headers={
@@ -77,7 +88,7 @@ def download_rule_lists(
                 validate_domain=validate_domain,
             )
         except Exception as exc:
-            errors.append(f"{item['name']}: {exc}")
+            errors.append(f"{item.get('name', key)}: {exc}")
     return downloaded, errors
 
 
@@ -86,6 +97,8 @@ def _load_existing_cache(cache: Path) -> dict:
         return {}
     try:
         existing = json.loads(cache.read_text(encoding="utf-8"))
+        if not isinstance(existing, dict):
+            return {}
         if "domains" in existing and not isinstance(existing["domains"], dict):
             return {}
         return existing

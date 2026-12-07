@@ -131,21 +131,25 @@ class AntiDPIDetectorMixin:
 
     def _ban_notice_due(self, store: AntiDPIStateStore, timestamp: float) -> bool:
         """Apply the ban-notice cooldown in its own short transaction."""
-        with self._state_lock():
-            data = store.load()
-            last_notice = _as_float(data.get("last_ban_notification_at", 0))
-            if timestamp - last_notice < BAN_NOTIFICATION_COOLDOWN:
-                data["suppressed_ban_notifications"] = (
-                    _as_int(
-                        data.get("suppressed_ban_notifications", 0),
+        try:
+            with self._state_lock():
+                data = store.load()
+                last_notice = _as_float(data.get("last_ban_notification_at", 0))
+                if timestamp - last_notice < BAN_NOTIFICATION_COOLDOWN:
+                    data["suppressed_ban_notifications"] = (
+                        _as_int(
+                            data.get("suppressed_ban_notifications", 0),
+                        )
+                        + 1
                     )
-                    + 1
-                )
+                    store.save(data)
+                    return False
+                data["last_ban_notification_at"] = timestamp
                 store.save(data)
-                return False
-            data["last_ban_notification_at"] = timestamp
-            store.save(data)
-            return True
+                return True
+        except AntiDPIStateCorruptError as exc:
+            self._fail(str(exc))
+            return False
 
     def _deliver_notices(
         self,

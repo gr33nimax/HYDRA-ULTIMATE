@@ -15,6 +15,7 @@ from hydra.core.host import HOST
 from hydra.core.sni_router import (
     DECOY_LOG,
     TRUSTTUNNEL_LOG,
+    VLESS_CDN_DECOY_LOG,
     get_effective_port,
 )
 from hydra.core.state_models import AppState
@@ -63,6 +64,7 @@ from hydra.plugins.antidpi.selftest_targets import (
 # L4 TLS JSON stream is gone with the observations that consumed it.
 LOG_PATHS = (
     DECOY_LOG,
+    VLESS_CDN_DECOY_LOG,
     TRUSTTUNNEL_LOG,
     NAIVE_ACCESS_LOG,
 )

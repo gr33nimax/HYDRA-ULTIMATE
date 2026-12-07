@@ -116,7 +116,11 @@ def append_singbox(report: DiagnosticReport, app: ApplicationService) -> None:
             )
     except Exception as exc:
         report.fail(f"Sing-Box          проверка недоступна: {exc}")
-    report.item("[INFO]", f"Ошибка применения  {app.apply_error() or 'нет'}")
+    try:
+        apply_err = app.apply_error() or "нет"
+    except Exception as exc:
+        apply_err = f"недоступна: {exc}"
+    report.item("[INFO]", f"Ошибка применения  {apply_err}")
 
 
 def append_services(
@@ -248,7 +252,10 @@ def append_journal(report: DiagnosticReport, app: ApplicationService) -> None:
         ]
         report.item("[OK]", f"Журнал             {len(entries)} событий")
         if entries:
-            _append_latest_event(report, json.loads(entries[-1]))
+            latest = json.loads(entries[-1])
+            if not isinstance(latest, dict):
+                raise ValueError("некорректный формат записи журнала")
+            _append_latest_event(report, latest)
     except FileNotFoundError:
         report.item(
             "[INFO]",

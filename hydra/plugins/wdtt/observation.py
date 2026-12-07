@@ -73,13 +73,13 @@ class WdttObservationMixin:
                 wg_port = int(cfg_data.get('wg_port', self._wdtt_env().default_wg_port))
             except Exception:
                 pass
-        main_password = self._wdtt_env().system_password
+        main_password = ''
         admin_id = ''
         bot_token = ''
         if self._wdtt_env().passwords_file.exists():
             try:
                 pw_data = self._wdtt_env().json_module.loads(self._wdtt_env().passwords_file.read_text())
-                main_password = str(pw_data.get('main_password', self._wdtt_env().system_password))
+                main_password = str(pw_data.get('main_password', ''))
                 admin_id = str(pw_data.get('admin_id', ''))
                 bot_token = str(pw_data.get('bot_token', ''))
             except Exception:
@@ -88,7 +88,15 @@ class WdttObservationMixin:
 
     def status(self, state: PluginStateAccess | None=None) -> PluginStatus:
         runtime = self.observe_runtime()
-        return PluginStatus(installed=runtime.installed, enabled=self._wdtt_env().service_file.exists(), running=runtime.running, port=runtime.dtls_port)
+        env = self._wdtt_env()
+        plugin_state = state.protocols.get(self.meta.name) if state else None
+        if plugin_state is not None:
+            enabled = plugin_state.enabled
+        elif runtime.installed:
+            enabled = env.host.run(['systemctl', 'is-enabled', env.service_name], capture_output=True).returncode == 0
+        else:
+            enabled = False
+        return PluginStatus(installed=runtime.installed, enabled=enabled, running=runtime.running, port=runtime.dtls_port)
 
     def traffic(self, state: PluginStateAccess) -> dict[str, int]:
         return {}

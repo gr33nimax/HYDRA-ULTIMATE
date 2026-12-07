@@ -36,9 +36,11 @@ class WdttBuildMixin:
         tmp = Path(self._wdtt_env().tempfile_module.mkdtemp())
         try:
             archive = tmp / 'master.tar.gz'
-            print(f'  Скачиваю исходники qWDTT...')
-            self._wdtt_env().urllib_module.request.urlretrieve(self._wdtt_env().source_url, str(archive))
-            print(f'  Распаковываю...')
+            print('  Скачиваю исходники qWDTT...')
+            req = self._wdtt_env().urllib_module.request.Request(self._wdtt_env().source_url, headers={'User-Agent': 'HYDRA-WDTT'})
+            with self._wdtt_env().urllib_module.request.urlopen(req, timeout=60) as resp, archive.open('wb') as out:
+                self._wdtt_env().shutil_module.copyfileobj(resp, out)
+            print('  Распаковываю...')
             self._wdtt_env().host.run(['tar', '-xzf', str(archive), '-C', str(tmp)], capture_output=True, check=True, timeout=self._wdtt_env().source_extract_timeout)
             src_dirs = list(tmp.glob('proxy-turn-vk-android-*'))
             if not src_dirs:
@@ -118,21 +120,26 @@ class WdttBuildMixin:
         except Exception:
             version = f'go{required}'
         url = f'{self._wdtt_env().go_dl_url}{version}.linux-{arch}.tar.gz'
-        tarball = Path(f'/tmp/{version}.linux-{arch}.tar.gz')
         print(f'  Скачиваю {version} ({arch})...')
+        tmp_dir = Path(self._wdtt_env().tempfile_module.mkdtemp(prefix='hydra-go-'))
+        tarball = tmp_dir / f'{version}.linux-{arch}.tar.gz'
         try:
-            self._wdtt_env().urllib_module.request.urlretrieve(url, str(tarball))
-        except Exception as e:
-            print(f'  Не удалось скачать Go: {e}')
-            return None
-        go_dir = Path('/usr/local/go')
-        if go_dir.exists():
-            self._wdtt_env().host.run(['rm', '-rf', str(go_dir)], capture_output=True)
-        r = self._wdtt_env().host.run(['tar', '-C', '/usr/local', '-xzf', str(tarball)], capture_output=True)
-        tarball.unlink(missing_ok=True)
-        if r.returncode != 0:
-            print(f'  Не удалось распаковать Go.')
-            return None
+            try:
+                dl_req = self._wdtt_env().urllib_module.request.Request(url, headers={'User-Agent': 'HYDRA-WDTT'})
+                with self._wdtt_env().urllib_module.request.urlopen(dl_req, timeout=120) as resp, tarball.open('wb') as out:
+                    self._wdtt_env().shutil_module.copyfileobj(resp, out)
+            except Exception as e:
+                print(f'  Не удалось скачать Go: {e}')
+                return None
+            go_dir = Path('/usr/local/go')
+            if go_dir.exists():
+                self._wdtt_env().host.run(['rm', '-rf', str(go_dir)], capture_output=True)
+            r = self._wdtt_env().host.run(['tar', '-C', '/usr/local', '-xzf', str(tarball)], capture_output=True)
+            if r.returncode != 0:
+                print('  Не удалось распаковать Go.')
+                return None
+        finally:
+            self._wdtt_env().shutil_module.rmtree(tmp_dir, ignore_errors=True)
         for exe in ('go', 'gofmt'):
             src = go_dir / 'bin' / exe
             dst = Path('/usr/local/bin') / exe

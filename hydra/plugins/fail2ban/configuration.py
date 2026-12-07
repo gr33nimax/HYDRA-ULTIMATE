@@ -23,11 +23,18 @@ def _valid_whitelist(env: Fail2banEnvironment, state: PluginStateAccess | None) 
             candidates.extend(configured)
     else:
         candidates.extend(env.host_ip_addresses())
+    loopback_v4 = env.ipaddress_module.ip_network('127.0.0.0/8')
+    loopback_v6 = env.ipaddress_module.ip_network('::1/128')
     for value in candidates:
         try:
-            normalized = str(env.ipaddress_module.ip_network(str(value), strict=False)) if '/' in str(value) else str(env.ipaddress_module.ip_address(str(value)))
+            raw = str(value)
+            parsed = env.ipaddress_module.ip_network(raw, strict=False) if '/' in raw else env.ipaddress_module.ip_address(raw)
         except ValueError:
             continue
+        candidate_net = parsed if '/' in str(parsed) else env.ipaddress_module.ip_network(parsed)
+        if (candidate_net.version == 4 and candidate_net.subnet_of(loopback_v4)) or (candidate_net.version == 6 and candidate_net.subnet_of(loopback_v6)):
+            continue
+        normalized = str(parsed)
         if normalized not in result:
             result.append(normalized)
     return result
@@ -91,10 +98,18 @@ class Fail2banConfigurationMixin:
     def remove_whitelist(self, *, state: PluginStateAccess, network: str) -> bool:
         """Remove one address or network from desired state."""
         values = self._fail2ban_env().get_protocol(state, 'fail2ban').config.setdefault('whitelist', [])
-        if network not in values:
-            return False
-        values.remove(network)
-        return True
+        ipmod = self._fail2ban_env().ipaddress_module
+        try:
+            target = str(ipmod.ip_network(network, strict=False)) if '/' in network else str(ipmod.ip_address(network))
+        except ValueError:
+            target = network
+        if target in values:
+            values.remove(target)
+            return True
+        if network in values:
+            values.remove(network)
+            return True
+        return False
 
     def reset_jails(self, *, state: PluginStateAccess) -> bool:
         """Drop custom jail overrides; the next apply restores defaults."""

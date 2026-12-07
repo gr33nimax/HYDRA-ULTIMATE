@@ -198,8 +198,8 @@ class WdttPlugin(
         main_password: str = SYSTEM_PASSWORD,
         admin_id: str = "",
         bot_token: str = "",
-    ) -> None:
-        lifecycle._install_service(
+    ) -> bool:
+        return lifecycle._install_service(
             _environment(),
             dtls_port,
             wg_port,

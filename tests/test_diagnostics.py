@@ -671,3 +671,54 @@ def test_diagnostic_infrastructure_scopes_getaddrinfo_patch_without_import_side_
 
     assert std_socket.getaddrinfo is original
 
+
+def test_diagnostics_stage4_hardening():
+    from hydra.ui._diagnostics import censorship_radar, report_sections
+    from hydra.ui._diagnostics.report_sections import DiagnosticReport
+
+    probes = [{"cert": "ok"} for _ in range(32)] + [{"prb_id": 77}]
+    with patch.object(
+        diagnostics.urllib.request,
+        "urlopen",
+        side_effect=[
+            response(b'{"measurements":[42]}'),
+            response(b'{"error":"rate limited"}'),
+            response(json.dumps(probes).encode()),
+            response(b'{"results":[{"id":77,"asn_v4":64500}]}'),
+        ],
+    ), patch.object(diagnostics.time, "sleep"):
+        radar = censorship_radar.run_tspu_radar("203.0.113.2", "cdn.example.com")
+    assert radar["status"] == "success" and radar["blocked"] == 1
+
+    with patch.object(diagnostics.urllib.request, "urlopen", side_effect=OSError("offline")):
+        assert diagnostics.check_custom_service("Steam", 4, False) == "No"
+
+    class LowerHeaderResp:
+        status = 200
+        headers = {"content-type": "Text/HTML; charset=utf-8"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self):
+            return b"Sorry, you have been blocked"
+
+    with patch.object(diagnostics.socket, "getaddrinfo", return_value=[(socket.AF_INET, 0, 0, "", ("1.2.3.4", 0))]), \
+         patch.object(diagnostics.urllib.request, "urlopen", return_value=LowerHeaderResp()):
+        assert diagnostics.check_domain_censor("openai.com", secure=True) == -5
+
+    cfg = {"inbounds": [{"dest": "127.0.0.1:443", "tls": {"reality": {"server_names": ["example.com:443"]}}}]}
+    with patch.object(diagnostics.os.path, "exists", return_value=True), \
+         patch("builtins.open", mock_open(read_data=json.dumps(cfg))):
+        assert diagnostics.get_reality_sni() == "example.com"
+
+    rep = DiagnosticReport("now")
+    app = diagnostic_app()
+    app.admin.read_text_lines.return_value = ["[]"]
+    report_sections.append_journal(rep, app)
+    assert any("недоступен" in line for line in rep.lines)
+
+

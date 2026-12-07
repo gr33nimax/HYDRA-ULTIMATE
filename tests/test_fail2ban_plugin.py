@@ -327,3 +327,27 @@ def test_fail2ban_cleanup_does_not_disable_antidpi_rejection_debug(tmp_path):
     assert ["systemctl", "try-restart", "hydra-awg-antidpi-debug.service"] in [
         call.args[0] for call in run.call_args_list
     ]
+
+
+def test_remove_whitelist_normalizes_and_write_jails_does_not_reinject_disk_entries(tmp_path):
+    p = Fail2banPlugin()
+    state = _make_state()
+    assert p.add_whitelist(state=state, network="192.0.2.14/24") is True
+    assert p.remove_whitelist(state=state, network="192.0.2.14/24") is True
+
+    jail_dir = tmp_path / "jail.d"
+    jail_dir.mkdir()
+    (jail_dir / "00-hydra-defaults.local").write_text("[DEFAULT]\nignoreip = 127.0.0.1/8 ::1 198.51.100.99\n", encoding="utf-8")
+
+    written = {}
+    with patch("hydra.plugins.fail2ban.plugin.JAIL_DIR", jail_dir), \
+         patch("hydra.plugins.fail2ban.plugin.FILTER_DIR", tmp_path / "filter.d"), \
+         patch("hydra.plugins.fail2ban.plugin.F2B_LOG", tmp_path / "fail2ban.log"), \
+         patch("hydra.plugins.fail2ban.plugin.host_ip_addresses", return_value=()), \
+         patch("hydra.plugins.fail2ban.plugin._atomic_write", side_effect=lambda path, text: written.__setitem__(path.name, text)), \
+         patch("hydra.plugins.fail2ban.plugin._run", return_value=MagicMock(returncode=0, stdout="", stderr="")), \
+         patch.dict("os.environ", {"SSH_CONNECTION": ""}):
+        assert p._write_jails(state) is True
+
+    assert "198.51.100.99" not in written["00-hydra-defaults.local"]
+

@@ -173,3 +173,11 @@ def test_unban_keeps_shared_cidr_until_last_reference():
         assert p.unban_ip("AS1") is True
     run.assert_not_called()
     assert save.call_args.args[0]["entries"][0]["display"] == "1.2.3.0/24"
+
+
+def test_invalid_asn_is_rejected_without_network_call():
+    p = IPBanPlugin()
+    with patch("urllib.request.urlopen") as opened:
+        assert p.add_ban(state=_make_state(), raw="ASfoo") is False
+    opened.assert_not_called()
+

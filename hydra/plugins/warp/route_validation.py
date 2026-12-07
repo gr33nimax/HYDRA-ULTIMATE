@@ -12,7 +12,7 @@ def validate_route_targets(
     missing = [
         (str(list_key), str(target))
         for list_key, target in list_targets.items()
-        if target and target != "none" and target not in destinations
+        if target and target != "none" and (not isinstance(target, str) or target not in destinations)
     ]
     if not missing:
         return

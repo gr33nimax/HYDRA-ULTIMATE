@@ -309,6 +309,10 @@ def menu_dnscrypt(
         if choice == "1" and not st.installed:
             info("Устанавливаю DNSCrypt-proxy...")
             if app.protocols.install(state, "dnscrypt"):
+                try:
+                    app.protocols.enable(state, "dnscrypt")
+                except RuntimeError as exc:
+                    warn(f"Установлен, но не активирован: {exc}")
                 success("DNSCrypt-proxy успешно установлен!")
             else:
                 error("Ошибка при установке.")
@@ -317,18 +321,21 @@ def menu_dnscrypt(
 
         # ── Включение / Выключение ──
         elif choice == "1" and st.installed:
-            if st.enabled:
-                info("Выключаю DNSCrypt...")
-                if app.protocols.disable(state, "dnscrypt"):
-                    success("DNSCrypt успешно выключен.")
+            try:
+                if st.enabled:
+                    info("Выключаю DNSCrypt...")
+                    if app.protocols.disable(state, "dnscrypt"):
+                        success("DNSCrypt успешно выключен.")
+                    else:
+                        error("Ошибка при выключении.")
                 else:
-                    error("Ошибка при выключении.")
-            else:
-                info("Включаю DNSCrypt...")
-                if app.protocols.enable(state, "dnscrypt"):
-                    success("DNSCrypt успешно включен.")
-                else:
-                    error("Ошибка при включении.")
+                    info("Включаю DNSCrypt...")
+                    if app.protocols.enable(state, "dnscrypt"):
+                        success("DNSCrypt успешно включен.")
+                    else:
+                        error("Ошибка при включении.")
+            except RuntimeError as exc:
+                error(str(exc))
             prompt("Нажмите Enter для продолжения")
 
         # ── Выбор резолверов ──
@@ -351,9 +358,14 @@ def menu_dnscrypt(
             warn("ПОЛНОЕ УДАЛЕНИЕ DNSCRYPT!")
             if confirm("Вы уверены?", default=False):
                 info("Удаляю...")
-                if app.protocols.disable(state, "dnscrypt"):
-                    app.protocols.uninstall(state, "dnscrypt")
+                try:
+                    disabled = True if not st.enabled else bool(app.protocols.disable(state, "dnscrypt"))
+                except RuntimeError:
+                    disabled = False
+                if not disabled:
+                    error("Не удалось отключить DNSCrypt перед удалением.")
+                elif app.protocols.uninstall(state, "dnscrypt"):
                     success("DNSCrypt полностью удалён.")
                 else:
-                    error("Не удалось отключить DNSCrypt перед удалением.")
+                    error("Ошибка при удалении DNSCrypt.")
             prompt("Нажмите Enter для продолжения")

@@ -30,7 +30,7 @@ DEFAULT_WG_SUBNET = "10.66.66.0/16"
 WG_INTERFACE = "wdtt0"
 WG_STATS_DIR = Path(f"/sys/class/net/{WG_INTERFACE}/statistics")
 LOCAL_TUN_PORT = 9000
-SYSTEM_PASSWORD = "hydra-system-wdtt"
+SYSTEM_PASSWORD = ""
 
 GITHUB_REPO = "SpaceNeuroX/proxy-turn-vk-android"
 SOURCE_URL = (
@@ -51,7 +51,7 @@ class WdttRuntimeObservation:
     running: bool
     dtls_port: int = DEFAULT_DTLS_PORT
     wg_port: int = DEFAULT_WG_PORT
-    main_password: str = SYSTEM_PASSWORD
+    main_password: str = ""
     admin_id: str = ""
     bot_token: str = ""
 

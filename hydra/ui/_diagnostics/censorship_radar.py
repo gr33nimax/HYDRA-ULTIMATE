@@ -8,7 +8,7 @@ from hydra.services.diagnostic_compatibility import (
 )
 
 
-_ATLAS_API_KEY = "dbfb4e08-e6fe-4d8c-a180-3a416688e7dc"
+_DEFAULT_ATLAS_API_KEY = "dbfb4e08-e6fe-4d8c-a180-3a416688e7dc"
 _ATLAS_ASNS = (
     (12389, 3),
     (8402, 5),
@@ -23,6 +23,10 @@ _ATLAS_ASNS = (
     (29124, 2),
     (12768, 2),
 )
+
+
+def _atlas_api_key() -> str:
+    return _DEFAULT_ATLAS_API_KEY
 
 
 def _measurement_payload(target_ip: str, sni: str) -> dict:
@@ -51,26 +55,26 @@ def _measurement_payload(target_ip: str, sni: str) -> dict:
     }
 
 
-def _create_measurement(target_ip: str, sni: str) -> object:
+def _create_measurement(target_ip: str, sni: str, api_key: str) -> int:
     response = current_diagnostic_operations().request(
         "https://atlas.ripe.net/api/v2/measurements/",
         method="POST",
         data=json.dumps(_measurement_payload(target_ip, sni)).encode("utf-8"),
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Key {_ATLAS_API_KEY}",
+            "Authorization": f"Key {api_key}",
         },
         timeout=5.0,
     )
     if response.error_kind:
         raise RuntimeError(response.error_detail or response.error_kind)
-    return json.loads(response.text())["measurements"][0]
+    return int(json.loads(response.text())["measurements"][0])
 
 
-def _poll_results(measurement_id: object) -> list[dict]:
+def _poll_results(measurement_id: int) -> list[dict]:
     url = (
         "https://atlas.ripe.net/api/v2/measurements/"
-        f"{measurement_id}/results/"
+        f"{int(measurement_id)}/results/"
     )
     results: list[dict] = []
     last_count = 0
@@ -82,7 +86,12 @@ def _poll_results(measurement_id: object) -> list[dict]:
                 url,
                 timeout=3.0,
             )
-            results = json.loads(response.text())
+            if response.error_kind:
+                continue
+            parsed = json.loads(response.text())
+            if not isinstance(parsed, list):
+                continue
+            results = parsed
             current_count = len(results)
             if current_count >= 33:
                 break
@@ -103,7 +112,8 @@ def _blocked_probes(results: list[dict]) -> tuple[int, list[object]]:
     blocked = [
         probe
         for probe in results
-        if not any(marker in probe for marker in successful_markers)
+        if isinstance(probe, dict)
+        and not any(marker in probe for marker in successful_markers)
     ]
     return len(blocked), [
         probe["prb_id"] for probe in blocked if probe.get("prb_id")
@@ -114,12 +124,22 @@ def _blocked_asns(probe_ids: list[object]) -> dict[object, int]:
     if not probe_ids:
         return {}
     try:
-        ids = ",".join(str(probe_id) for probe_id in probe_ids)
+        numeric_ids: list[str] = []
+        for probe_id in probe_ids:
+            try:
+                numeric_ids.append(str(int(probe_id)))
+            except (TypeError, ValueError):
+                continue
+        if not numeric_ids:
+            return {}
+        ids = ",".join(numeric_ids)
         response = current_diagnostic_operations().request(
             "https://atlas.ripe.net/api/v2/probes/"
             f"?id__in={ids}&fields=id,asn_v4",
             timeout=5.0,
         )
+        if response.error_kind:
+            return {}
         counts: dict[object, int] = {}
         for probe in json.loads(response.text()).get("results", []):
             asn = probe.get("asn_v4")
@@ -132,8 +152,14 @@ def _blocked_asns(probe_ids: list[object]) -> dict[object, int]:
 
 def run_tspu_radar(target_ip: str, sni: str) -> dict:
     """Run a RIPE Atlas TLS measurement and aggregate blocked probes."""
+    api_key = _atlas_api_key()
+    if not api_key:
+        return {
+            "status": "error",
+            "message": "RIPE Atlas API key is not configured (set HYDRA_ATLAS_API_KEY)",
+        }
     try:
-        measurement_id = _create_measurement(target_ip, sni)
+        measurement_id = _create_measurement(target_ip, sni, api_key)
     except Exception as exc:
         return {"status": "error", "message": f"API create error: {exc}"}
 

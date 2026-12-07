@@ -21,13 +21,14 @@ from hydra.ui.tui import BOLD, DIM, GREEN, NC, RED, clear, error, kv, panel, pro
 def make_http_request(url: str, method: str = "GET", headers: dict = None, body: str = None, timeout: float = 2.0) -> str:
     """Выполняет HTTP/HTTPS-запрос с проверкой подлинности TLS-сертификата."""
     headers = dict(headers or {})
-    if "User-Agent" not in headers:
+    lower_keys = {k.lower() for k in headers}
+    if "user-agent" not in lower_keys:
         headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
 
     data = None
-    if body:
+    if body is not None:
         data = body.encode("utf-8")
-        if "Content-Type" not in headers:
+        if "content-type" not in lower_keys:
             headers["Content-Type"] = "application/json"
 
     result = current_diagnostic_operations().request(
@@ -72,15 +73,21 @@ def query_primary_geoip(ip: str, service: str) -> str:
     """Запрашивает код страны IP-адреса из выбранной базы GeoIP."""
     if not ip or ip == "—":
         return "—"
+    try:
+        parsed = ipaddress.ip_address(ip.strip())
+    except ValueError:
+        return "—"
+    ip = str(parsed)
 
     # Определяем версию IP для подключения к сервису
-    is_target_ipv6 = ":" in ip
+    is_target_ipv6 = parsed.version == 6
     if is_target_ipv6 and service in ("MAXMIND", "CLOUDFLARE"):
         conn_ip_version = 6
     else:
         conn_ip_version = 4
 
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"}
+    user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:140.0) Gecko/20100101 Firefox/140.0"
+    headers = {"User-Agent": user_agent}
     if service == "IPREGISTRY":
         headers["Origin"] = "https://ipregistry.co"
     elif service == "MAXMIND":
@@ -132,7 +139,8 @@ def query_primary_geoip(ip: str, service: str) -> str:
                 val = json.loads(data).get("country")
                 return val.upper() if val else "—"
             elif service == "IFCONFIG_CO":
-                return data.strip().upper()
+                code = data.strip().upper()
+                return code if len(code) == 2 and code.isascii() and code.isalpha() else "—"
             elif service == "IPAPI_COM":
                 val = json.loads(data).get("countryCode")
                 return val.upper() if val else "—"
@@ -159,7 +167,7 @@ def query_primary_geoip(ip: str, service: str) -> str:
         fallback_url = f"http://ip-api.com/json/{ip}?fields=countryCode"
         response = current_diagnostic_operations().request(
             fallback_url,
-            headers=headers,
+            headers={"User-Agent": user_agent},
             timeout=1.5,
         )
         res_data = json.loads(response.text())
@@ -209,7 +217,8 @@ def check_custom_service(service_name: str, ip_version: int, system_has_ipv6: bo
             headers = {"X-Client-Id": "9a8d2f0ce77a4e248bb71fefcb557637"}
             response = make_http_request("https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6", headers=headers)
             data = json.loads(response)
-            return data.get("country", "").upper()
+            country = data.get("country")
+            return country.upper() if isinstance(country, str) and country else "No"
         elif service_name == "Disney+":
             return disney_region()
         elif service_name == "Steam":
@@ -219,6 +228,8 @@ def check_custom_service(service_name: str, ip_version: int, system_has_ipv6: bo
                 headers=headers,
                 timeout=3.0,
             )
+            if response.error_kind or response.status >= 400:
+                return "No"
             html = response.text()
             match = re.search(r'itemprop="priceCurrency"\s+content="([^"]*)"', html)
             if not match:

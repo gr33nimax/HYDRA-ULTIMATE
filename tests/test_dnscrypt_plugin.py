@@ -85,19 +85,20 @@ def test_dnscrypt_status(mock_conf, mock_host, mock_installed):
     assert status.installed is False
     assert status.running is False
 
-    # 2. Установлен, но не запущен
+    # 2. Установлен, но не запущен и выключен в systemd
     mock_installed.return_value = True
     mock_conf.exists.return_value = True
     mock_host.systemd.return_value = MagicMock(returncode=1)
     status = p.status()
     assert status.installed is True
-    assert status.enabled is True
+    assert status.enabled is False
     assert status.running is False
 
-    # 3. Установлен и запущен
+    # 3. Установлен, включён и запущен
     mock_host.systemd.return_value = MagicMock(returncode=0)
     status = p.status()
     assert status.installed is True
+    assert status.enabled is True
     assert status.running is True
 
 

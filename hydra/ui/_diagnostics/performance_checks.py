@@ -72,7 +72,7 @@ def test_iperf3_ru(app: ApplicationService):
         if reverse:
             cmd.append("-R")
         try:
-            r = app.admin.run_command(cmd, capture_output=True, text=True, timeout=6)
+            r = app.admin.run_command(cmd, capture_output=True, text=True, timeout=12)
             if r.returncode != 0:
                 return 0.0
             res_data = json.loads(r.stdout)
@@ -83,8 +83,10 @@ def test_iperf3_ru(app: ApplicationService):
             return 0.0
 
     def get_ping(host):
+        if not host or str(host).startswith("-"):
+            return "N/A"
         try:
-            r = app.admin.run_command(["ping", "-c", "2", "-W", "1.5", host], capture_output=True, text=True, timeout=3.0)
+            r = app.admin.run_command(["ping", "-c", "2", "-W", "2", "--", host], capture_output=True, text=True, timeout=5.0)
             match = re.search(r"rtt min/avg/max/mdev = [\d\.]+/(?P<avg>[\d\.]+)/[\d\.]+/[\d\.]+", r.stdout)
             if match:
                 return f"{float(match.group('avg')):.1f} ms"
@@ -96,15 +98,9 @@ def test_iperf3_ru(app: ApplicationService):
         val_down, col_down = down_tuple
         val_up, col_up = up_tuple
         val_ping, col_ping = ping_tuple
-
-        p_down = f"{val_down:<16}"
-        p_up = f"{val_up:<16}"
-        p_ping = f"{val_ping:<12}"
-
-        c_down = f"{col_down}{p_down}{NC}"
-        c_up = f"{col_up}{p_up}{NC}"
-        c_ping = f"{col_ping}{p_ping}{NC}"
-
+        c_down = f"{col_down}{f'{val_down:<16}'}{NC}"
+        c_up = f"{col_up}{f'{val_up:<16}'}{NC}"
+        c_ping = f"{col_ping}{f'{val_ping:<12}'}{NC}"
         line = f"  {city:<20} │ {c_down} │ {c_up} │ {c_ping} "
         sys.stdout.write(f"  {CYAN}║{NC}{line}{CYAN}║{NC}{end_char}")
         sys.stdout.flush()
@@ -121,17 +117,13 @@ def test_iperf3_ru(app: ApplicationService):
                 target_port = find_active_port(host)
                 if not target_port:
                     return None
-
                 ping_val = get_ping(host)
                 print_row(city, ("Download...", CYAN), ("", ""), (ping_val, ""), end_char="\r")
                 down_speed = run_speed(host, target_port, reverse=True)
-
                 if down_speed == 0.0:
                     return None
-
                 print_row(city, (f"{down_speed:.1f} Mbps", GREEN), ("Upload...", CYAN), (ping_val, ""), end_char="\r")
                 up_speed = run_speed(host, target_port, reverse=False)
-
                 return down_speed, up_speed, ping_val
 
             res = try_host(cfg["host"])
@@ -146,11 +138,14 @@ def test_iperf3_ru(app: ApplicationService):
                 print_row(city, ("Unavailable", RED), ("Unavailable", RED), ("—", RED), end_char="\n")
 
         print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-
     except KeyboardInterrupt:
         sys.stdout.write("\r" + " " * 80 + "\r")
         print(f"  {CYAN}╚{'═' * 76}╝{NC}")
         print(f"\n\n  {RED}[!] Тест скорости прерван.{NC}")
+    except Exception as exc:
+        sys.stdout.write("\r" + " " * 80 + "\r")
+        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
+        error(f"Не удалось выполнить тест: {exc}")
 
     print()
     prompt("Нажмите Enter для возврата...")
@@ -204,8 +199,10 @@ def run_parallel_pings(nodes, app: ApplicationService):
     operations = operations_from_application(app)
 
     def get_ping_ms(host):
+        if not host or str(host).startswith("-"):
+            return "N/A", float('inf')
         try:
-            r = app.admin.run_command(["ping", "-c", "2", "-W", "1.5", host], capture_output=True, text=True, timeout=3.0)
+            r = app.admin.run_command(["ping", "-c", "2", "-W", "2", "--", host], capture_output=True, text=True, timeout=5.0)
             match = re.search(r"rtt min/avg/max/mdev = [\d\.]+/(?P<avg>[\d\.]+)/[\d\.]+/[\d\.]+", r.stdout)
             if match:
                 return f"{float(match.group('avg')):.1f} ms", float(match.group('avg'))
@@ -339,6 +336,10 @@ def test_bench_speedtest(app: ApplicationService):
         sys.stdout.write("\r" + " " * 80 + "\r")
         print(f"  {CYAN}╚{'═' * 76}╝{NC}")
         print(f"\n  {RED}[!] Тест скорости прерван.{NC}")
+    except Exception as exc:
+        sys.stdout.write("\r" + " " * 80 + "\r")
+        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
+        error(f"Не удалось выполнить тест: {exc}")
 
     print()
     prompt("Нажмите Enter для возврата...")

@@ -57,7 +57,7 @@ def targets(
         return []
     plugin_state = state.protocols.get(protocol)
     config = plugin_state.config if plugin_state else {}
-    ports = {_as_int(user.credentials.get("snell", {}).get("port", 0)) for user in state.users if not user.blocked}
+    ports = {_as_int((user.credentials.get("snell") or {}).get("port", 0)) for user in state.users if not user.blocked}
     ports.discard(0)
     if not ports:
         # No user record names the listener, so fall back to the inbound's own

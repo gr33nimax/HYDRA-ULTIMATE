@@ -20,10 +20,15 @@ def _install_service(
     main_password: str,
     admin_id: str,
     bot_token: str,
-) -> None:
+) -> bool:
     env.service_file.write_text(f'[Unit]\nDescription=qWDTT — WireGuard over VK TURN\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nType=simple\nExecStart={env.bin_path} -config-dir {env.config_dir} -password {main_password} -listen 0.0.0.0:{dtls_port} -wg-port {wg_port} ' + (f'-admin {admin_id} ' if admin_id else '') + (f'-bot-token {bot_token} ' if bot_token else '') + '\nRestart=always\nRestartSec=5\nNoNewPrivileges=true\n\n[Install]\nWantedBy=multi-user.target\n')
-    env.host.run(['systemctl', 'daemon-reload'], capture_output=True)
-    env.host.run(['systemctl', 'enable', env.service_name], capture_output=True)
+    try:
+        env.service_file.chmod(0o600)
+    except OSError:
+        pass
+    if env.host.run(['systemctl', 'daemon-reload'], capture_output=True).returncode != 0:
+        return False
+    return env.host.run(['systemctl', 'enable', env.service_name], capture_output=True).returncode == 0
 
 def _fw_tool(env: WdttEnvironment) -> str:
     if env.shutil_module.which('ufw'):
@@ -52,13 +57,17 @@ class WdttLifecycleMixin:
         self._wdtt_env().config_dir.mkdir(parents=True, exist_ok=True)
         return self._installed()
 
-    def uninstall(self) -> bool:
-        dtls_port = self._wdtt_env().default_dtls_port
-        if self._wdtt_env().config_file.exists():
+    def _configured_dtls_port(self) -> int:
+        env = self._wdtt_env()
+        if env.config_file.exists():
             try:
-                dtls_port = int(self._wdtt_env().json_module.loads(self._wdtt_env().config_file.read_text(encoding='utf-8')).get('dtls_port', self._wdtt_env().default_dtls_port))
-            except (OSError, ValueError, TypeError, self._wdtt_env().json_module.JSONDecodeError):
+                return int(env.json_module.loads(env.config_file.read_text(encoding='utf-8')).get('dtls_port', env.default_dtls_port))
+            except (OSError, ValueError, TypeError, env.json_module.JSONDecodeError):
                 pass
+        return env.default_dtls_port
+
+    def uninstall(self) -> bool:
+        dtls_port = self._configured_dtls_port()
         self._wdtt_env().host.run(['systemctl', 'stop', self._wdtt_env().service_name], capture_output=True)
         self._wdtt_env().host.run(['systemctl', 'disable', self._wdtt_env().service_name], capture_output=True)
         if self._wdtt_env().service_file.exists():
@@ -80,19 +89,31 @@ class WdttLifecycleMixin:
         """Central apply prepares configuration and starts the service."""
 
     def on_disable(self, state: PluginStateAccess) -> None:
-        self._wdtt_env().host.run(['systemctl', 'stop', self._wdtt_env().service_name], capture_output=True)
+        env = self._wdtt_env()
+        dtls_port = self._configured_dtls_port()
+        ps = state.protocols.get(self.meta.name)
+        if ps and isinstance(ps.config, dict) and ps.config.get('dtls_port'):
+            dtls_port = int(ps.config['dtls_port'])
+        stopped = env.host.run(['systemctl', 'stop', env.service_name], capture_output=True)
+        if stopped.returncode != 0:
+            raise RuntimeError('WDTT service could not be stopped')
+        env.host.run(['systemctl', 'disable', env.service_name], capture_output=True)
+        self._fw_close_udp(dtls_port)
+        self._remove_masquerade()
 
-    def _fw_open_udp(self, port: int) -> None:
+    def _fw_open_udp(self, port: int) -> bool:
         if self._fw_tool() == 'ufw':
             r = self._wdtt_env().host.run(['ufw', 'status'], capture_output=True, text=True)
             if not self._wdtt_env().re_module.search(f'^{port}/udp\\b.*ALLOW', r.stdout, self._wdtt_env().re_module.MULTILINE):
-                self._wdtt_env().host.run(['ufw', 'allow', f'{port}/udp', 'comment', 'qWDTT DTLS'], capture_output=True)
-            return
+                return self._wdtt_env().host.run(['ufw', 'allow', f'{port}/udp', 'comment', 'qWDTT DTLS'], capture_output=True).returncode == 0
+            return True
         args = ['-p', 'udp', '--dport', str(port), '-j', 'ACCEPT']
         r = self._wdtt_env().host.run(['iptables', '-t', 'filter', '-C', 'INPUT'] + args, capture_output=True)
         if r.returncode != 0:
-            self._wdtt_env().host.run(['iptables', '-t', 'filter', '-I', 'INPUT', '1'] + args, capture_output=True)
+            if self._wdtt_env().host.run(['iptables', '-t', 'filter', '-I', 'INPUT', '1'] + args, capture_output=True).returncode != 0:
+                return False
             self._ipt_persist()
+        return True
 
     def _fw_close_udp(self, port: int) -> None:
         if self._wdtt_env().shutil_module.which('ufw'):
@@ -105,10 +126,12 @@ class WdttLifecycleMixin:
             self._wdtt_env().host.run(['iptables', '-t', 'filter', '-D', 'INPUT'] + args, capture_output=True)
         self._ipt_persist()
 
-    def _add_masquerade(self) -> None:
+    def _add_masquerade(self) -> bool:
         if not self._masquerade_exists():
-            self._wdtt_env().host.run(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-s', self._wdtt_env().default_wg_subnet, '!', '-d', self._wdtt_env().default_wg_subnet, '-j', 'MASQUERADE'], capture_output=True)
+            if self._wdtt_env().host.run(['iptables', '-t', 'nat', '-A', 'POSTROUTING', '-s', self._wdtt_env().default_wg_subnet, '!', '-d', self._wdtt_env().default_wg_subnet, '-j', 'MASQUERADE'], capture_output=True).returncode != 0:
+                return False
             self._ipt_persist()
+        return True
 
     def _remove_masquerade(self) -> None:
         for _ in range(3):

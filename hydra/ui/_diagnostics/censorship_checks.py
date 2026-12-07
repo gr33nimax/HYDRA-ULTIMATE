@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import ipaddress
 import json
 import re
 
@@ -129,7 +130,10 @@ def check_domain_censor(domain: str, secure: bool = True) -> int:
     )
 
     if domain in GEOBLOCK_INSPECT_DOMAINS:
-        content_type = result.headers.get("Content-Type", "")
+        content_type = next(
+            (v for k, v in result.headers.items() if k.lower() == "content-type"),
+            "",
+        ).lower()
         body = result.text().lower()
         regional_markers = (
             "sorry, you have been blocked",
@@ -239,6 +243,19 @@ def is_port_listening(port: int) -> bool:
 
 def get_reality_sni() -> str:
     """Пытается распарсить SNI из конфигурации sing-box, либо возвращает fallback."""
+    def _clean_sni_candidate(value: object) -> str | None:
+        if not isinstance(value, str):
+            return None
+        candidate = value.strip()
+        if not candidate or "." not in candidate:
+            return None
+        host = candidate.rsplit(":", 1)[0] if candidate.count(":") == 1 else candidate
+        try:
+            ipaddress.ip_address(host.strip("[]"))
+            return None
+        except ValueError:
+            return host
+
     config_path = "/etc/sing-box/config.json"
     operations = current_diagnostic_operations()
     if operations.path_exists(config_path):
@@ -248,12 +265,15 @@ def get_reality_sni() -> str:
             def find_sni(data):
                 if isinstance(data, dict):
                     for k in ("server_name", "server_names", "dest", "server"):
-                        if k in data and isinstance(data[k], str) and "." in data[k]:
-                            return data[k]
+                        if k in data and isinstance(data[k], str):
+                            cleaned = _clean_sni_candidate(data[k])
+                            if cleaned:
+                                return cleaned
                         if k in data and isinstance(data[k], list):
                             for item in data[k]:
-                                if isinstance(item, str) and "." in item:
-                                    return item
+                                cleaned = _clean_sni_candidate(item)
+                                if cleaned:
+                                    return cleaned
                     for value in data.values():
                         result = find_sni(value)
                         if result:
@@ -333,7 +353,9 @@ def test_censorcheck(mode: str):
         print("  " + "─" * 74)
 
         if mode == "dpi":
-            if not is_port_listening(443):
+            ops = current_diagnostic_operations()
+            port_active = ops.port_occupied(443) if hasattr(ops, "port_occupied") else is_port_listening(443)
+            if not port_active:
                 print()
                 print(f"  {DIM}Радар ТСПУ отменен: порт 443 не активен (убедитесь, что VPN запущен){NC}")
                 print()
@@ -341,54 +363,44 @@ def test_censorcheck(mode: str):
                 print()
                 print(f"  {CYAN}Опрос сетей РФ: РТК, МТС, МГТС, Билайн, ТТК, РТК-Юг, Мегафон...{NC}")
                 target_ip = get_ip_address(4)
-                sni = get_reality_sni()
-
-                radar_res = run_function_with_spinner("Запуск радара ТСПУ", run_tspu_radar, target_ip, sni)
-                print()
-                if radar_res.get("status") == "success":
-                    total = radar_res["total"]
-                    success_prbs = radar_res["success"]
-                    blocked_prbs = radar_res["blocked"]
-
-                    percent = (success_prbs * 100 // total) if total > 0 else 0
-                    if percent == 100:
-                        color = GREEN
-                        text = "ПОЛНЫЙ ДОСТУП ИЗ РФ"
-                    elif percent > 50:
-                        color = YELLOW
-                        text = "ЧАСТИЧНАЯ БЛОКИРОВКА IP (Дропы у части провайдеров)"
-                    else:
-                        color = RED
-                        text = "КРИТИЧНАЯ БЛОКИРОВКА ТСПУ (IP недоступен)"
-
-                    print(f"  Зондов ответило: {CYAN}{total}{NC} | Пробились: {GREEN}{success_prbs}{NC} | Заблокированы: {RED}{blocked_prbs}{NC}")
-                    print(f"  ТСПУ Статус: {color}{percent}% {text}{NC}")
-
-                    blocked_asns = radar_res.get("blocked_asns", {})
-                    if blocked_asns:
-                        asn_names = {
-                            12389: "Ростелеком",
-                            8402: "Билайн",
-                            25513: "МГТС",
-                            8359: "МТС",
-                            3216: "Билайн",
-                            20485: "ТТК",
-                            25490: "РТК-Юг",
-                            43727: "Мегафон",
-                            12714: "Мегафон",
-                            34757: "Сибсети",
-                            29124: "Искрателеком",
-                            12768: "Дом.ру"
-                        }
-                        blocking_list = []
-                        for b_asn, count in blocked_asns.items():
-                            name = asn_names.get(int(b_asn), f"AS{b_asn}")
-                            blocking_list.append(f"{RED}{name}{NC} ({count})")
-                        print(f"  {RED}Блокируют:{NC} {', '.join(blocking_list)}")
-                    print()
+                if not target_ip:
+                    print(f"  {YELLOW}Не удалось запустить радар ТСПУ: внешний IPv4 не определён{NC}\n")
                 else:
-                    print(f"  {YELLOW}Не удалось запустить радар ТСПУ: {radar_res.get('message')}{NC}")
+                    sni = get_reality_sni()
+                    radar_res = run_function_with_spinner("Запуск радара ТСПУ", run_tspu_radar, target_ip, sni)
                     print()
+                    if radar_res.get("status") == "success":
+                        total = radar_res["total"]
+                        success_prbs = radar_res["success"]
+                        blocked_prbs = radar_res["blocked"]
+
+                        percent = (success_prbs * 100 // total) if total > 0 else 0
+                        if percent == 100:
+                            color = GREEN
+                            text = "ПОЛНЫЙ ДОСТУП ИЗ РФ"
+                        elif percent > 50:
+                            color = YELLOW
+                            text = "ЧАСТИЧНАЯ БЛОКИРОВКА IP (Дропы у части провайдеров)"
+                        else:
+                            color = RED
+                            text = "КРИТИЧНАЯ БЛОКИРОВКА ТСПУ (IP недоступен)"
+
+                        print(f"  Зондов ответило: {CYAN}{total}{NC} | Пробились: {GREEN}{success_prbs}{NC} | Заблокированы: {RED}{blocked_prbs}{NC}")
+                        print(f"  ТСПУ Статус: {color}{percent}% {text}{NC}")
+
+                        blocked_asns = radar_res.get("blocked_asns", {})
+                        if blocked_asns:
+                            asn_names = {
+                                12389: "Ростелеком", 8402: "Билайн", 25513: "МГТС", 8359: "МТС",
+                                3216: "Билайн", 20485: "ТТК", 25490: "РТК-Юг", 43727: "Мегафон",
+                                12714: "Мегафон", 34757: "Сибсети", 29124: "Искрателеком", 12768: "Дом.ру",
+                            }
+                            blocking_list = [f"{RED}{asn_names.get(int(b_asn), f'AS{b_asn}')}{NC} ({count})" for b_asn, count in blocked_asns.items()]
+                            print(f"  {RED}Блокируют:{NC} {', '.join(blocking_list)}")
+                        print()
+                    else:
+                        print(f"  {YELLOW}Не удалось запустить радар ТСПУ: {radar_res.get('message')}{NC}")
+                        print()
 
     except KeyboardInterrupt:
         pass

@@ -8,6 +8,9 @@ from hydra.services.diagnostic_compatibility import (
 )
 
 
+_UNRESERVED_BYTES = frozenset(
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~"
+)
 _DISNEY_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -21,6 +24,25 @@ _DISNEY_HEADERS = {
         "Cu56AgSfBTDag5NiRA81oLHkDZfu5L3CKadnefEAY84"
     ),
 }
+
+
+def _form_encode_value(text: str) -> str:
+    parts: list[str] = []
+    for byte in text.encode("utf-8"):
+        if byte == 0x20:
+            parts.append("+")
+        elif byte in _UNRESERVED_BYTES:
+            parts.append(chr(byte))
+        else:
+            parts.append(f"%{byte:02X}")
+    return "".join(parts)
+
+
+def _form_urlencode(pairs: dict[str, str]) -> bytes:
+    return "&".join(
+        f"{_form_encode_value(key)}={_form_encode_value(value)}"
+        for key, value in pairs.items()
+    ).encode("ascii")
 
 
 def _find_key_nested(value: object, target_key: str) -> object | None:
@@ -57,6 +79,8 @@ def disney_region() -> str:
         data=device_body,
         timeout=3.0,
     )
+    if device_response.error_kind:
+        return "No"
     assertion = json.loads(device_response.text()).get("assertion")
     if not assertion:
         return "No"
@@ -65,13 +89,16 @@ def disney_region() -> str:
         **_DISNEY_HEADERS,
         "Content-Type": "application/x-www-form-urlencoded",
     }
-    token_body = (
-        "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3A"
-        "token-exchange&latitude=0&longitude=0&platform=browser"
-        f"&subject_token={assertion}"
-        "&subject_token_type=urn%3Abamtech%3Aparams%3Aoauth%3A"
-        "token-type%3Adevice"
-    ).encode()
+    token_body = _form_urlencode(
+        {
+            "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+            "latitude": "0",
+            "longitude": "0",
+            "platform": "browser",
+            "subject_token": str(assertion),
+            "subject_token_type": "urn:bamtech:params:oauth:token-type:device",
+        }
+    )
     token_response = operations.request(
         "https://disney.api.edge.bamgrid.com/token",
         method="POST",
@@ -79,6 +106,8 @@ def disney_region() -> str:
         data=token_body,
         timeout=3.0,
     )
+    if token_response.error_kind:
+        return "No"
     token_data = json.loads(token_response.text())
     refresh_token = token_data.get("refresh_token")
     access_token = token_data.get("access_token")
@@ -106,11 +135,13 @@ def disney_region() -> str:
         data=session_body,
         timeout=3.0,
     )
+    if session_response.error_kind:
+        return "No"
     region = _find_key_nested(
         json.loads(session_response.text()),
         "countryCode",
     )
-    return str(region).upper() if region else "Yes"
+    return str(region).upper() if region else "No"
 
 
 __all__ = ["disney_region"]

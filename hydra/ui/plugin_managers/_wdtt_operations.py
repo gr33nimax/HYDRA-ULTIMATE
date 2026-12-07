@@ -13,10 +13,13 @@ def show_main_link(
     protocol = facade.get_protocol(state, "wdtt")
     pool_link = str(app.plugin_query("wdtt", "qwdtt_call_pool_link"))
     server_ip = state.network.server_ip or facade._get_server_ip(app)
+    main_password = str(protocol.config.get("main_password", "") or "")
+    if not main_password:
+        main_password = str(facade._load_passwords(app).get("main_password", "") or "")
     link = _client_link(
         server_ip,
         protocol.config.get("dtls_port", facade.DEFAULT_DTLS_PORT),
-        protocol.config.get("main_password", ""),
+        main_password,
         vk_hash="ВК_ХЕШ",
     )
     if pool_link:

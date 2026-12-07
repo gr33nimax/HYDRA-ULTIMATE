@@ -9,6 +9,7 @@ modules and are composed through explicit instance ports.
 from __future__ import annotations
 
 import ipaddress
+import os
 import subprocess
 import threading
 import time
@@ -215,9 +216,10 @@ class AntiDPIPlugin(
     def snapshot(self, state: PluginStateAccess):
         """Capture plugin-owned evidence for transactional UI commands."""
         del state
-        return {
-            "state": STATE_FILE.read_bytes() if STATE_FILE.exists() else None,
-        }
+        with self._state_lock():
+            return {
+                "state": STATE_FILE.read_bytes() if STATE_FILE.exists() else None,
+            }
 
     def rollback(
         self,
@@ -227,14 +229,20 @@ class AntiDPIPlugin(
         del state
         previous = snapshot or {}
         content = previous.get("state")
-        if content is None:
-            STATE_FILE.unlink(missing_ok=True)
-            return True
-        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        temporary = STATE_FILE.with_suffix(".json.rollback")
-        temporary.write_bytes(content)
-        temporary.replace(STATE_FILE)
-        STATE_FILE.chmod(0o600)
+        with self._state_lock():
+            if content is None:
+                STATE_FILE.unlink(missing_ok=True)
+                return True
+            STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+            temporary = STATE_FILE.with_suffix(".json.rollback")
+            try:
+                temporary.write_bytes(content)
+                temporary.chmod(0o600)
+                with temporary.open("rb") as handle:
+                    os.fsync(handle.fileno())
+                temporary.replace(STATE_FILE)
+            finally:
+                temporary.unlink(missing_ok=True)
         return self._restore_bans()
 
     def _fail(self, detail: str) -> bool:

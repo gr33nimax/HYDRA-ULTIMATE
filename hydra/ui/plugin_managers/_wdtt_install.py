@@ -62,12 +62,35 @@ def _existing_settings(
     return settings
 
 
-def _port(label: str, default: object) -> int:
-    value = facade.prompt(label, default=str(default))
-    return int(value) if value.isdigit() else int(default)
+def _port(label: str, default: object) -> int | None:
+    value = facade.prompt(label, default=str(default)).strip()
+    if not value.isdigit() or not 1 <= int(value) <= 65535:
+        facade.error(f"Некорректный порт: {value} (допустимо 1..65535)")
+        facade.prompt("Нажмите Enter...")
+        return None
+    return int(value)
 
 
-def _collect_settings(current: dict[str, object]) -> dict[str, object] | None:
+def _port_conflicts(state: facade.AppState, *ports: int) -> list[str]:
+    targets = set(ports)
+    conflicts: list[str] = []
+    for name, protocol in state.protocols.items():
+        if name == "wdtt" or not protocol or not protocol.enabled:
+            continue
+        cfg = getattr(protocol, "config", {})
+        if protocol.port in targets or (
+            isinstance(cfg, dict) and targets & {cfg.get("dtls_port"), cfg.get("wg_port")}
+        ):
+            conflicts.append(name)
+    if state.network and targets & {state.network.dnscrypt_port, state.network.tproxy_port}:
+        conflicts.append("network")
+    return conflicts
+
+
+def _collect_settings(
+    current: dict[str, object],
+    state: facade.AppState | None = None,
+) -> dict[str, object] | None:
     main_password = facade.prompt(
         "Главный пароль (оставьте пустым для автогенерации)",
         default=str(current["main_password"]),
@@ -75,20 +98,30 @@ def _collect_settings(current: dict[str, object]) -> dict[str, object] | None:
     if not main_password:
         main_password = (
             str(current["main_password"])
-            or secrets.token_hex(8)
+            or secrets.token_urlsafe(16)
         )
     dtls_port = _port(
         "UDP порт DTLS (входящий от TURN-сервера)",
         current["dtls_port"],
     )
+    if dtls_port is None:
+        return None
     wg_port = _port(
         "UDP порт WireGuard (внутренний)",
         current["wg_port"],
     )
+    if wg_port is None:
+        return None
     if dtls_port == wg_port:
         facade.error("Порты DTLS и WireGuard не должны совпадать!")
         facade.prompt("Нажмите Enter...")
         return None
+    if state is not None:
+        conflicts = _port_conflicts(state, dtls_port, wg_port)
+        if conflicts:
+            facade.error(f"Порт уже занят: {', '.join(conflicts)}!")
+            facade.prompt("Нажмите Enter...")
+            return None
     admin_id = facade.prompt(
         "Telegram Admin ID (для управления паролями, пропустить)",
         default=str(current["admin_id"] or ""),
@@ -141,7 +174,7 @@ def run_install(
         f"\n  {facade.CYAN}"
         f"--- Настройка портов и паролей ---{facade.NC}\n",
     )
-    settings = _collect_settings(current)
+    settings = _collect_settings(current, state)
     if settings is None:
         return
     protocol = facade.get_protocol(state, "wdtt")
@@ -155,7 +188,16 @@ def run_install(
         facade.error("Не удалось скомпилировать или запустить wdtt-server.")
         facade.prompt("Нажмите Enter...")
         return
-    app.protocols.enable(state, "wdtt")
+    try:
+        enabled = bool(app.protocols.enable(state, "wdtt"))
+    except RuntimeError as exc:
+        facade.error(f"Не удалось запустить qWDTT: {exc}")
+        facade.prompt("Нажмите Enter...")
+        return
+    if not enabled:
+        facade.error("Не удалось активировать и запустить службу qWDTT.")
+        facade.prompt("Нажмите Enter...")
+        return
     facade.success("Установка и запуск qWDTT завершены успешно!")
     server_ip = state.network.server_ip or facade._get_server_ip(app)
     link = _client_link(

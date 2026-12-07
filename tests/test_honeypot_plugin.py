@@ -133,3 +133,22 @@ def test_apply_does_not_restart_healthy_honeypot_when_script_is_unchanged(tmp_pa
         assert plugin.apply(_make_state()) is True
     write_script.assert_called_once_with(9999, ["127.0.0.0/8", "::1/128"])
     run.assert_not_called()
+
+
+def test_honeypot_refuses_loopback_removal_and_rollback_skips_missing_unit(tmp_path, monkeypatch):
+    plugin = HoneypotPlugin()
+    state = _make_state()
+    state_file = tmp_path / "honeypot.json"
+    state_file.write_text('{"port": 9999, "whitelist": ["127.0.0.0/8", "::1/128"]}', encoding="utf-8")
+    monkeypatch.setattr(honeypot_module, "HONEYPOT_STATE", state_file)
+    monkeypatch.setattr(honeypot_module, "HONEYPOT_SCRIPT", tmp_path / "honeypot.py")
+    monkeypatch.setattr(honeypot_module, "HONEYPOT_SERVICE", tmp_path / "honeypot.service")
+    monkeypatch.setattr(honeypot_module, "HONEYPOT_LOGROTATE", tmp_path / "logrotate")
+
+    assert plugin.remove_whitelist(state=state, network="127.0.0.0/8") is False
+
+    with patch.object(honeypot_module, "_run", return_value=MagicMock(returncode=0)) as run, \
+         patch("hydra.utils.firewall.close_tcp"):
+        assert plugin.rollback(state, {"running": False, "service": None}) is True
+    assert not any("stop" in call.args[0] for call in run.call_args_list)
+

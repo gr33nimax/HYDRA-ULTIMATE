@@ -191,11 +191,20 @@ class AntiDPIManagementMixin:
 
     def cleanup_honeypot_duplicates(self) -> int:
         """Drop AntiDPI ownership for addresses already owned by Honeypot."""
+        honeypot_bans: set[str] = set()
         try:
-            honeypot_bans = set(self._honeypot_bans())
+            for item in self._honeypot_bans():
+                try:
+                    honeypot_bans.add(ipaddress.ip_address(str(item).strip().strip("[]")).compressed)
+                except ValueError:
+                    continue
         except Exception:
             return 0
-        antidpi_bans = set(active_bans(self._state_store().load()))
+        try:
+            with self._state_lock():
+                antidpi_bans = set(active_bans(self._state_store().load()))
+        except (AntiDPIStateCorruptError, OSError, RuntimeError):
+            return 0
         removed = 0
         for address in sorted(antidpi_bans & honeypot_bans):
             if self.unban(address):
@@ -275,6 +284,16 @@ class AntiDPIManagementMixin:
         except (OSError, RuntimeError):
             return ""
 
+    def clear_journal_cursor(self) -> None:
+        """Drop a stale journal cursor from persisted AntiDPI state."""
+        try:
+            with self._state_lock():
+                data = self._state_store().load()
+                if data.pop("journal_cursor", None) is not None:
+                    self._state_store().save(data)
+        except (AntiDPIStateCorruptError, OSError, RuntimeError):
+            return
+
     def unban(self, raw: str) -> bool:
         """Remove an address from ipset and persistent evidence atomically.
 
@@ -283,7 +302,7 @@ class AntiDPIManagementMixin:
         silently forgotten by the state write.
         """
         try:
-            address = ipaddress.ip_address(str(raw).strip("[]"))
+            address = ipaddress.ip_address(str(raw).strip().strip("[]"))
         except ValueError:
             return False
         name = SET_V6 if address.version == 6 else SET_V4

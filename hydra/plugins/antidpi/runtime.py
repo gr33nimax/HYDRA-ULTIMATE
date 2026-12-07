@@ -13,7 +13,7 @@ from typing import Protocol
 
 from hydra.plugins.antidpi.firewall import FirewallAdapter
 from hydra.plugins.antidpi.firewall_rules import SET_V4, SET_V6
-from hydra.plugins.antidpi.model import ban_duration
+from hydra.plugins.antidpi.model import ban_duration, expire_bans
 from hydra.plugins.antidpi.state_store import AntiDPIStateStore, lock_state_file
 
 # AmneziaWG kernel debug hooks owned by earlier versions.  AntiScan does not
@@ -152,6 +152,7 @@ class AntiDPIRuntime(FirewallAdapter):
                 else:
                     ok = restored and ok
             data["banned"] = banned
+            expire_bans(data, now=now)
             store.save(data)
             return ok
 
@@ -184,8 +185,12 @@ class AntiDPIRuntime(FirewallAdapter):
                 str(remaining),
                 "-exist",
             ],
+            text=True,
         )
-        return getattr(result, "returncode", 1) == 0
+        if getattr(result, "returncode", 1) != 0:
+            self.fail(self.result_error(result, f"восстановление бана {address.compressed}"))
+            return False
+        return True
 
     def write_service(self) -> None:
         self.paths.script.parent.mkdir(parents=True, exist_ok=True)

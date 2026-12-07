@@ -120,14 +120,20 @@ def _change_honeypot_port(
         prompt("Нажмите Enter для продолжения")
         return
     new_port = int(raw)
-    conflicting = [
-        name
-        for name, protocol in state.protocols.items()
-        if protocol and protocol.enabled and protocol.port == new_port
-    ]
+    conflicting = []
+    for name, protocol in state.protocols.items():
+        if name == "honeypot" or not protocol or not protocol.enabled:
+            continue
+        cfg = getattr(protocol, "config", {})
+        if protocol.port == new_port or (
+            isinstance(cfg, dict) and new_port in {cfg.get("dtls_port"), cfg.get("wg_port")}
+        ):
+            conflicting.append(name)
+    if state.network and new_port in {state.network.dnscrypt_port, state.network.tproxy_port}:
+        conflicting.append("network")
     if conflicting:
         error(
-            f"Порт {new_port} уже занят протоколом: "
+            f"Порт {new_port} уже занят: "
             f"{', '.join(conflicting)}!",
         )
         prompt("Нажмите Enter для продолжения")
@@ -139,12 +145,16 @@ def _change_honeypot_port(
         "set_port",
         port=new_port,
     )
+    if not changed:
+        error(
+            "Новый порт не удалось активировать; восстановлен прежний"
+            if active
+            else "Порт не изменён (уже используется или невалиден).",
+        )
+        prompt("Нажмите Enter для продолжения")
+        return
     if active:
         info("Перезапускаю Honeypot с новым портом...")
-        if not changed:
-            error("Новый порт не удалось активировать; восстановлен прежний")
-            prompt("Нажмите Enter для продолжения")
-            return
     success(f"Порт изменен на {new_port}")
     prompt("Нажмите Enter для продолжения")
 

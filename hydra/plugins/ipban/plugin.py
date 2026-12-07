@@ -46,7 +46,7 @@ class IPBanPlugin(BasePlugin):
         description="IP-бан: ручная блокировка IP/CIDR/диапазона/ASN через ipset",
         category=PluginCategory.SECURITY,
         version="2.1.0",
-        required_commands=("ipset", "iptables"),
+        required_commands=("ipset", "iptables", "ip6tables"),
         commands=(
             "add_ban",
             "remove_ban",
@@ -91,13 +91,13 @@ class IPBanPlugin(BasePlugin):
         return self._ensure_sets() and self._ensure_iptables_rules()
 
     def uninstall(self) -> bool:
-        rules_removed = self._remove_iptables_rules()
-        if not rules_removed:
-            return False
         if self._installed():
+            if not self._remove_iptables_rules():
+                return False
             for name in (IPSET_V4, IPSET_V6):
                 _run(["ipset", "flush", name])
                 _run(["ipset", "destroy", name])
+            HOST.persist_firewall()
         STATE_FILE.unlink(missing_ok=True)
         return True
 
@@ -298,10 +298,12 @@ class IPBanPlugin(BasePlugin):
         return True
 
     def _resolve_to_cidrs(self, raw: str) -> tuple[str, str, list[str]]:
+        import re
+
         raw = raw.strip()
         up = raw.upper()
-        if up.startswith("AS") or (raw.isdigit() and len(raw) <= 10):
-            asn = raw if raw.upper().startswith("AS") else f"AS{raw}"
+        if re.fullmatch(r"(?:AS)?\d{1,10}", up):
+            asn = up if up.startswith("AS") else f"AS{up}"
             cidrs = self._fetch_asn_prefixes(asn)
             return asn, "asn", cidrs
         if "/" in raw:
@@ -470,3 +472,4 @@ class IPBanPlugin(BasePlugin):
             raise RuntimeError("IPBan firewall rules could not be removed")
         _run(["ipset", "flush", IPSET_V4])
         _run(["ipset", "flush", IPSET_V6])
+        HOST.persist_firewall()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tarfile
 import tempfile
 from collections.abc import Callable
@@ -13,6 +14,7 @@ from hydra.plugins.antidpi.adapters import (
     decode_log_message,
     parse_protocol_line,
 )
+from hydra.utils.commands import CommandError
 
 
 def all_journal(
@@ -44,13 +46,16 @@ def all_journal(
         command.extend(("-u", unit))
     records = []
     for journal_command in (command, [*base, "-k"]):
-        result = host.run(
-            journal_command,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        try:
+            result = host.run(
+                journal_command,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except (OSError, CommandError):
+            continue
         for line in result.stdout.splitlines():
             try:
                 record = json.loads(line)
@@ -232,6 +237,14 @@ def write_capture_archive(
             "redacted.\nReview the archive before sharing.\n",
             encoding="utf-8",
         )
-        with tarfile.open(archive, "w:gz") as bundle:
-            bundle.add(root, arcname=root.name)
-    archive.chmod(0o600)
+        archive.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=".capture-", suffix=".tar.gz", dir=str(archive.parent))
+        tmp_path = Path(tmp_name)
+        try:
+            os.close(fd)
+            tmp_path.chmod(0o600)
+            with tarfile.open(tmp_path, "w:gz") as bundle:
+                bundle.add(root, arcname=root.name)
+            tmp_path.replace(archive)
+        finally:
+            tmp_path.unlink(missing_ok=True)

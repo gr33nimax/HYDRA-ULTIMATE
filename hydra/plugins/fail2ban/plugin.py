@@ -148,11 +148,7 @@ class Fail2banPlugin(
     def _valid_whitelist(
         state: PluginStateAccess | None,
     ) -> list[str]:
-        result = configuration._valid_whitelist(_environment(), state)
-        for value in Fail2banPlugin._persisted_whitelist():
-            if value not in result:
-                result.append(value)
-        return result
+        return configuration._valid_whitelist(_environment(), state)
 
     @staticmethod
     def _persisted_whitelist() -> list[str]:

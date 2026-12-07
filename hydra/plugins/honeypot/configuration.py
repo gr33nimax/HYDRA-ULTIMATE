@@ -33,11 +33,29 @@ class HoneypotConfigurationMixin:
 
         def read(path: Path):
             return path.read_bytes() if path.exists() else None
-        return {'script': read(self._honeypot_env().honeypot_script), 'service': read(self._honeypot_env().honeypot_service), 'state': read(self._honeypot_env().honeypot_state), 'running': self.status().running}
+        env = self._honeypot_env()
+        return {
+            'script': read(env.honeypot_script),
+            'service': read(env.honeypot_service),
+            'logrotate': read(env.honeypot_logrotate),
+            'state': read(env.honeypot_state),
+            'port': int(self._load_state().get('port', env.honeypot_port)),
+            'running': self.status().running,
+        }
 
     def rollback(self, state: PluginStateAccess, snapshot) -> bool:
+        from hydra.utils import firewall
+
         previous = snapshot or {}
-        for key, path in (('script', self._honeypot_env().honeypot_script), ('service', self._honeypot_env().honeypot_service), ('state', self._honeypot_env().honeypot_state)):
+        env = self._honeypot_env()
+        current_port = int(self._load_state().get('port', env.honeypot_port))
+        prev_port = previous.get('port')
+        for key, path in (
+            ('script', env.honeypot_script),
+            ('service', env.honeypot_service),
+            ('logrotate', env.honeypot_logrotate),
+            ('state', env.honeypot_state),
+        ):
             content = previous.get(key)
             if content is None:
                 path.unlink(missing_ok=True)
@@ -46,11 +64,20 @@ class HoneypotConfigurationMixin:
                 tmp = path.with_suffix(path.suffix + '.rollback')
                 tmp.write_bytes(content)
                 tmp.replace(path)
+        env.run(['systemctl', 'daemon-reload'])
+        if previous.get('service') is None:
+            firewall.close_tcp(current_port, env.port_comment)
+        elif prev_port is not None and int(prev_port) != current_port:
+            firewall.close_tcp(current_port, env.port_comment)
+            if not firewall.port_is_open('tcp', int(prev_port)):
+                firewall.open_tcp(int(prev_port), env.port_comment)
         if previous.get('running'):
-            result = self._honeypot_env().run(['systemctl', 'restart', 'hydra-honeypot'])
-        else:
-            result = self._honeypot_env().run(['systemctl', 'stop', 'hydra-honeypot'])
-        return result.returncode == 0
+            result = env.run(['systemctl', 'restart', 'hydra-honeypot'])
+            return result.returncode == 0
+        if previous.get('service') is not None:
+            result = env.run(['systemctl', 'stop', 'hydra-honeypot'])
+            return result.returncode == 0
+        return True
 
     def _sync_host_whitelist(self, config: dict, state: PluginStateAccess) -> list[str]:
         """Persist all VPS addresses before generating the honeypot service."""
@@ -68,13 +95,24 @@ class HoneypotConfigurationMixin:
         if not 1 <= port <= 65535:
             return False
         for name, protocol in state.protocols.items():
-            if name != self.meta.name and protocol.enabled and (protocol.port == port):
+            if name == self.meta.name or not protocol or not protocol.enabled:
+                continue
+            if protocol.port == port:
                 return False
+            cfg = getattr(protocol, 'config', {})
+            if isinstance(cfg, dict) and port in {cfg.get('dtls_port'), cfg.get('wg_port')}:
+                return False
+        net = getattr(state, 'network', None)
+        if net is not None and port in {getattr(net, 'dnscrypt_port', 0), getattr(net, 'tproxy_port', 0)}:
+            return False
         config = self._load_state()
         if int(config.get('port', self._honeypot_env().honeypot_port)) == port:
             return False
         config['port'] = port
         self._save_state(config)
+        own = state.protocols.get(self.meta.name)
+        if own is not None:
+            own.port = port
         return True
 
     def add_whitelist(self, *, state: PluginStateAccess, network: str) -> bool:
@@ -90,6 +128,8 @@ class HoneypotConfigurationMixin:
 
     def remove_whitelist(self, *, state: PluginStateAccess, network: str) -> bool:
         normalized = str(self._honeypot_env().ipaddress_module.ip_network(network, strict=False))
+        if normalized in ('127.0.0.0/8', '::1/128'):
+            return False
         config = self._load_state()
         values = self._normalize_whitelist(config.get('whitelist', []))
         if normalized not in values:

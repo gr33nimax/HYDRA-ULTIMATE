@@ -11,8 +11,7 @@ class HoneypotRuntimeMixin:
 
     def uninstall(self) -> bool:
         config = self._load_state()
-        self._remove_service(close_port=True)
-        ok = True
+        ok = self._remove_service(close_port=True)
         for ip in list(config.get('banned', {})):
             ok = self._unban_ip(ip) and ok
         if ok:
@@ -21,22 +20,39 @@ class HoneypotRuntimeMixin:
         return ok
 
     def apply(self, state: PluginStateAccess) -> bool:
+        from hydra.utils import firewall
+
+        env = self._honeypot_env()
         config = self._load_state()
         self._sync_host_whitelist(config, state)
+        port = int(config['port'])
+        previous_port = None
+        try:
+            service_text = env.honeypot_service.read_text(encoding='utf-8')
+            match = env.re_module.search(r'Description=Hydra Honeypot Port (\d+)', service_text)
+            if match:
+                previous_port = int(match.group(1))
+        except OSError:
+            pass
         previous_script = None
         try:
-            previous_script = self._honeypot_env().honeypot_script.read_bytes()
+            previous_script = env.honeypot_script.read_bytes()
         except OSError:
             pass
         if not self.status().running:
-            return self._install_service(config['port'], config['whitelist'])
-        self._write_script(config['port'], config['whitelist'])
+            return self._install_service(port, config['whitelist'])
+        if previous_port is not None and previous_port != port:
+            if not self._install_service(port, config['whitelist']):
+                return False
+            firewall.close_tcp(previous_port, env.port_comment)
+        else:
+            self._write_script(port, config['whitelist'])
         try:
-            if previous_script is not None and self._honeypot_env().honeypot_script.read_bytes() == previous_script:
+            if previous_script is not None and previous_port in (None, port) and env.honeypot_script.read_bytes() == previous_script:
                 return True
         except OSError:
             pass
-        restarted = self._honeypot_env().run(['systemctl', 'restart', 'hydra-honeypot'])
+        restarted = env.run(['systemctl', 'restart', 'hydra-honeypot'])
         if restarted.returncode != 0 or not self._wait_until_stably_running():
             self.last_error = self._service_diagnostics()
             return False

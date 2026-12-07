@@ -212,7 +212,7 @@ def test_apply_writes_configs_and_restarts():
         patch.object(Path, "write_text") as mock_write,
         patch.object(Path, "chmod"),
         patch.object(WdttPlugin, "_install_service") as mock_svc,
-        patch("subprocess.run") as mock_run,
+        patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_run,
     ):
         result = p.apply(state)
 
@@ -221,7 +221,7 @@ def test_apply_writes_configs_and_restarts():
     write_calls = [c for c in mock_write.call_args_list if c.args]
     passwords_text = write_calls[0].args[0]
     pw_data = json.loads(passwords_text)
-    assert pw_data["main_password"] == SYSTEM_PASSWORD
+    assert pw_data["main_password"] and pw_data["main_password"] != "hydra-system-wdtt"
     assert pw_data["passwords"] == {}
     assert pw_data["admin_id"] == ""
     assert pw_data["bot_token"] == ""
@@ -386,11 +386,11 @@ def test_install_service_generates_correct_unit():
     mock_path = MagicMock(spec=Path)
     with patch("hydra.plugins.wdtt.plugin.SERVICE_FILE", mock_path), \
          patch("subprocess.run"):
-        WdttPlugin._install_service(DEFAULT_DTLS_PORT, DEFAULT_WG_PORT)
+        WdttPlugin._install_service(DEFAULT_DTLS_PORT, DEFAULT_WG_PORT, "generated-secret-pass")
         written = mock_path.write_text.call_args[0][0]
         assert f"-listen 0.0.0.0:{DEFAULT_DTLS_PORT}" in written
         assert f"-wg-port {DEFAULT_WG_PORT}" in written
-        assert f"-password {SYSTEM_PASSWORD}" in written
+        assert "-password generated-secret-pass" in written
         assert f"-config-dir {CONFIG_DIR}" in written
         assert "ExecStart=" in written
         assert "Restart=always" in written
@@ -417,7 +417,7 @@ def test_on_enable_defers_runtime_start_to_central_apply():
 
 def test_on_disable_stops_service():
     p = WdttPlugin()
-    with patch("subprocess.run") as mock_run:
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_run:
         p.on_disable(_make_state())
         stop_calls = [c for c in mock_run.call_args_list if "stop" in str(c.args)]
         assert len(stop_calls) >= 1
@@ -443,3 +443,25 @@ def test_uninstall_removes_service_and_binary():
         assert mock_svc.unlink.called
         assert mock_bin.unlink.called
         assert mock_rmtree.called
+
+
+def test_wdtt_status_respects_state_and_rollback_removes_created_files(tmp_path):
+    p = WdttPlugin()
+    svc = tmp_path / "wdtt.service"
+    svc.write_text("unit", encoding="utf-8")
+    pw = tmp_path / "passwords.json"
+    cfg = tmp_path / "config.json"
+    state = AppState(protocols={"wdtt": PluginState(enabled=False)})
+
+    with patch("hydra.plugins.wdtt.plugin.SERVICE_FILE", svc), \
+         patch("hydra.plugins.wdtt.plugin.PASSWORDS_FILE", pw), \
+         patch("hydra.plugins.wdtt.plugin.CONFIG_FILE", cfg), \
+         patch("hydra.plugins.wdtt.plugin.BIN_PATH", tmp_path / "missing-bin"):
+        assert p.status(state).enabled is False
+        snap = p.snapshot(state)
+        pw.write_text("{}", encoding="utf-8")
+        cfg.write_text('{"dtls_port": 56000}', encoding="utf-8")
+        with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+            assert p.rollback(state, snap) is True
+        assert not pw.exists() and not cfg.exists()
+
