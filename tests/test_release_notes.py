@@ -39,3 +39,22 @@ def test_github_funding_config_exposes_support_and_channel():
     funding = (ROOT / ".github" / "FUNDING.yml").read_text(encoding="utf-8")
     assert "https://web.tribute.tg/d/QHN" in funding
     assert "https://t.me/hydraucb" in funding
+
+
+def test_release_notes_runs_as_standalone_script_without_pythonpath(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    output_file = tmp_path / "cli-release-notes.md"
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    result = subprocess.run(
+        [sys.executable, str(ROOT / ".github" / "scripts" / "release_notes.py"), f"v{__version__}", "--output", str(output_file)],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "### Поддержать проект" in output_file.read_text(encoding="utf-8")
