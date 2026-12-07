@@ -47,6 +47,7 @@ def _menu_trusttunnel(
     app = _application(app)
 
     while True:
+        state = app.admin.load_state()
         clear()
         ps = _desired_state(state, p.meta.name)
 
@@ -120,19 +121,20 @@ def _menu_trusttunnel(
 
         elif choice == "8" and ps.installed:
             if confirm("Переустановить?", default=False):
-                ok = app.protocols.reinstall(state, p.meta.name)
-                if ok:
+                if app.protocols.reinstall(state, p.meta.name):
                     success("Переустановлено!")
                 else:
-                    error("Ошибка установки")
+                    error(_apply_error_text("Ошибка переустановки", app))
                 prompt("Нажмите Enter")
 
         elif choice == "9" and ps.installed:
             if confirm("Вы уверены, что хотите полностью удалить TrustTunnel?", default=False):
-                app.protocols.uninstall(state, p.meta.name)
-                success("Удалено")
+                if app.protocols.uninstall(state, p.meta.name):
+                    success("Удалено")
+                    prompt("Нажмите Enter")
+                    return
+                error(_apply_error_text("Ошибка удаления", app))
                 prompt("Нажмите Enter")
-                return
 
         elif choice == "3" and ps.installed:
             current = ps.config.get("transport", "tcp")

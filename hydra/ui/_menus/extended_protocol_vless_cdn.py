@@ -36,7 +36,7 @@ from hydra.ui.tui import (
     success,
 )
 
-from hydra.ui._menus.extended_protocol_common import _application, _desired_state
+from hydra.ui._menus.extended_protocol_common import _application, _apply_error_text, _desired_state, _show_plugin_traffic
 
 
 def _set_enabled(state: AppState, desired: object, app: ApplicationService) -> bool:
@@ -264,18 +264,31 @@ def _menu_vless_cdn(
             ("Режим медиа", MEDIA_MODE_LABELS[mode]),
             *_media_state(mode, config),
         ]
+        is_installed = bool(config.get("cert_file"))
+        is_running = False
+        status_error = ""
+        if is_installed:
+            try:
+                runtime = app.protocols.status(PROTOCOL_NAME, state)
+                running_attr = getattr(runtime, "running", None)
+                is_running = running_attr if isinstance(running_attr, bool) else bool(desired.enabled)
+                status_error = str(getattr(runtime, "error", "") or "")
+            except Exception as exc:
+                status_error = str(exc) or exc.__class__.__name__
+
         protocol_status_panel(
             PROTOCOL_NAME,
-            installed=bool(config.get("cert_file")),
+            installed=is_installed,
             enabled=desired.enabled,
-            running=bool(desired.enabled and config.get("cert_file")),
+            running=is_running,
             port=as_int(config.get("core_port")),
             details=details,
+            error=status_error,
             display_name=plugin.meta.display_name,
         )
 
         options: list[tuple[str, str, str]] = []
-        if config.get("cert_file"):
+        if is_installed:
             options.append(
                 (
                     "1",
@@ -283,13 +296,17 @@ def _menu_vless_cdn(
                     "Отключить протокол" if desired.enabled else "Активировать протокол",
                 ),
             )
+            options.append(
+                (
+                    "2",
+                    "🧬 Отпечаток клиента",
+                    "Чей ClientHello имитирует клиент: chrome, firefox, safari… или none — решает клиент",
+                ),
+            )
+            if desired.enabled:
+                options.append(("3", "📊 Трафик протокола", "Учтённые байты по пользователям"))
             options.extend(
                 [
-                    (
-                        "2",
-                        "🧬 Отпечаток клиента",
-                        "Чей ClientHello имитирует клиент: chrome, firefox, safari… или none — решает клиент",
-                    ),
                     ("5", "📹 Источник потока", "URL для видео-режима: HLS-плейлист или RTSP"),
                     ("6", "🎞 Режим медиа", "Видео (живой поток) или фото региона — что видит посетитель"),
                     ("7", "⚙️ Настройки потока", "Сегмент, окно плейлиста, пауза без зрителя"),
@@ -310,33 +327,35 @@ def _menu_vless_cdn(
 
         if choice == "0":
             return
-        if choice == "1" and not config.get("cert_file"):
+        if choice == "1" and not is_installed:
             _install(state, plugin, app)
         elif choice == "1":
             if _set_enabled(state, desired, app):
                 success("Отключено" if desired.enabled else "Активировано")
             else:
-                error("Не удалось изменить состояние протокола")
+                error(_apply_error_text("Не удалось изменить состояние протокола", app))
             prompt("Нажмите Enter")
-        elif choice == "2" and config.get("cert_file"):
+        elif choice == "2" and is_installed:
             _set_fingerprint(state, plugin, app)
-        elif choice == "5" and config.get("cert_file"):
+        elif choice == "3" and is_installed and desired.enabled:
+            _show_plugin_traffic(state, plugin, app)
+        elif choice == "5" and is_installed:
             _set_camera(state, plugin, app)
-        elif choice == "6" and config.get("cert_file"):
+        elif choice == "6" and is_installed:
             _set_mode(state, plugin, app)
-        elif choice == "7" and config.get("cert_file"):
+        elif choice == "7" and is_installed:
             _set_stream(state, plugin, app)
-        elif choice == "8":
+        elif choice == "8" and is_installed:
             if confirm("Переустановить протокол с новыми доменами?", default=False):
                 _install(state, plugin, app)
-        elif choice == "9":
+        elif choice == "9" and is_installed:
             if not confirm("Удалить протокол, страницу и таймер?", default=False):
                 continue
             if app.uninstall_vless_cdn(state):
                 success("Удалено")
                 prompt("Нажмите Enter")
                 return
-            error("Ошибка удаления")
+            error(_apply_error_text("Ошибка удаления", app))
             prompt("Нажмите Enter")
 
 

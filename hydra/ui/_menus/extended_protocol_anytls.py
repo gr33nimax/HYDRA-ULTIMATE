@@ -53,6 +53,7 @@ def _menu_anytls(
         ps = _desired_state(state, p.meta.name)
 
         # Статус
+        preset_label = "по умолчанию"
         try:
             st = app.protocols.status(p.meta.name)
             current_preset = app.plugin_query(
@@ -84,10 +85,10 @@ def _menu_anytls(
                 options.append(("1", "⏸️  Выключить", "Отключить протокол"))
                 options.append(("2", "📊 Трафик протокола", "Учтённые байты по пользователям"))
                 options.append(("3", "🔒 Обфускация трафика", f"Текущий режим: {preset_label}"))
-            if decoy := decoy_option(p, ps):
-                options.append(("4", *decoy))
             else:
                 options.append(("1", "▶️  Включить", "Активировать протокол"))
+            if decoy := decoy_option(p, ps):
+                options.append(("4", *decoy))
 
             options.append(("8", "🔄 Переустановить", "Переустановка протокола"))
             options.append(("9", "❌ Удалить", "Полное удаление"))
@@ -124,19 +125,20 @@ def _menu_anytls(
 
         elif choice == "8" and ps.installed:
             if confirm("Переустановить?", default=False):
-                ok = app.protocols.reinstall(state, p.meta.name)
-                if ok:
+                if app.protocols.reinstall(state, p.meta.name):
                     success("Переустановлено!")
                 else:
-                    error("Ошибка установки")
+                    error(_apply_error_text("Ошибка переустановки", app))
                 prompt("Нажмите Enter")
 
         elif choice == "9" and ps.installed:
             if confirm("Вы уверены, что хотите полностью удалить AnyTLS?", default=False):
-                app.protocols.uninstall(state, p.meta.name)
-                success("Удалено")
+                if app.protocols.uninstall(state, p.meta.name):
+                    success("Удалено")
+                    prompt("Нажмите Enter")
+                    return
+                error(_apply_error_text("Ошибка удаления", app))
                 prompt("Нажмите Enter")
-                return
 
 
 def _menu_anytls_obfuscation(

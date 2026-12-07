@@ -171,6 +171,7 @@ def test_the_menu_offers_the_media_mode_item_once_provisioned():
     state = _provisioned_state()
     app = MagicMock()
     app.admin.load_state.return_value = state
+    app.protocols.status.return_value = MagicMock(running=False, error="sing-box stopped")
     captured: dict[str, list[tuple[str, str, str]]] = {}
 
     def fake_menu(options, title):
@@ -187,7 +188,9 @@ def test_the_menu_offers_the_media_mode_item_once_provisioned():
     keys = [key for key, _, _ in captured["options"]]
     assert "6" in keys, "без пункта режим не переключить"
     assert "5" in keys
+    assert "3" in keys, "просмотр трафика должен быть доступен при включённом протоколе"
     assert "2" in keys, "без пункта отпечаток клиента не выбрать"
+    assert panel.call_args.kwargs["running"] is False
 
     # Панель обязана показать режим и его состояние: иначе настройка невидимая.
     details = dict(panel.call_args.kwargs["details"])

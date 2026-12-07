@@ -37,5 +37,4 @@ def change_uot(
         error(str(exc))
         prompt("Нажмите Enter")
         return None
-    prompt("Нажмите Enter")
     return changed

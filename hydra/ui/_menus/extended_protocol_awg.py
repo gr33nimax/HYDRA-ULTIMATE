@@ -70,14 +70,14 @@ def _menu_amneziawg(
                 port=st.port,
                 details=details,
             )
-        except RuntimeError as exc:
+        except Exception as exc:
             protocol_status_panel(
                 p.meta.name,
                 installed=ps.installed,
                 enabled=ps.enabled,
                 running=False,
                 port=ps.port,
-                error=str(exc),
+                error=str(exc) or exc.__class__.__name__,
             )
 
         options = []
@@ -106,29 +106,21 @@ def _menu_amneziawg(
             break
 
         elif choice == "1":
-            if not ps.installed:
-                info("Установка...")
-                ok = app.protocols.install(state, p.meta.name)
-                if ok:
-                    success("Установлено!")
-                    try:
-                        if app.protocols.enable(state, p.meta.name):
-                            success("Протокол включён и применён")
-                        else:
-                            error(_apply_error_text(app=app))
-                    except Exception as e:
-                        error(f"Ошибка активации протокола: {e}")
-                else:
-                    error("Ошибка установки")
-            elif ps.enabled:
+            if ps.enabled:
                 if app.protocols.disable(state, p.meta.name):
                     success("Протокол выключен")
                 else:
                     error(_apply_error_text(app=app))
             else:
+                if not ps.installed:
+                    info("Установка...")
                 try:
-                    if app.protocols.enable(state, p.meta.name):
-                        success("Протокол включён")
+                    if app.protocols.activate(state, p.meta.name):
+                        success(
+                            "Протокол установлен, включён и применён"
+                            if not ps.installed
+                            else "Протокол включён",
+                        )
                     else:
                         error(_apply_error_text(app=app))
                 except Exception as e:
@@ -155,17 +147,19 @@ def _menu_amneziawg(
 
         elif choice == "8" and ps.installed:
             if confirm("Переустановить?", default=False):
-                ok = app.protocols.reinstall(state, p.meta.name)
-                if ok:
+                if app.protocols.reinstall(state, p.meta.name):
                     success("Переустановлено!")
                 else:
-                    error("Ошибка установки")
+                    error(_apply_error_text("Ошибка переустановки", app))
                 prompt("Нажмите Enter")
 
         elif choice == "9" and ps.installed:
             if confirm("Вы уверены, что хотите полностью удалить AmneziaWG?", default=False):
-                app.protocols.uninstall(state, p.meta.name)
-                success("Удалено")
+                if app.protocols.uninstall(state, p.meta.name):
+                    success("Удалено")
+                    prompt("Нажмите Enter")
+                    return
+                error(_apply_error_text("Ошибка удаления", app))
                 prompt("Нажмите Enter")
 
 
@@ -176,6 +170,11 @@ def _tune_awg_hardware(
 ):
     del state, p
     app = _application(app)
+    if not confirm(
+        "Применить оптимальный сетевой профиль HYDRA? Текущие значения будут сохранены",
+        default=True,
+    ):
+        return
     info("Анализ и оптимизация VPS...")
     report = app.admin.apply_network_tuning()
 

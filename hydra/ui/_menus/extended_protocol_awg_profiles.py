@@ -38,6 +38,7 @@ def _manage_awg_profiles(
 ):
     app = _application(app)
     while True:
+        state = app.admin.load_state()
         clear()
         profiles = app.plugin_query(
             "amneziawg",

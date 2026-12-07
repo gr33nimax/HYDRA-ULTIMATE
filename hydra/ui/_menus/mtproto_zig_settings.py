@@ -121,6 +121,7 @@ def _open_cover_domain(
         return
     if chosen == current:
         info(f"Домен FakeTLS уже задан: {chosen}")
+        prompt("Нажмите Enter")
         return
     if current and not confirm(
         "Смена домена FakeTLS сделает нерабочими все выданные FakeTLS-ссылки: "
@@ -212,6 +213,7 @@ def _change_mode(
     chosen = new_domain or domain
     if _unchanged(configuration, target, mode, domain, chosen):
         info(f"Режим WEB уже выбран: {target}")
+        prompt("Нажмите Enter")
         return None
     return app.plugin_command(
         state,

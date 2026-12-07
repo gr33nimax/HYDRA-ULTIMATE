@@ -107,6 +107,7 @@ def _menu_naive(
         changed = change_uot(state, app)
         if changed is not None:
             _report_change(app, changed, "Настройки NaiveProxy обновлены")
+            prompt("Нажмите Enter")
         return
 
     network = {"2": "tcp", "3": "quic", "4": "both"}.get(selected)
@@ -137,21 +138,22 @@ def _menu_shadowtls(
     from hydra.ui._menus.shadowtls_settings import choose_shadowtls_sni
 
     value = choose_shadowtls_sni()
-    if value:
-        try:
-            changed = app.plugin_command(
-                state,
-                "shadowtls",
-                "set_handshake_sni",
-                value=value,
-            )
-            _report_change(
-                app,
-                changed,
-                f"SNI ShadowTLS изменён на {value}",
-            )
-        except ValueError as exc:
-            error(str(exc))
+    if not value:
+        return
+    try:
+        changed = app.plugin_command(
+            state,
+            "shadowtls",
+            "set_handshake_sni",
+            value=value,
+        )
+        _report_change(
+            app,
+            changed,
+            f"SNI ShadowTLS изменён на {value}",
+        )
+    except ValueError as exc:
+        error(str(exc))
     prompt("Нажмите Enter")
 
 

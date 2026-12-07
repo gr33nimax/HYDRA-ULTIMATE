@@ -212,7 +212,7 @@ def _reinstall_or_remove(
             if app.protocols.reinstall(state, name):
                 success("Переустановлено!")
             else:
-                error("Ошибка переустановки")
+                error(_apply_error_text("Ошибка переустановки", app))
             prompt("Нажмите Enter")
         return False
     if choice != "9":
@@ -221,10 +221,11 @@ def _reinstall_or_remove(
         return False
     if app.protocols.uninstall(state, name):
         success("Удалено")
-    else:
-        error("Ошибка удаления")
+        prompt("Нажмите Enter")
+        return True
+    error(_apply_error_text("Ошибка удаления", app))
     prompt("Нажмите Enter")
-    return True
+    return False
 
 
 def menu_plugin(

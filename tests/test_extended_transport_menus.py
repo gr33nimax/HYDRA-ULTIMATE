@@ -196,3 +196,140 @@ def test_snell_tui_picks_a_v6_mode():
         obfs_mode="none",
         mode="unsafe-raw",
     )
+
+
+def test_anytls_disabled_still_offers_enable_alongside_decoy():
+    from hydra.plugins.anytls.plugin import AnyTLSPlugin
+    from hydra.ui._menus import extended_protocol_anytls
+
+    state = AppState(
+        protocols={"anytls": PluginState(installed=True, enabled=False)},
+    )
+    app = MagicMock()
+    app.admin.load_state.return_value = state
+    app.protocols.status.return_value = SimpleNamespace(
+        installed=True, enabled=False, running=False, port=443, info={},
+    )
+    app.plugin_query.return_value = "web_browsing"
+    captured = {}
+
+    def choose(options, _title):
+        captured["options"] = options
+        return "0"
+
+    with (
+        patch.object(extended_protocol_anytls, "clear"),
+        patch.object(extended_protocol_anytls, "protocol_status_panel"),
+        patch.object(extended_protocol_anytls, "menu", side_effect=choose),
+    ):
+        extended_protocol_anytls._menu_anytls(state, AnyTLSPlugin(), app)
+
+    by_key = {key: label for key, label, _ in captured["options"]}
+    assert by_key["1"] == "▶️  Включить"
+    assert "4" in by_key
+
+
+def test_anytls_uninstall_failure_does_not_exit_or_claim_success():
+    from hydra.plugins.anytls.plugin import AnyTLSPlugin
+    from hydra.ui._menus import extended_protocol_anytls
+
+    state = AppState(
+        protocols={"anytls": PluginState(installed=True, enabled=False)},
+    )
+    app = MagicMock()
+    app.admin.load_state.return_value = state
+    app.protocols.status.return_value = SimpleNamespace(
+        installed=True, enabled=False, running=False, port=443, info={},
+    )
+    app.plugin_query.return_value = "web_browsing"
+    app.protocols.uninstall.return_value = False
+    app.apply_error.return_value = "caddy failed"
+    errors = []
+    successes = []
+    choices = iter(["9", "0"])
+
+    with (
+        patch.object(extended_protocol_anytls, "clear"),
+        patch.object(extended_protocol_anytls, "protocol_status_panel"),
+        patch.object(extended_protocol_anytls, "menu", side_effect=lambda *_: next(choices)),
+        patch.object(extended_protocol_anytls, "confirm", return_value=True),
+        patch.object(extended_protocol_anytls, "error", errors.append),
+        patch.object(extended_protocol_anytls, "success", successes.append),
+        patch.object(extended_protocol_anytls, "prompt", return_value=""),
+    ):
+        extended_protocol_anytls._menu_anytls(state, AnyTLSPlugin(), app)
+
+    assert errors == ["caddy failed"]
+    assert successes == []
+
+
+def test_mieru_install_uses_transactional_activate_and_refreshes_state():
+    from hydra.ui._menus import extended_protocol_mieru
+
+    stale = AppState(protocols={"mieru": PluginState(installed=False, enabled=False)})
+    fresh = AppState(protocols={"mieru": PluginState(installed=True, enabled=True)})
+    plugin = SimpleNamespace(meta=SimpleNamespace(name="mieru", description="Mieru"))
+    app = MagicMock()
+    app.admin.load_state.side_effect = [stale, fresh]
+    app.protocols.status.return_value = SimpleNamespace(
+        installed=True, enabled=True, running=True, port=20443, info={},
+    )
+    app.plugin_query.return_value = "default"
+    app.protocols.activate.return_value = True
+    choices = iter(["1", "0"])
+
+    with (
+        patch.object(extended_protocol_mieru, "clear"),
+        patch.object(extended_protocol_mieru, "protocol_status_panel"),
+        patch.object(extended_protocol_mieru, "menu", side_effect=lambda *_: next(choices)),
+        patch.object(extended_protocol_mieru, "info"),
+        patch.object(extended_protocol_mieru, "success"),
+        patch.object(extended_protocol_mieru, "prompt", return_value=""),
+    ):
+        extended_protocol_mieru._menu_mieru(stale, plugin, app)
+
+    assert app.admin.load_state.call_count == 2
+    app.protocols.activate.assert_called_once_with(stale, "mieru")
+    app.protocols.install.assert_not_called()
+
+
+def test_awg_uninstall_exits_menu_on_success_and_tuning_confirms():
+    from hydra.ui._menus import extended_protocol_awg
+
+    state = AppState(protocols={"amneziawg": PluginState(installed=True, enabled=True)})
+    plugin = SimpleNamespace(meta=SimpleNamespace(name="amneziawg", description="AWG"))
+    app = MagicMock()
+    app.admin.load_state.return_value = state
+    app.protocols.status.return_value = SimpleNamespace(
+        installed=True, enabled=True, running=True, port=51820,
+    )
+    app.plugin_query.return_value = []
+    app.protocols.uninstall.return_value = True
+
+    with (
+        patch.object(extended_protocol_awg, "clear"),
+        patch.object(extended_protocol_awg, "protocol_status_panel"),
+        patch.object(extended_protocol_awg, "menu", return_value="9"),
+        patch.object(extended_protocol_awg, "confirm", return_value=True),
+        patch.object(extended_protocol_awg, "success"),
+        patch.object(extended_protocol_awg, "prompt", return_value=""),
+    ):
+        extended_protocol_awg._menu_amneziawg(state, plugin, app)
+
+    app.protocols.uninstall.assert_called_once_with(state, "amneziawg")
+
+    with patch.object(extended_protocol_awg, "confirm", return_value=False):
+        extended_protocol_awg._tune_awg_hardware(state, plugin, app)
+    app.admin.apply_network_tuning.assert_not_called()
+
+
+def test_shadowtls_cancel_does_not_prompt_for_enter():
+    from hydra.ui._menus import plugin_settings
+
+    with (
+        patch("hydra.ui._menus.shadowtls_settings.choose_shadowtls_sni", return_value=""),
+        patch.object(plugin_settings, "prompt") as prompt_mock,
+    ):
+        plugin_settings._menu_shadowtls(AppState(), object(), MagicMock())
+
+    prompt_mock.assert_not_called()
