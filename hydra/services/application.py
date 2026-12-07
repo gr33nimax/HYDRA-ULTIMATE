@@ -41,9 +41,9 @@ from hydra.services.configuration_plan import (
     ConfigurationPlanning,
     UnavailableConfigurationPlanning,
 )
-from hydra.services.certificate_audit import (
-    CertificateInspection,
-    UnavailableCertificateInspection,
+from hydra.services.certificate_management import (
+    CertificateManagement,
+    UnavailableCertificateManagement,
 )
 from hydra.services.logs import LogOperations, UnavailableLogOperations
 from hydra.services.diagnostics import (
@@ -68,6 +68,10 @@ from hydra.services.uninstall import (
     UninstallOperations,
 )
 from hydra.services.users import UserService
+from hydra.services.managed_nodes.operations import (
+    ManagedNodeOperations,
+    UnavailableManagedNodeOperations,
+)
 from hydra.services.calls import CallOperations, UnavailableCallOperations
 from hydra.services.maintenance import (
     MaintenanceOperations,
@@ -129,8 +133,8 @@ class ApplicationService:
     uninstaller: UninstallOperations = field(
         default_factory=UnavailableUninstallOperations,
     )
-    certificates: CertificateInspection = field(
-        default_factory=UnavailableCertificateInspection,
+    certificates: CertificateManagement = field(
+        default_factory=UnavailableCertificateManagement,
     )
     calls: CallOperations = field(
         default_factory=lambda: cast(CallOperations, UnavailableCallOperations()),
@@ -139,6 +143,9 @@ class ApplicationService:
         default_factory=UnavailableMaintenanceOperations,
     )
     kernel: KernelOperations = field(default_factory=UnavailableKernelOperations)
+    nodes: ManagedNodeOperations = field(
+        default_factory=UnavailableManagedNodeOperations,
+    )
 
     def status(self, state: AppState) -> dict[str, Any]:
         from hydra.core.status import build_status

@@ -20,6 +20,14 @@ def _source() -> str:
     return SCRIPT.read_text(encoding="utf-8")
 
 
+def test_updater_has_no_retired_node_contract_gate():
+    source = _source()
+    assert 'HYDRA_TARGET_REV="${HYDRA_TARGET_REV:-}"' in source
+    assert 'TARGET_SHA="$HYDRA_TARGET_REV"' in source
+    assert "NODE_CONTRACT_VERSION" not in source
+    assert "HYDRA_EXPECT_NODE_CONTRACT_VERSION" not in source
+
+
 def test_existing_install_updater_is_transactional_and_main_by_default():
     source = _source()
     assert 'HYDRA_REF="${HYDRA_REF:-main}"' in source

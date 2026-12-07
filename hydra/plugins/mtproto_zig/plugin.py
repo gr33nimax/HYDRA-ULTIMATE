@@ -32,7 +32,7 @@ from .constants import (
 from .credentials import derive_secret, derive_username
 
 
-class MtprotoZigPlugin(DecoyThemeSupport, BasePlugin):
+class MtprotoZigPlugin(configuration.MtprotoNodePreparationMixin, DecoyThemeSupport, BasePlugin):
     decoy_default_theme = "landing"
     meta = PluginMeta(
         name="mtproto_zig",

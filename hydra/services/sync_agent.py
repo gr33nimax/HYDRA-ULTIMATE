@@ -1,4 +1,5 @@
 """Background synchronization entrypoint and process-level adapters."""
+
 from __future__ import annotations
 
 import sys
@@ -52,9 +53,7 @@ def run_sync(
     """Run one synchronization cycle and report partial failures."""
     with _single_run() as acquired:
         if not acquired:
-            message = (
-                "Sync Agent уже выполняется другим процессом"
-            )
+            message = "Sync Agent уже выполняется другим процессом"
             _log(message)
             return False, message
         return _run_sync(

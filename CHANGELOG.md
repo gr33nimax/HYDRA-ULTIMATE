@@ -1,6 +1,6 @@
 # Changelog
 
-**Релизы:** [3.0.0](#300--25-сентября-2026) · [2.5.5](#255--27-июля-2026) · [2.5.4](#254--26-июля-2026) ·
+**Релизы:** [3.0.1](#301--7-декабря-2026) · [3.0.0](#300--25-сентября-2026) · [2.5.5](#255--27-июля-2026) · [2.5.4](#254--26-июля-2026) ·
 [2.5.3](#253--24-июля-2026) ·
 [2.5.2](#252--21-июля-2026) · [2.5.1-dev](#251-dev--fortress--21-июля-2026) ·
 [2.5.0](#250--20-июля-2026) · [2.4.1](#241--19-июля-2026) ·
@@ -8,15 +8,46 @@
 [2.3.4](#234--11-июля-2026) · [2.3.3](#233--9-июля-2026) ·
 [2.3.2](#232--9-июля-2026) · [2.0.0](#200--базовый-публичный-релиз)
 
-## [Unreleased]
+## [3.0.1] — 7 декабря 2026
+
+### Добавлено
+
+- Полный реворк управляемых нод и двух-hop каскадов (`vless`, `anytls`) поверх штатного Sing-Box `auth_user` routing (`CascadeOverlay` + `CascadeSecretStore`) для схем `base -> node`, `node -> base` и `node -> node` без зависимости от `hydracore#19`/`grpcio`: добавлены сквозная проверка живого маршрута (`check_cascade`), принудительное локальное удаление (`force=True`) и экспорт каскадов в подписки (для основы и удалённой входной ноды).
+- Оффлайн-удаление недоступной ноды из панели и подписок без SSH (`forget` с очисткой связанных каскадов, артефактов и трафика) и удалённое обновление нод с основы по SSH (`upgrade`).
+- Полноценный CLI для нод и каскадов: `hydra node {list,sync,check,upgrade,remove,forget}` и `hydra cascade {list,check,create,rename,remove}`.
+- Подменю «TLS-сертификаты» рядом с Sync Agent: полный локальный инвентарь Certbot (включая неиспользуемые сертификаты), сроки и назначения, принудительный перевыпуск и удаление по точному подтверждению имени. Операции используют apply lock, snapshot/rollback lineage и TLS-служб, события apply journal; назначенный сертификат можно удалить с явным предупреждением, без отключения протоколов и без отзыва у CA. Внешние настроенные TLS-файлы доступны только для просмотра.
+- Форматы подписок FlClash/Mihomo (`format=clash`, alias `flclash`) и Happ (`format=happ`): автодетект по User-Agent, ручные ссылки в TUI, выбор только совместимых профилей основы и managed nodes; чужие NekoBox-контейнеры не попадают в Happ, неизвестные XHTTP-расширения не упрощаются для Clash.
+- Managed nodes v2: enrollment по подтверждённому SSH host key, pinned source SHA, ограниченный mTLS `/v1` agent, durable operations и локальные receipt-committed profile bundles.
+- Изменение протокола атомарно записывает definition, frozen `NodeDesired` и pending apply operation одним state CAS до network/host effects; resume продолжает с теми же operation ID и payload.
+- Apply proof привязан к digest runtime-конфигурации отдельно от process billing epoch: config-only change отзывает stale receipt, не начисляя прежние absolute counters повторно.
+- Мягкая обработка ошибок в TUI каскадов и фильтрация выбранного входа из кандидатов выхода; `vless_cdn`: исправлены `needs_mux` при одиночном использовании, передача `encryption_mode` в `share_link`, автоподготовка/сертификат `origin_host` и сохранение ключей на управляемых нодах, а также сбалансированные дефолты XHTTP/XMUX (`sc_max_each_post_bytes: 1000-6000`, `x_padding_bytes: 32-128`, `sc_max_buffered_posts: 50`, `max_connections: 4`, `h_max_reusable_secs: 60-120`, `h_keep_alive_period: 15`) для стабильной работы через Yandex CDN.
 
 ### Изменено
 
+- Managed-node enrollment закрепляет выбранную ветку и revision SHA в плане; параметрические формы ограничены whitelisted transport fields и проверяются до подтверждения установки.
+
+- Документация Hydra VK Tunnel уточняет источник локальных VK cookies: **WhitelistBypass.Creator** из `https://github.com/kulikov0/whitelist-bypass/releases`; managed-node cookie import не входит в текущую v2 surface.
 - VLESS через CDN: отпечаток ClientHello вынесен оператору тем же списком, что у прямого VLESS (пункт «Отпечаток клиента» в TUI, команда `set_utls_fingerprint`). По умолчанию `chrome` — ровно то, что было жёстко зашито раньше, поэтому существующие инсталляции и уже выданные ссылки не меняются. `none` означает «решает клиент»: блок `utls` в профиль не пишется и параметр `fp` в share-ссылку не попадает — это заметнее для DPI, поэтому выбор и вынесен оператору.
 - Прямой `vless` (режим `tls`) приведён к рекомендациям сообщества XTLS: uTLS-отпечаток клиента по умолчанию `chrome` вместо `none` (раздаётся клиентам сразу, меняется командой `set_tuning utls_fingerprint=` и из TUI как раньше); дефолтный XHTTP-путь `/xhttp` → `/api/v1/session` (буквальное имя транспорта больше не светится в дефолте); серверные `max_buffered_posts` и `server_max_header_bytes` вынесены из клиентского профиля и share-ссылки — клиенту они не нужны. XMUX-поля в прямой вход намеренно не добавлены: для stream-up за прямым TLS их не заполняют, ядро само рандомит диапазоны. Значения существующего state не меняются автоматически — новые дефолты применяются к новым установкам либо командой на существующем.
 
 ### Исправлено
 
+- SSH-preflight ноды отправляет синтаксически корректную Python-команду чтения `/etc/os-release` вместо сломанного вложенного `exec`, вызывавшего `File "<string>", line 1`. Парсер занятых портов принимает бинарный вывод OpenSSH с проверкой UTF-8; preflight остаётся read-only, SSH host-key pinning не обходится.
+
+- Production-планировщик установки ноды правильно передаёт выбранную ветку `main`/`dev` при разрешении revision SHA: URL репозитория больше не подставляется вместо имени ветки. Устранена ошибка `managed-node source branch must be main or dev` до запуска установки.
+
+- В меню `9 Ноды` результат мастера добавления ноды остаётся на экране до Enter; ошибка больше не стирается немедленным возвратом в меню. Неожиданные исключения мастера показываются вместо выхода из меню. Это исправление отображения, а не подтверждение успешной установки VPS.
+
+- Установка qWDTT снова собирает `wdtt-server`: upstream перенёс серверный пакет из корня репозитория в каталог `server/`, поэтому сборка корневого пакета падала с `no Go files in /tmp/.../proxy-turn-vk-android-master`. Сборка идёт по каталогу, который реально содержит `main.go`.
+
+- AmneziaWG links percent-encode the full profile fragment; the regression uses the current `ConfirmedProfile` contract, not the removed legacy export DTO.
+
+- Маскирование секретов в логах и диагностике усилено: скрываются значение `Authorization` вместе со схемой (`Bearer`/`Basic`), cookie-заголовки, блоки приватных ключей целиком и учётные данные в URL. Раньше токен после `Bearer` и session cookie попадали в вывод как есть.
+
+- Managed-node wizard exposes whitelisted protocol fields with bounds and preflight checks; unknown, secret-shaped material is rejected before crossing the v2 contract.
+- Managed-node protocol parameters are serialized into `ProtocolAssignment`; the wizard supplies TCP/443 only when a transport form has no explicit listener port.
+- Managed-node setup resolves the selected branch once, confirms the host key and plan, and persists the exact pinned source revision. This updater does not upgrade remote nodes.
+- Managed-node actions use the ApplicationService port and numeric TUI choices; the read-only local emergency surface does not expose user or protocol mutations.
 - В обзоре протоколов («Протоколы · обзор») у `calls` и `vless_cdn` вместо «порт —» показывается фактический порт слушателя: обзор берёт его из `PluginStatus.port`, а эти плагины поле не заполняли, хотя inbound на порту слушал.
 - В панели Hydra VK Tunnel (протокол `calls`) появилась строка «Порт»: раньше она не рисовалась вообще, потому что значение не доходило из сервиса до панели, и оператор не видел, какой UDP-порт открыт в firewall. Нормализация порта переехала в контракт `calls` и теперь одна на firewall-путь и на показ.
 - В панели протокола `vless` строка «Порт» показывает фактический порт слушателя: за SNI-мультиплексором это внутренний порт (публичный 443 держит frontend Caddy), а единственным TLS-бэкендом — сам 443. Раньше там стояла константа 443 в любом режиме.

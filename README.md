@@ -7,7 +7,7 @@
 
 **Оркестратор многопротокольных прокси-серверов на базе Sing-Box**
 
-[![Version](https://img.shields.io/badge/version-3.0.0-blue.svg?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.0.1-blue.svg?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.10%20%E2%80%93%203.13-green.svg?style=flat-square)](https://www.python.org/)
 [![License](https://img.shields.io/badge/license-GPLv3-blue.svg?style=flat-square)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Ubuntu%20%7C%20Debian-lightgrey.svg?style=flat-square)](https://ubuntu.com/)
@@ -54,7 +54,7 @@ Sing-Box, Caddy L4 и nftables — производная от него. При�
 </table>
 
 > [!IMPORTANT]
-> `3.0.0` — текущая версия ветки `main`.
+> `3.0.1` — текущая версия ветки `main`.
 > Для рабочей эксплуатации используйте чистый Ubuntu 22.04+ или Debian 12+ и
 > обязательно настройте резервное копирование.
 
@@ -66,7 +66,8 @@ Sing-Box, Caddy L4 и nftables — производная от него. При�
 - 🔄 **Изменения без страха.** Каждый шаг применения имеет снимок и откат; при
   сбое возвращаются state, конфигурации, firewall и плагины.
 - 🔐 **TLS под контролем.** Сертификаты проверяются на домен, срок и соответствие
-  ключу до применения.
+  ключу до применения. В сервисных настройках доступны список сертификатов,
+  принудительный перевыпуск и удаление с подтверждением имени.
 - 🛰 **Порт 443 на несколько транспортов.** Caddy L4 разбирает SNI и отдаёт
   соединение владельцу домена; конфликт слушателей отклоняется до применения.
 - 👥 **Пользователь — одна транзакция.** Добавление, блокировка, лимиты трафика и
@@ -107,7 +108,7 @@ Sing-Box, Caddy L4 и nftables — производная от него. При�
 
 Порты, владельцы, службы, пути и файлы состояния —
 [REFERENCE.md](docs/REFERENCE.md). Какие транспорты понимают целевые клиенты
-(Shadowrocket, NekoBox, Throne, HydraBox) — [COMPATIBILITY.md](docs/COMPATIBILITY.md).
+(Shadowrocket, NekoBox, Throne, HydraBox, FlClash, Happ) — [COMPATIBILITY.md](docs/COMPATIBILITY.md).
 Операции протоколов, параметры и примеры — [CLI.md](docs/CLI.md#плагины).
 
 ## Установка
@@ -157,6 +158,7 @@ state, код и службы восстанавливаются. Состав �
 | :--- | :--- |
 | [docs/](docs/) | Указатель всей документации |
 | [UPGRADE.md](docs/UPGRADE.md) | Установка, обновление и откат |
+| [NODES.md](docs/NODES.md) | Managed nodes v2: enrollment, apply recovery, subscriptions and limitations |
 | [CLI.md](docs/CLI.md) | Команды, JSON-контракт, коды ошибок, сценарии |
 | [REFERENCE.md](docs/REFERENCE.md) | Модули, службы, пути, порты, файлы состояния |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | Слои, инварианты, транзакции, state |

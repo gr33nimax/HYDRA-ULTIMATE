@@ -132,6 +132,9 @@ hydra check
 - Переключение на новый release атомарно; ранее активные службы (включая Caddy L4)
   останавливаются и запускаются снова, потом идёт повторная проверка.
 - Любой сбой после точки невозврата откатывает state, код, wrapper и службы.
+- `HYDRA_TARGET_REV` задаёт только revision обновляемой основы. Этот updater не
+  устанавливает и не обновляет удалённые managed nodes и не проверяет node-only
+  wire-contract versions.
 
 Порядок этапов, состав снимка отката и внутренние гарантии — в
 [ARCHITECTURE.md](ARCHITECTURE.md).
@@ -173,6 +176,7 @@ engine и передаёт ему управление. SHA ветки разр�
 | Переменная | По умолчанию | Назначение |
 | :--- | :--- | :--- |
 | `HYDRA_REF` | `main` | Ветка, чей точный SHA нужно установить |
+| `HYDRA_TARGET_REV` | пусто | Необязательный полный SHA-1; переопределяет tip ветки |
 | `HYDRA_REPO_URL` | официальный репозиторий | Git remote |
 | `HYDRA_INSTALL_DIR` | `/opt/hydra` | Стабильная точка входа установки |
 | `HYDRA_RELEASES_DIR` | `/opt/hydra-releases` | Каталог изолированных release |
@@ -180,6 +184,15 @@ engine и передаёт ему управление. SHA ветки разр�
 | `HYDRA_KEEP_RELEASES` | `3` | Сколько release остаётся после успешного обновления |
 | `HYDRA_KEEP_BACKUP_DAYS` | `7` | Сколько дней хранятся снимки отката |
 | `HYDRA_UPGRADE_LOCK_FILE` | `/run/lock/hydra-upgrade.lock` | Блокировка против одновременных обновлений |
+
+### Managed nodes
+
+`upgrade.sh` обновляет основу и не управляет ревизией удалённых managed nodes.
+Установка из пункта `9 Ноды` закрепляет точный source SHA в плане; отдельного
+legacy `node-control` contract gate или node-specific updater-переменной больше нет.
+Удалённый агент использует отдельный pinned SSH enrollment и ограниченный mTLS
+`/v1` API. См. [NODES.md](NODES.md) для действующих возможностей и ограничений;
+реальное обновление удалённой ноды этим updater не заявляется.
 
 ### Длительность простоя
 
@@ -267,7 +280,10 @@ State Format v1. Он сохраняет пользователей, credentials
 
 qWDTT не создаёт creator-комнаты и не использует VK cookies: после обновления
 удалите оставшиеся qWDTT creator units и Sync Agent, убедившись, что qWDTT
-работает. Для Hydra VK Tunnel импортируйте локальный JSON cookies
+работает. Для Hydra VK Tunnel получите JSON cookies через
+**WhitelistBypass.Creator** из
+[релизов whitelist-bypass](https://github.com/kulikov0/whitelist-bypass/releases)
+(скачивать нужно именно Creator), затем импортируйте локальный файл
 в меню `Calls · VK` — это доступно до установки Calls; JSON валидируется до
 атомарной замены `/etc/hydra/cookiesvk/cookies-vk.json` (`0600`). Затем Calls
 сам создаёт и обслуживает пул ровно из 4 VK-комнат.

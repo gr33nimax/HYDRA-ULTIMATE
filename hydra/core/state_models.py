@@ -22,6 +22,7 @@ from hydra.core.state_kernel_models import (
     validate_kernel_config,
 )
 from hydra.core.state_network_models import NetworkConfig
+from hydra.core.state_managed_nodes import validate_managed_nodes_extensions
 from hydra.core.state_validation import (
     supports_personal_protocol_access,
     validate_raw_state,
@@ -154,6 +155,7 @@ def validate_state(state: AppState) -> None:
         )
     validate_headless_creator(state.headless_creator)
     validate_kernel_config(state.kernel)
+    validate_managed_nodes_extensions(state.feature_extensions)
     validate_configuration_names(
         state.configuration_names,
         path="configuration_names",

@@ -109,51 +109,38 @@ class OrchestrationService:
 
     def apply_config(self, state: AppState) -> bool:
         if not self._apply_lock.acquire(blocking=False):
-            self._set_apply_error(
-                "Применение конфигурации уже выполняется",
-            )
+            self._set_apply_error("Применение конфигурации уже выполняется")
             self._journal("rejected", reason="already_running")
             return False
         try:
             with self._process_apply_guard() as acquired:
                 if not acquired:
-                    self._set_apply_error(
-                        "Применение конфигурации уже выполняется в другом процессе",
-                    )
-                    self._journal(
-                        "rejected",
-                        reason="already_running_process",
-                    )
+                    self._set_apply_error("Применение конфигурации уже выполняется в другом процессе")
+                    self._journal("rejected", reason="already_running_process")
                     return False
-                snapshot = copy.deepcopy(state)
-                try:
-                    applied = self._configuration_applier().apply(state)
-                except Exception as exc:
-                    self._set_apply_error(
-                        f"Неожиданная ошибка применения: {exc}",
-                    )
-                    self.singbox.log(
-                        "ERROR",
-                        self.last_apply_error(),
-                    )
-                    self._journal(
-                        "failed",
-                        stage="unexpected",
-                        error=self.last_apply_error(),
-                    )
-                    applied = False
-                if not applied:
-                    restore_state_in_place(state, snapshot)
-                    try:
-                        self.save_state(state)
-                    except Exception as exc:
-                        self.singbox.log(
-                            "ERROR",
-                            f"Не удалось восстановить состояние после сбоя: {exc}",
-                        )
-                return applied
+                return self._apply_state_transaction(state)
         finally:
             self._apply_lock.release()
+
+    def _apply_state_transaction(self, state: AppState) -> bool:
+        snapshot = copy.deepcopy(state)
+        try:
+            applied = self._configuration_applier().apply(state)
+        except Exception as exc:
+            self._set_apply_error(f"Неожиданная ошибка применения: {exc}")
+            self.singbox.log("ERROR", self.last_apply_error())
+            self._journal("failed", stage="unexpected", error=self.last_apply_error())
+            applied = False
+        if not applied:
+            restore_state_in_place(state, snapshot)
+            try:
+                self.save_state(state)
+            except Exception as exc:
+                self.singbox.log("ERROR", f"Не удалось восстановить состояние после сбоя: {exc}")
+        if applied:
+            # An apply error describes the last apply, not a permanent condition.
+            self._set_apply_error("")
+        return applied
 
     def _configuration_applier(self) -> ConfigurationApplier:
         return ConfigurationApplier(
@@ -307,6 +294,9 @@ class OrchestrationService:
 
     def add_user(self, state: AppState, user: User) -> None:
         self._user_lifecycle().add(state, user)
+
+    def reconcile_users(self, state: AppState, users: list[User]) -> None:
+        self._user_lifecycle().reconcile_users(state, users)
 
     def remove_user(self, state: AppState, email: str) -> None:
         self._user_lifecycle().remove(state, email)

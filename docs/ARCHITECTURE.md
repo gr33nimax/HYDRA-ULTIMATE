@@ -540,6 +540,17 @@ journalctl -u sing-box -u caddy-l4 --no-pager -n 100
 проверки: certbot на каждой попытке останавливает TLS-фронт, а Let's Encrypt
 ограничивает число неуспешных валидаций.
 
+Ручное обслуживание доступно через `ApplicationService.certificates`:
+read-only `inventory()` показывает все локальные lineage Certbot, а `reissue()`
+и `delete(confirmation=...)` выполняют явную операторскую транзакцию.
+`CertificateManager` использует тот же process apply lock, снимок scoped файлов,
+права/SHA-256 и безопасные symlink, rollback файлов перед восстановлением
+TLS-служб и события `certificate_*` общего apply journal. UI не вызывает
+Certbot, systemd или файловые операции напрямую. Desired state не меняется.
+Удаление назначенного сертификата разрешено только с точным подтверждением
+имени, не перезапускает службы и не отключает протоколы; CA revocation не
+выполняется. Внешние настроенные сертификаты доступны только для просмотра.
+
 ### Creator: Calls и qWDTT
 
 Calls и qWDTT — два потребителя одного creator'а. Каждый владеет своим desired
@@ -573,9 +584,24 @@ state, пулом blue/green-юнитов и откатом; lifecycle одно�
 
 ## 10. Границы текущей версии
 
-REST API и web-панель не входят в 3.0.0. Единственный административный адаптер —
-Telegram Admin Bot: он использует тот же `ApplicationService`, выполняет
-блокирующие операции вне event loop и не дублирует lifecycle-логику плагинов.
+Публичные REST API и web-панель не входят в 3.0.0. TUI, CLI и Telegram Admin Bot
+используют один `ApplicationService`; Telegram выполняет блокирующие операции
+вне event loop и не дублирует lifecycle-логику плагинов.
+
+Managed nodes используют `feature_extensions.managed_nodes` и прикладной port
+`ApplicationService.nodes`; старые `AppState.nodes`, `NodeConfig`, mTLS control API
+и old service package удалены, без миграции старых объектов в новые definitions.
+Agent доступен только через ограниченный mTLS `/v1` API; подписки читают локальные
+подтверждённые bundles и не обращаются к VPS. Протокольное изменение, frozen apply
+intent и pending operation сохраняются одним state CAS до сетевых действий. Apply
+receipt привязан к конфигурации запущенного процесса, а биллинг — только к epoch
+процесса и reset пользователя, поэтому смена конфигурации отзывает старую квитанцию,
+но не начисляет неизменившиеся абсолютные счётчики повторно. Общий Sync Agent
+обслуживает ноды раз в пять минут; targeted sync не запускает base-wide maintenance.
+
+Двух-hop cascade runtime пока не подключён к production wiring: capability options
+остаются fail-closed, а UI/scaffolding не подтверждают рабочий маршрут или quota
+accounting. Linux/VPS cascade evidence отсутствует. См. [NODES.md](NODES.md).
 
 Границы версии:
 

@@ -70,12 +70,10 @@ def needs_mux(state: MuxState, internal_ports: Mapping[str, int]) -> bool:
     """Decide whether the public TCP/443 SNI multiplexer is required."""
     for protocol in state.protocols.values():
         route = protocol.config.get(_DYNAMIC_ROUTE_KEY)
-        if (
-            protocol.enabled
-            and protocol.config.get("domain")
-            and isinstance(route, Mapping)
-            and route.get("kind") == _DYNAMIC_ROUTE_KIND
-        ):
+        if not (protocol.enabled and isinstance(route, Mapping) and route.get("kind") == _DYNAMIC_ROUTE_KIND):
+            continue
+        domain_key = route.get("domain_config") or "domain"
+        if isinstance(domain_key, str) and domain_key and protocol.config.get(domain_key):
             return True
 
     for name in ("anytls", "trusttunnel", "hysteria2"):

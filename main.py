@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-HYDRA v3.0.0 — Multi-Protocol Proxy Manager
+HYDRA v3.0.1 — Multi-Protocol Proxy Manager
 ====================================================
 
 Точка входа. Запуск: sudo python3 main.py
@@ -10,6 +10,7 @@ HYDRA v3.0.0 — Multi-Protocol Proxy Manager
 
 Никаких exec(), никаких глобальных переменных.
 """
+
 import sys
 import os
 from pathlib import Path
@@ -36,13 +37,33 @@ def check_python() -> None:
         sys.exit(1)
 
 
+def _is_managed_node_install() -> bool:
+    marker = Path("/etc/hydra/managed-node/identity.json")
+    return marker.exists() or marker.is_symlink()
+
+
 def main() -> None:
     """Главная точка входа."""
     if len(sys.argv) > 1:
+        if _is_managed_node_install():
+            arguments = sys.argv[1:]
+            if arguments == ["uninstall", "--yes"]:
+                check_root()
+            elif arguments != ["--version"]:
+                print("ERROR: на управляемой ноде разрешены только version и подтверждённый uninstall", file=sys.stderr)
+                raise SystemExit(2)
         from hydra.cli import main as cli_main
+
         raise SystemExit(cli_main(sys.argv[1:]))
     check_root()
     check_python()
+    if _is_managed_node_install():
+        from hydra.bootstrap import production_application
+        from hydra.core.state import load_state
+        from hydra.ui._menus.node_emergency import run_node_emergency_menu
+
+        run_node_emergency_menu(load_state(), production_application())
+        return
 
     from hydra.core.state import load_state
     from hydra.bootstrap import production_application
@@ -73,6 +94,7 @@ def main() -> None:
     except Exception as e:
         print(f"\n[CRITICAL] Неожиданная ошибка: {e}", file=sys.stderr)
         import traceback
+
         traceback.print_exc()
         sys.exit(1)
 
