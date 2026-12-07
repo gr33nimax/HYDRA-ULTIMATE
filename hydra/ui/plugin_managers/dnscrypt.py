@@ -199,19 +199,17 @@ def do_dnscrypt_selector(
         prompt("Нажмите Enter для выхода")
         return
 
-    top_all = resolvers[:100]
-
-    info("Замеряю TCP latency для резолверов (параллельно, ~10-20 сек)...")
-    measured = _measure_all_latency(top_all, app)
+    info("Замеряю TCP latency для всех резолверов (параллельно, ~10-20 сек)...")
+    measured = _measure_all_latency(resolvers, app)
 
     reachable = [(n, ms) for n, ms in measured if ms < 9999.0]
     unreachable = [(n, ms) for n, ms in measured if ms >= 9999.0]
 
     if reachable or unreachable:
-        top = [n for n, _ in reachable] + [n for n, _ in unreachable]
+        top = ([n for n, _ in reachable] + [n for n, _ in unreachable])[:100]
         latency_map = {n: ms for n, ms in measured}
     else:
-        top = top_all
+        top = resolvers[:100]
         latency_map = {}
 
     page = 0

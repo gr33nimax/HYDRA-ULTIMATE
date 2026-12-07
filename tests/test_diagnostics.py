@@ -722,3 +722,10 @@ def test_diagnostics_stage4_hardening():
     assert any("недоступен" in line for line in rep.lines)
 
 
+def test_ensure_packages_maps_iputils_ping_to_ping_binary():
+    app = diagnostic_app()
+    with patch.object(diagnostics.shutil, "which", return_value="/bin/ping") as mock_which:
+        assert diagnostics.ensure_packages(["iputils-ping"], app) is True
+    mock_which.assert_called_once_with("ping")
+
+

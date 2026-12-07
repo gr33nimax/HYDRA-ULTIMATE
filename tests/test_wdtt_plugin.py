@@ -465,3 +465,39 @@ def test_wdtt_status_respects_state_and_rollback_removes_created_files(tmp_path)
             assert p.rollback(state, snap) is True
         assert not pw.exists() and not cfg.exists()
 
+
+def test_install_go_toolchain_verifies_sha256_and_keeps_gosumdb(tmp_path):
+    p = WdttPlugin()
+
+    class _Resp:
+        def __init__(self, data: bytes):
+            self._data = data
+            self._pos = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self, n=-1):
+            if n == -1:
+                out = self._data[self._pos :]
+                self._pos = len(self._data)
+                return out
+            out = self._data[self._pos : self._pos + n]
+            self._pos += len(out)
+            return out
+
+    meta = b'[{"files":[{"filename":"go1.25.0.linux-amd64.tar.gz","sha256":"' + b"a" * 64 + b'"}]}]'
+    responses = [_Resp(b"go1.25.0\n"), _Resp(meta), _Resp(b"bad-tarball")]
+    with (
+        patch("hydra.plugins.wdtt.plugin.platform.machine", return_value="x86_64"),
+        patch("hydra.plugins.wdtt.plugin.tempfile.mkdtemp", return_value=str(tmp_path / "go")),
+        patch("hydra.plugins.wdtt.plugin.urllib.request.urlopen", side_effect=responses),
+        patch("hydra.plugins.wdtt.plugin.HOST.run") as run,
+    ):
+        (tmp_path / "go").mkdir()
+        assert p._install_go_toolchain("1.25") is None
+        assert not any("tar" in str(call.args[0]) for call in run.call_args_list)
+

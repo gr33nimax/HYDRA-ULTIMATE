@@ -40,7 +40,7 @@ def test_iperf3_ru(app: ApplicationService):
     title("Тест скорости iPerf3 до серверов в РФ")
     print()
 
-    if not ensure_packages(["iperf3", "ping"], app):
+    if not ensure_packages(["iperf3", "iputils-ping"], app):
         return
 
     SERVERS = {
@@ -235,7 +235,7 @@ def test_bench_speedtest(app: ApplicationService):
     title("Тест скорости до зарубежных серверов (Global)")
     print()
 
-    if not ensure_packages(["ping"], app):
+    if not ensure_packages(["iputils-ping"], app):
         return
 
     choice = menu([

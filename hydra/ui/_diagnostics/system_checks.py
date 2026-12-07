@@ -56,6 +56,7 @@ def ensure_packages(pkgs: list[str], app: ApplicationService) -> bool:
     """Offer installation of missing diagnostic tools via the command port."""
     pkg_to_binary = {
         "dnsutils": "dig",
+        "iputils-ping": "ping",
         "netcat-openbsd": "nc",
         "netcat": "nc",
         "bsdmainutils": "column",

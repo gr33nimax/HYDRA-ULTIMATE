@@ -244,3 +244,30 @@ def test_apply_server_names_rolls_back_when_validation_fails(tmp_path):
     assert host.atomic_write.call_args_list[-1].args[1] == original
     host.systemd.assert_not_called()
 
+
+def test_resolution_probe_requires_noerror_and_returncode():
+    host = MagicMock()
+    host.run.side_effect = [
+        MagicMock(
+            returncode=0,
+            stdout=";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; Query time: 18 msec\n",
+        ),
+        MagicMock(
+            returncode=0,
+            stdout=";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 2\n;; Query time: 4 msec\n",
+        ),
+        MagicMock(
+            returncode=1,
+            stdout=";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 3\n;; Query time: 5 msec\n",
+        ),
+    ]
+    with patch("hydra.plugins.dnscrypt.plugin.HOST", host):
+        results = DNSCryptPlugin.resolution_probe(
+            domains=("ok.example", "servfail.example", "failrc.example"),
+        )
+    assert results == [
+        ("ok.example", 18),
+        ("servfail.example", None),
+        ("failrc.example", None),
+    ]
+

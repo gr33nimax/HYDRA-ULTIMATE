@@ -152,3 +152,17 @@ def test_honeypot_refuses_loopback_removal_and_rollback_skips_missing_unit(tmp_p
         assert plugin.rollback(state, {"running": False, "service": None}) is True
     assert not any("stop" in call.args[0] for call in run.call_args_list)
 
+
+def test_honeypot_generated_script_uses_flock_and_ipv4_fallback(tmp_path, monkeypatch):
+    plugin = HoneypotPlugin()
+    script_path = tmp_path / "honeypot.py"
+    monkeypatch.setattr(honeypot_module, "HONEYPOT_SCRIPT", script_path)
+    monkeypatch.setattr(honeypot_module, "HONEYPOT_STATE", tmp_path / "honeypot.json")
+    monkeypatch.setattr(honeypot_module, "HONEYPOT_LOG", tmp_path / "honeypot.log")
+
+    plugin._write_script(2222, ["127.0.0.0/8"])
+    body = script_path.read_text(encoding="utf-8")
+    compile(body, str(script_path), "exec")
+    assert "fcntl.flock" in body
+    assert "except OSError:" in body and "socket.AF_INET" in body
+

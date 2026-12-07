@@ -66,8 +66,12 @@ def _resolve_targets(raw: str, addresses: list[str]) -> list[str]:
         if 1 <= index <= len(addresses):
             targets.append(addresses[index - 1])
             continue
+        clean = token.strip("[]")
+        if "." not in clean and ":" not in clean:
+            warn(f"Не распознано: {token}")
+            continue
         try:
-            targets.append(ipaddress.ip_address(token.strip("[]")).compressed)
+            targets.append(ipaddress.ip_address(clean).compressed)
         except ValueError:
             warn(f"Не распознано: {token}")
     return list(dict.fromkeys(targets))

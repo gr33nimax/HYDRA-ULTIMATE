@@ -312,18 +312,21 @@ class DNSCryptPlugin(BasePlugin):
                         "+time=3",
                         "+tries=1",
                         "+noall",
+                        "+comments",
                         "+stats",
                     ],
                     text=True,
                     timeout=5,
                 )
-                match = re.search(
-                    r"Query time:\s*(\d+)\s*msec",
-                    str(response.stdout or ""),
+                out = str(response.stdout or "")
+                match = re.search(r"Query time:\s*(\d+)\s*msec", out)
+                noerror = bool(re.search(r"status:\s*NOERROR\b", out))
+                latency = (
+                    int(match.group(1))
+                    if getattr(response, "returncode", 0) == 0 and noerror and match
+                    else None
                 )
-                results.append(
-                    (domain, int(match.group(1)) if match else None),
-                )
+                results.append((domain, latency))
             except Exception:
                 results.append((domain, None))
         return results

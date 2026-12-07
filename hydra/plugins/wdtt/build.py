@@ -1,6 +1,7 @@
 """Go source build and toolchain management for WDTT."""
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 from hydra.plugins.wdtt.model import WdttEnvironment
@@ -30,6 +31,24 @@ def _ver_tuple(env: WdttEnvironment, s: str) -> tuple:
     return tuple((int(p) for p in parts))
 
 
+def _go_archive_sha256(env: WdttEnvironment, filename: str) -> str | None:
+    meta_url = f"{env.go_dl_url.rstrip('/')}/?mode=json&include=all"
+    req = env.urllib_module.request.Request(meta_url, headers={'User-Agent': 'HYDRA-WDTT'})
+    with env.urllib_module.request.urlopen(req, timeout=15) as resp:
+        releases = env.json_module.loads(resp.read().decode('utf-8', errors='replace'))
+    if not isinstance(releases, list):
+        return None
+    for release in releases:
+        if not isinstance(release, dict):
+            continue
+        for item in release.get('files') or ():
+            if isinstance(item, dict) and item.get('filename') == filename:
+                digest = str(item.get('sha256') or '').strip().lower()
+                if len(digest) == 64:
+                    return digest
+    return None
+
+
 
 class WdttBuildMixin:
     def _build_wdtt_server(self) -> bool:
@@ -54,7 +73,7 @@ class WdttBuildMixin:
                 print(f'  Не удалось установить Go {required}+.')
                 return False
             print(f'  Разрешаю зависимости Go-модуля...')
-            r = self._wdtt_env().host.run([go, 'mod', 'tidy'], capture_output=True, text=True, cwd=str(src_dir), env={**self._go_env(), 'GOSUMDB': 'off'}, timeout=self._wdtt_env().go_module_timeout)
+            r = self._wdtt_env().host.run([go, 'mod', 'tidy'], capture_output=True, text=True, cwd=str(src_dir), env=self._go_env(), timeout=self._wdtt_env().go_module_timeout)
             if r.returncode != 0:
                 print(f"  go mod tidy: {(r.stderr or '')[:300]}")
                 return False
@@ -110,31 +129,45 @@ class WdttBuildMixin:
         return self._install_go_toolchain(required)
 
     def _install_go_toolchain(self, required: str) -> str | None:
+        env = self._wdtt_env()
         arch = self._go_arch()
         try:
-            req = self._wdtt_env().urllib_module.request.Request('https://go.dev/VERSION?m=text', headers={'User-Agent': 'HYDRA-WDTT'})
-            with self._wdtt_env().urllib_module.request.urlopen(req, timeout=15) as r:
+            req = env.urllib_module.request.Request('https://go.dev/VERSION?m=text', headers={'User-Agent': 'HYDRA-WDTT'})
+            with env.urllib_module.request.urlopen(req, timeout=15) as r:
                 version = r.read().decode('utf-8', errors='replace').splitlines()[0].strip()
             if not version.startswith('go'):
                 version = f'go{required}'
         except Exception:
             version = f'go{required}'
-        url = f'{self._wdtt_env().go_dl_url}{version}.linux-{arch}.tar.gz'
+        filename = f'{version}.linux-{arch}.tar.gz'
+        url = f'{env.go_dl_url}{filename}'
+        try:
+            expected_sha256 = _go_archive_sha256(env, filename)
+        except Exception as e:
+            print(f'  Не удалось получить SHA-256 для {filename}: {e}')
+            return None
+        if not expected_sha256:
+            print(f'  Контрольная сумма SHA-256 для {filename} не найдена.')
+            return None
         print(f'  Скачиваю {version} ({arch})...')
-        tmp_dir = Path(self._wdtt_env().tempfile_module.mkdtemp(prefix='hydra-go-'))
-        tarball = tmp_dir / f'{version}.linux-{arch}.tar.gz'
+        tmp_dir = Path(env.tempfile_module.mkdtemp(prefix='hydra-go-'))
+        tarball = tmp_dir / filename
         try:
             try:
-                dl_req = self._wdtt_env().urllib_module.request.Request(url, headers={'User-Agent': 'HYDRA-WDTT'})
-                with self._wdtt_env().urllib_module.request.urlopen(dl_req, timeout=120) as resp, tarball.open('wb') as out:
-                    self._wdtt_env().shutil_module.copyfileobj(resp, out)
+                dl_req = env.urllib_module.request.Request(url, headers={'User-Agent': 'HYDRA-WDTT'})
+                with env.urllib_module.request.urlopen(dl_req, timeout=120) as resp, tarball.open('wb') as out:
+                    env.shutil_module.copyfileobj(resp, out)
             except Exception as e:
                 print(f'  Не удалось скачать Go: {e}')
                 return None
+            actual_sha256 = hashlib.sha256(tarball.read_bytes()).hexdigest().lower()
+            if actual_sha256 != expected_sha256:
+                print(f'  Ошибка контрольной суммы {filename}: ожидалось {expected_sha256}, получено {actual_sha256}.')
+                return None
             go_dir = Path('/usr/local/go')
             if go_dir.exists():
-                self._wdtt_env().host.run(['rm', '-rf', str(go_dir)], capture_output=True)
-            r = self._wdtt_env().host.run(['tar', '-C', '/usr/local', '-xzf', str(tarball)], capture_output=True)
+                env.host.run(['rm', '-rf', str(go_dir)], capture_output=True)
+            r = env.host.run(['tar', '-C', '/usr/local', '-xzf', str(tarball)], capture_output=True)
             if r.returncode != 0:
                 print('  Не удалось распаковать Go.')
                 return None

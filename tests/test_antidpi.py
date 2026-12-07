@@ -456,3 +456,11 @@ def test_unban_strips_whitespace_and_selftest_targets_handles_none_snell(wired):
     state = AppState(users=[User(email="u@x", uuid="u", credentials={"snell": None})])
     assert targets(state, "snell", effective_port=lambda *_a: 0) == []
 
+
+def test_tui_resolve_targets_rejects_bare_zero():
+    from hydra.ui.plugin_managers import antidpi as antidpi_ui
+
+    with patch.object(antidpi_ui, "warn"):
+        assert antidpi_ui._resolve_targets("0", ["198.51.100.1"]) == []
+        assert antidpi_ui._resolve_targets("99", ["198.51.100.1"]) == []
+
