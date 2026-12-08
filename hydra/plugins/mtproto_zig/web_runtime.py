@@ -19,9 +19,8 @@ from typing import Any
 from hydra.utils.commands import bounded_reason
 
 from .bridge_probe import PROBE_TIMEOUT_SECONDS
-from .constants import WEB_RELAY_PORT, WEB_WS_PATH
-from .installation import report_stage, write_web_service
-from .runtime import READY_POLLS, ready_probe, service_state
+from .configuration import WEB_RELAY_PORT, WEB_WS_PATH
+from .runtime import READY_POLLS, ready_probe, report_stage, service_state, write_web_service
 
 
 def snapshot(*, service_file: Path, running: bool) -> dict:

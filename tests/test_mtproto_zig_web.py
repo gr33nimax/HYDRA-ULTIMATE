@@ -22,8 +22,8 @@ import pytest
 from hydra.core import sni_router
 from hydra.core.sni_router_planning import collect_backends
 from hydra.core.state import AppState, PluginState, User
-from hydra.plugins.mtproto_zig import bridge_probe, configuration, installation, web_runtime
-from hydra.plugins.mtproto_zig.credentials import bridge_capability, derive_secret
+from hydra.plugins.mtproto_zig import bridge_probe, configuration, runtime, web_runtime
+from hydra.plugins.mtproto_zig.configuration import bridge_capability, derive_secret
 from hydra.plugins.mtproto_zig.plugin import MtprotoZigPlugin
 from hydra.services.application import ApplicationService
 from hydra.services.protocol_setup import ProtocolSetupService
@@ -373,7 +373,7 @@ def test_web_unit_runs_the_relay_mode_without_capabilities(tmp_path):
     host = _Host()
     service = tmp_path / "mtproto-zig-web.service"
 
-    assert installation.write_web_service(
+    assert runtime.write_web_service(
         host=host,
         service_file=service,
         binary=tmp_path / "mtproto-zig",
@@ -398,7 +398,7 @@ def test_web_unit_reports_a_rejected_unit(tmp_path):
     host = _Host(fail=lambda command: command[:2] == ["systemctl", "daemon-reload"])
 
     assert (
-        installation.write_web_service(
+        runtime.write_web_service(
             host=host,
             service_file=tmp_path / "unit.service",
             binary=tmp_path / "bin",

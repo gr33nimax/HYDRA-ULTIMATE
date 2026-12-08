@@ -18,7 +18,7 @@ import pytest
 
 from hydra.core.state import AppState, PluginState
 from hydra.plugins.invoker import PluginInvoker
-from hydra.plugins.mtproto_zig import installation
+from hydra.plugins.mtproto_zig import runtime as installation
 from hydra.plugins.mtproto_zig.plugin import MtprotoZigPlugin
 from hydra.services.plugin_lifecycle import PluginLifecycleOperations
 from hydra.utils import downloader
@@ -326,7 +326,7 @@ def test_install_failure_reaches_apply_error_with_its_exact_stage():
         kwargs["on_failure"](stage)
         return False
 
-    with patch("hydra.plugins.mtproto_zig.plugin.installation.download_binary", side_effect=failed_download):
+    with patch("hydra.plugins.mtproto_zig.plugin.runtime.download_binary", side_effect=failed_download):
         assert plugin.install() is False
     assert plugin.install_failure() == stage
 

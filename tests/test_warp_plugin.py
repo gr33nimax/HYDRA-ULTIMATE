@@ -12,7 +12,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.core.singbox_config import generate_config
-from hydra.plugins.warp import observation, parsing
+from hydra.plugins.warp import plugin as warp_plugin, routing as warp_rules
 from hydra.plugins.warp.plugin import WarpPlugin
 from hydra.core.state import AppState, PluginState
 
@@ -29,8 +29,8 @@ def test_rules_cache_without_an_enabled_source_is_due(tmp_path):
         encoding="utf-8",
     )
 
-    assert observation.external_rules_update_due(cache, enabled_keys=("russia",)) is False
-    assert observation.external_rules_update_due(cache, enabled_keys=("refilter",)) is True
+    assert warp_plugin.external_rules_update_due(cache, enabled_keys=("russia",)) is False
+    assert warp_plugin.external_rules_update_due(cache, enabled_keys=("refilter",)) is True
 
 
 def test_due_query_sees_sources_missing_from_the_cache(tmp_path):
@@ -47,7 +47,7 @@ def test_due_query_sees_sources_missing_from_the_cache(tmp_path):
         },
     )
 
-    with patch("hydra.plugins.warp.maintenance.WARP_EXTERNAL_CACHE", cache):
+    with patch("hydra.plugins.warp.plugin.WARP_EXTERNAL_CACHE", cache):
         assert WarpPlugin.external_rules_update_due(state=state) is True
         assert WarpPlugin.external_rules_update_due() is False
 
@@ -110,23 +110,23 @@ def test_uninstall_removes_the_legacy_wgcf_artifacts(tmp_path):
 
 
 def test_is_ip_or_cidr():
-    assert parsing.is_ip_or_cidr("1.1.1.1") is True
-    assert parsing.is_ip_or_cidr("192.168.1.0/24") is True
-    assert parsing.is_ip_or_cidr("2001:db8::/32") is True
-    assert parsing.is_ip_or_cidr("google.com") is False
-    assert parsing.is_ip_or_cidr("1.2.3.256") is False
+    assert warp_plugin.is_ip_or_cidr("1.1.1.1") is True
+    assert warp_plugin.is_ip_or_cidr("192.168.1.0/24") is True
+    assert warp_plugin.is_ip_or_cidr("2001:db8::/32") is True
+    assert warp_plugin.is_ip_or_cidr("google.com") is False
+    assert warp_plugin.is_ip_or_cidr("1.2.3.256") is False
 
 
 def test_is_valid_domain():
-    assert parsing.is_valid_domain("google.com") is True
-    assert parsing.is_valid_domain("openai.com") is True
-    assert parsing.is_valid_domain(".claude.ai") is True
-    assert parsing.is_valid_domain(".ru") is True
-    assert parsing.is_valid_domain(".su") is True
-    assert parsing.is_valid_domain(".рф") is True
-    assert parsing.is_valid_domain(".xn--p1ai") is True
-    assert parsing.is_valid_domain("invalid_domain") is False
-    assert parsing.is_valid_domain("http://google.com") is False
+    assert warp_plugin.is_valid_domain("google.com") is True
+    assert warp_plugin.is_valid_domain("openai.com") is True
+    assert warp_plugin.is_valid_domain(".claude.ai") is True
+    assert warp_plugin.is_valid_domain(".ru") is True
+    assert warp_plugin.is_valid_domain(".su") is True
+    assert warp_plugin.is_valid_domain(".рф") is True
+    assert warp_plugin.is_valid_domain(".xn--p1ai") is True
+    assert warp_plugin.is_valid_domain("invalid_domain") is False
+    assert warp_plugin.is_valid_domain("http://google.com") is False
 
 
 def test_install_does_not_erase_cached_selected_routes(tmp_path):
@@ -134,7 +134,7 @@ def test_install_does_not_erase_cached_selected_routes(tmp_path):
     cache.write_text('{"youtube": {"domains": ["youtube.com"], "ips": []}}', encoding="utf-8")
     with (
         patch("hydra.plugins.warp.plugin.WARP_EXTERNAL_CACHE", cache),
-        patch("hydra.plugins.warp.plugin.catalog.refresh_due", return_value=False),
+        patch("hydra.plugins.warp.plugin.routing.refresh_due", return_value=False),
     ):
         assert WarpPlugin().install() is True
     assert json.loads(cache.read_text(encoding="utf-8"))["youtube"]["domains"] == ["youtube.com"]
@@ -227,7 +227,7 @@ def test_configure_normalizes_legacy_settings_without_mutating_state(
     assert state == before
 
 
-@patch("hydra.plugins.warp.plugin.catalog.refresh_due", return_value=False)
+@patch("hydra.plugins.warp.plugin.routing.refresh_due", return_value=False)
 @patch("urllib.request.urlopen")
 @patch("hydra.plugins.warp.plugin.WARP_EXTERNAL_CACHE")
 @patch("hydra.plugins.warp.plugin.HOST")
@@ -256,7 +256,7 @@ invalid_domain_name
 
     # Вызываем метод
     with patch(
-        "hydra.plugins.warp.plugin.catalog.load_sources",
+        "hydra.plugins.warp.plugin.routing.load_sources",
         return_value={"youtube": {"name": "YouTube", "url": "https://example.test/youtube.txt"}},
     ):
         ok, msg = p.update_external_rules(mock_state)
@@ -272,7 +272,7 @@ invalid_domain_name
     assert written_data["updated_at"] == written_data["last_attempt_at"]
 
 
-@patch("hydra.plugins.warp.plugin.catalog.refresh_due", return_value=False)
+@patch("hydra.plugins.warp.plugin.routing.refresh_due", return_value=False)
 @patch("urllib.request.urlopen")
 @patch("hydra.plugins.warp.plugin.WARP_EXTERNAL_CACHE")
 @patch("hydra.plugins.warp.plugin.HOST")
@@ -291,7 +291,7 @@ def test_partial_external_update_is_not_marked_fresh(mock_host, mock_cache, urlo
     urlopen.side_effect = [response, OSError("temporary failure")]
 
     with patch(
-        "hydra.plugins.warp.plugin.catalog.load_sources",
+        "hydra.plugins.warp.plugin.routing.load_sources",
         return_value={
             "youtube": {"name": "YouTube", "url": "https://example.test/youtube.txt"},
             "netflix": {"name": "Netflix", "url": "https://example.test/netflix.txt"},
@@ -395,8 +395,7 @@ AllowedIPs = 0.0.0.0/0
 
 
 def test_specific_direct_route_precedes_overlapping_warp_route():
-    from hydra.plugins.warp.configuration import render_route_rules
-    from hydra.plugins.warp.parsing import is_ip_or_cidr, is_valid_domain
+    from hydra.plugins.warp.plugin import is_ip_or_cidr, is_valid_domain, render_route_rules
 
     rules = render_route_rules(
         {
@@ -421,8 +420,7 @@ def test_specific_direct_route_precedes_overlapping_warp_route():
 
 
 def test_same_domain_with_direct_and_warp_routes_prioritizes_direct():
-    from hydra.plugins.warp.configuration import render_route_rules
-    from hydra.plugins.warp.parsing import is_ip_or_cidr, is_valid_domain
+    from hydra.plugins.warp.plugin import is_ip_or_cidr, is_valid_domain, render_route_rules
 
     rules = render_route_rules(
         {
@@ -445,8 +443,7 @@ def test_same_domain_with_direct_and_warp_routes_prioritizes_direct():
 
 
 def test_enabled_external_source_missing_from_cache_rejects_config(tmp_path):
-    from hydra.plugins.warp.configuration import configure_warp
-    from hydra.plugins.warp.parsing import is_ip_or_cidr, is_valid_domain, parse_endpoint, parse_wg_conf
+    from hydra.plugins.warp.plugin import configure_warp, is_ip_or_cidr, is_valid_domain, parse_endpoint, parse_wg_conf
 
     state = AppState(protocols={"warp": PluginState(enabled=True, config={"list_targets": {"ext:youtube": "warp"}})})
     with pytest.raises(ValueError, match="youtube.*cache"):
@@ -543,14 +540,14 @@ def test_configure_rejects_route_to_missing_relay_outbound(mock_cache):
 
 
 def test_parse_endpoint_supports_ipv6_and_rejects_invalid_ports():
-    assert parsing.parse_endpoint("[2001:db8::1]:2408") == ("2001:db8::1", 2408)
-    assert parsing.parse_endpoint("host.example:0") is None
-    assert parsing.parse_endpoint("host.example:not-a-port") is None
+    assert warp_plugin.parse_endpoint("[2001:db8::1]:2408") == ("2001:db8::1", 2408)
+    assert warp_plugin.parse_endpoint("host.example:0") is None
+    assert warp_plugin.parse_endpoint("host.example:not-a-port") is None
 
 
 def test_wireguard_parser_ignores_unknown_sections_and_requires_keys():
-    assert parsing.parse_wg_conf("[Unknown]\nFoo = bar") is None
-    assert parsing.parse_wg_conf("[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nEndpoint = host:1") is None
+    assert warp_plugin.parse_wg_conf("[Unknown]\nFoo = bar") is None
+    assert warp_plugin.parse_wg_conf("[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nEndpoint = host:1") is None
 
 
 def test_enabled_warp_keeps_the_device_profile_in_the_core_cache():
@@ -573,7 +570,7 @@ def test_disabled_warp_does_not_ask_for_the_core_cache():
 
 
 def test_wireguard_parser_preserves_repeated_ipv4_and_ipv6_lines():
-    parsed = parsing.parse_wg_conf(
+    parsed = warp_plugin.parse_wg_conf(
         "[Interface]\nPrivateKey = private\n"
         "Address = 172.16.0.2/32\nAddress = 2606:4700:110::2/128\n"
         "[Peer]\nPublicKey = public\nEndpoint = engage.cloudflareclient.com:2408\n"
@@ -586,18 +583,20 @@ def test_wireguard_parser_preserves_repeated_ipv4_and_ipv6_lines():
 
 
 def test_warp_stage4_hardening(tmp_path):
-    from hydra.plugins.warp import configuration as warp_cfg, rules as warp_rules
+    assert warp_plugin.is_valid_domain("192.168.1.999") is False
+    assert warp_plugin.parse_endpoint("2001:db8::1") is None
 
-    assert parsing.is_valid_domain("192.168.1.999") is False
-    assert parsing.parse_endpoint("2001:db8::1") is None
-
-    parsed = parsing.parse_wg_conf(
+    parsed = warp_plugin.parse_wg_conf(
         "[ Interface ]\nPrivateKey = priv\nAddress = 10.0.0.2/32\nH1 = 1000-2000\nI1 = <b 0x1234>\n"
         "[Peer]\nPublicKey = pub\nPresharedKey = psk123\nEndpoint = 1.2.3.4:2408\nAllowedIPs = 10.0.0.1\n"
     )
     assert parsed is not None
-    rendered = warp_cfg.render_custom_profile(
-        "test", parsed, parse_endpoint=parsing.parse_endpoint, validate_ip=parsing.is_ip_or_cidr, resolve_host=lambda h: h
+    rendered = warp_plugin.render_custom_profile(
+        "test",
+        parsed,
+        parse_endpoint=warp_plugin.parse_endpoint,
+        validate_ip=warp_plugin.is_ip_or_cidr,
+        resolve_host=lambda h: h,
     )
     assert rendered is not None
     endpoint, _outbound = rendered
@@ -608,8 +607,8 @@ def test_warp_stage4_hardening(tmp_path):
     _dl, errors = warp_rules.download_rule_lists(
         ["evil"],
         {"evil": {"name": "evil", "url": "file:///etc/passwd"}},
-        validate_ip=parsing.is_ip_or_cidr,
-        validate_domain=parsing.is_valid_domain,
+        validate_ip=warp_plugin.is_ip_or_cidr,
+        validate_domain=warp_plugin.is_valid_domain,
     )
     assert errors and "схема" in errors[0]
 

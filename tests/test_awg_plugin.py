@@ -7,10 +7,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from hydra.plugins.amneziawg.plugin import (
-    AmneziaWGPlugin,
-)
-from hydra.plugins.amneziawg.constants import (
+from hydra.plugins.amneziawg.plugin import AmneziaWGPlugin
+from hydra.plugins.amneziawg.endpoints import (
     DEFAULT_OBFUSCATION,
     ENDPOINT_TAG_DESKTOP,
 )
@@ -636,7 +634,7 @@ def test_every_awg_link_a_node_exports_satisfies_the_export_contract():
 
 
 def test_rotate_obfuscation_preserves_31_generation_material():
-    from hydra.plugins.amneziawg.keys import generate_private_key
+    from hydra.plugins.amneziawg.endpoints import generate_private_key
 
     plugin = AmneziaWGPlugin()
     state = AppState(
@@ -688,7 +686,7 @@ def test_first_free_raises_when_subnet_exhausted():
 
 
 def test_ipv6_endpoint_is_bracketed_in_config_and_wg_link():
-    from hydra.plugins.amneziawg.keys import generate_private_key
+    from hydra.plugins.amneziawg.endpoints import generate_private_key
 
     plugin = AmneziaWGPlugin()
     state = AppState(

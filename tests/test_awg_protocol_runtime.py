@@ -14,10 +14,12 @@ from typing import Any, cast
 from unittest.mock import patch
 
 from hydra.core.state import AppState, PluginState, User
-from hydra.plugins.amneziawg.constants import DEFAULT_OBFUSCATION
-from hydra.plugins.amneziawg.keys import generate_private_key
+from hydra.plugins.amneziawg.endpoints import (
+    DEFAULT_OBFUSCATION,
+    generate_private_key,
+    served_generation,
+)
 from hydra.plugins.amneziawg.plugin import AmneziaWGPlugin
-from hydra.plugins.amneziawg.protocol_mode import served_generation
 
 
 def _state(mode="2.0", *, with_profile=True):
@@ -47,7 +49,7 @@ def test_protocol_mode_status_reports_the_served_generation():
     plugin = AmneziaWGPlugin()
     state = _state("3.1")
 
-    with patch("hydra.plugins.amneziawg.protocol_mode.served_generation", return_value="3.1"):
+    with patch("hydra.plugins.amneziawg.endpoints.served_generation", return_value="3.1"):
         status = plugin.protocol_mode_status(state)
 
     assert status["desired"] == "3.1"
@@ -60,7 +62,7 @@ def test_protocol_mode_status_keeps_awg31_exports_closed_on_an_old_core():
     state = _state("3.1")
 
     with (
-        patch("hydra.plugins.amneziawg.protocol_mode.served_generation", return_value="3.1"),
+        patch("hydra.plugins.amneziawg.endpoints.served_generation", return_value="3.1"),
         patch("hydra.plugins.amneziawg.client_links.kernel_supports_awg31", return_value=False),
     ):
         exports = plugin.protocol_mode_status(state)["exports"]
@@ -74,7 +76,7 @@ def test_protocol_mode_status_allows_only_source_proven_awg30_sbe_exports():
     plugin = AmneziaWGPlugin()
     state = _state("3.0")
 
-    with patch("hydra.plugins.amneziawg.protocol_mode.served_generation", return_value="3.0"):
+    with patch("hydra.plugins.amneziawg.endpoints.served_generation", return_value="3.0"):
         exports = plugin.protocol_mode_status(state)["exports"]
 
     assert exports["singbox"] == "ready"

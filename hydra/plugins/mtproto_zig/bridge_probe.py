@@ -31,7 +31,7 @@ import time
 from html.parser import HTMLParser
 from typing import Any
 
-from .constants import WEB_WS_PATH
+from .configuration import WEB_WS_PATH
 
 PROBE_TIMEOUT_SECONDS = 8.0
 MAX_PAGE_BYTES = 2 * 1024 * 1024

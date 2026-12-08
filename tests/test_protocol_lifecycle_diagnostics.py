@@ -63,7 +63,7 @@ def test_mtproto_install_reports_the_failed_stage():
         return False
 
     with patch(
-        "hydra.plugins.mtproto_zig.plugin.installation.download_binary",
+        "hydra.plugins.mtproto_zig.plugin.runtime.download_binary",
         side_effect=failed_download,
     ):
         assert plugin.install() is False

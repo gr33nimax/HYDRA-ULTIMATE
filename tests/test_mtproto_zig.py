@@ -4,8 +4,8 @@ from unittest.mock import patch
 
 import pytest
 
-from hydra.plugins.mtproto_zig import configuration, installation, observation, runtime
-from hydra.plugins.mtproto_zig.credentials import derive_username
+from hydra.plugins.mtproto_zig import configuration, plugin as mtproto_plugin, runtime
+from hydra.plugins.mtproto_zig.configuration import derive_username
 from hydra.plugins.mtproto_zig.plugin import MtprotoZigPlugin
 
 
@@ -71,7 +71,7 @@ def test_lifecycle_uses_hydra_paths_and_least_privilege_unit(tmp_path):
     config = tmp_path / "config.toml"
     binary = tmp_path / "mtproto-zig"
     binary.write_bytes(b"\\x7fELF")
-    assert installation.write_service(
+    assert runtime.write_service(
         host=host, service_file=service, binary=binary, config=config, work_dir=tmp_path / "work", service="mtproto-zig"
     )
     unit = service.read_text(encoding="utf-8")
@@ -103,8 +103,8 @@ def test_metrics_accumulate_across_counter_reset(tmp_path):
             f'mtproto_user_client_to_upstream_bytes_total{{user="{username}"}} 3\nmtproto_user_upstream_to_client_bytes_total{{user="{username}"}} 2\n',
         )
     )
-    first, _ = observation.traffic(app_state, totals_file=tmp_path / "totals.json", metrics=lambda: next(samples))
-    second, _ = observation.traffic(app_state, totals_file=tmp_path / "totals.json", metrics=lambda: next(samples))
+    first, _ = mtproto_plugin.observe_traffic(app_state, totals_file=tmp_path / "totals.json", metrics=lambda: next(samples))
+    second, _ = mtproto_plugin.observe_traffic(app_state, totals_file=tmp_path / "totals.json", metrics=lambda: next(samples))
     assert first is not None
     assert second is not None
     assert first["a@example"] == 15
@@ -137,7 +137,7 @@ def test_upstream_metrics_sample_maps_each_user_to_its_counter(tmp_path):
     app_state = _two_user_state()
     payload = _upstream_sample(derive_username("user-a"), derive_username("user-b"))
 
-    totals, reason = observation.traffic(
+    totals, reason = mtproto_plugin.observe_traffic(
         app_state, totals_file=tmp_path / "totals.json", metrics=lambda: payload
     )
 
@@ -149,19 +149,19 @@ def test_http_200_without_user_series_is_unavailable(tmp_path):
     app_state = _two_user_state()
     totals_file = tmp_path / "totals.json"
     payload = _upstream_sample(derive_username("user-a"), derive_username("user-b"))
-    good, _ = observation.traffic(app_state, totals_file=totals_file, metrics=lambda: payload)
+    good, _ = mtproto_plugin.observe_traffic(app_state, totals_file=totals_file, metrics=lambda: payload)
     headers_only = (
         "# HELP mtproto_user_client_to_upstream_bytes_total Bytes successfully written upstream by configured user\n"
         "# TYPE mtproto_user_client_to_upstream_bytes_total counter\n"
     )
 
-    totals, reason = observation.traffic(app_state, totals_file=totals_file, metrics=lambda: headers_only)
+    totals, reason = mtproto_plugin.observe_traffic(app_state, totals_file=totals_file, metrics=lambda: headers_only)
 
     assert good == {"a@example": 1000, "b@example": 10}
     assert totals is None
     assert "серий" in reason
     # The last good totals survive the failure and the next scrape.
-    again, _ = observation.traffic(app_state, totals_file=totals_file, metrics=lambda: payload)
+    again, _ = mtproto_plugin.observe_traffic(app_state, totals_file=totals_file, metrics=lambda: payload)
     assert again == good
 
 
@@ -169,7 +169,7 @@ def test_metrics_label_mismatch_is_unavailable(tmp_path):
     app_state = _two_user_state()
     payload = _upstream_sample(derive_username("ghost-a"), derive_username("ghost-b"))
 
-    totals, reason = observation.traffic(
+    totals, reason = mtproto_plugin.observe_traffic(
         app_state, totals_file=tmp_path / "totals.json", metrics=lambda: payload
     )
 
@@ -185,7 +185,7 @@ def test_plugin_scrape_failure_is_observable_in_status_and_health():
     with (
         patch.object(MtprotoZigPlugin, "_installed", return_value=True),
         patch("hydra.plugins.mtproto_zig.plugin.HOST.run") as run,
-        patch("hydra.plugins.mtproto_zig.observation.traffic", return_value=failure),
+        patch("hydra.plugins.mtproto_zig.plugin.observe_traffic", return_value=failure),
     ):
         run.return_value = CompletedProcess(["systemctl"], 0, "active\n", "")
         assert plugin.traffic_snapshot(app_state) is None

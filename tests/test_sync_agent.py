@@ -6,7 +6,7 @@ from hydra.core.host import HOST
 from hydra.core.state import AppState, User, get_protocol
 from hydra.plugins.container import PluginContainer
 from hydra.plugins.defaults import default_plugins
-from hydra.plugins.warp.observation import external_rules_update_due
+from hydra.plugins.warp.plugin import external_rules_update_due
 from hydra.services.protocols import ProtocolService
 from hydra.services import sync_agent
 from hydra.services.plugin_actions import PluginActionService

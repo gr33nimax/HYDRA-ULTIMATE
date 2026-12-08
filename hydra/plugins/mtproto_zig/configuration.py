@@ -1,27 +1,65 @@
-"""Pure mtproto.zig TOML projection."""
+"""mtproto.zig constants, credentials, TOML configuration, client links, and cover site planning."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import base64
+import hashlib
+import hmac
+import json
+from collections.abc import Callable, Mapping
+from pathlib import Path
 from typing import cast
 
 from hydra.contracts import ConfigFragment, JsonValue
 from hydra.contracts.hostnames import normalize_hostname
 from hydra.core.sni_router import needs_mux
-from hydra.core.state_models import AppState, PluginState
+from hydra.core.state_models import AppState, PluginState, User
 from hydra.plugins.context import PluginStateAccess
+from hydra.utils.crypto import derive_key
 
-from .constants import (
-    INTERNAL_PORT,
-    METRICS_PORT,
-    PUBLIC_PORT,
-    ROUTE_KEY,
-    WEB_MODES,
-    WEB_RELAY_PORT,
-    WEB_ROUTE_KEY,
-    WEB_WS_PATH,
-)
-from .credentials import bridge_capability, derive_secret, derive_username
+
+NAME = "mtproto_zig"
+SERVICE_NAME = "mtproto-zig"
+SERVICE_USER = "mtproto-zig"
+BIN_PATH = Path("/usr/local/bin/mtproto-zig")
+CONFIG_DIR = Path("/etc/hydra-mtproto-zig")
+CONFIG_FILE = CONFIG_DIR / "config.toml"
+WORK_DIR = Path("/var/lib/hydra/mtproto-zig")
+TOTALS_FILE = WORK_DIR / "traffic-totals.json"
+SERVICE_FILE = Path(f"/etc/systemd/system/{SERVICE_NAME}.service")
+GITHUB_REPO = "sleep3r/mtproto.zig"
+INTERNAL_PORT = 20449
+PUBLIC_PORT = 443
+METRICS_PORT = 9400
+ROUTE_KEY = "_tls_passthrough_route"
+WEB_ROUTE_KEY = "_tls_terminated_route"
+WEB_RELAY_PORT = 8081
+WEB_SERVICE_NAME = "mtproto-zig-web"
+WEB_SERVICE_FILE = Path(f"/etc/systemd/system/{WEB_SERVICE_NAME}.service")
+WEB_MODES = ("off", "hybrid", "web-only")
+WEB_WS_PATH = "/api/v1/socket"
+
+# Telegram Desktop's WEB-proxy bridge context, exactly as upstream derives it.
+BRIDGE_CONTEXT_PREFIX = b"tdesktop-web-proxy-bridge-v1\n"
+
+
+def derive_username(uuid: str) -> str:
+    return "u" + derive_key("mtproto-zig-user", uuid)[:8]
+
+
+def derive_secret(uuid: str) -> str:
+    return hashlib.sha256(f"mtproto-zig-secret|{uuid}".encode()).hexdigest()[:32]
+
+
+def make_tls_secret(secret: str, domain: str) -> str:
+    return f"ee{secret}{domain.encode().hex()}"
+
+
+def bridge_capability(secret_hex: str, host: str) -> str:
+    """Derive one user's bridge capability for a canonical WEB host."""
+    key = bytes.fromhex("dd" + str(secret_hex).strip())
+    digest = hmac.new(key, BRIDGE_CONTEXT_PREFIX + host.encode(), hashlib.sha256).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
 def route_metadata() -> dict[str, JsonValue]:
@@ -33,12 +71,7 @@ def route_metadata() -> dict[str, JsonValue]:
 
 
 def web_route_metadata() -> dict[str, JsonValue]:
-    """Declarative TLS-terminating route for the dedicated WEB bridge domain.
-
-    The managed frontend terminates TLS for this name and forwards the decrypted
-    HTTP/WebSocket stream to the loopback relay, so the FakeTLS cover domain and
-    the WEB domain stay two independent SNI routes.
-    """
+    """Declarative TLS-terminating route for the dedicated WEB bridge domain."""
     return {
         "kind": "http_reverse_proxy",
         "internal_port": WEB_RELAY_PORT,
@@ -76,11 +109,6 @@ def bridge_capability_for(state: PluginStateAccess) -> str:
 
 
 def _last_label_is_numeric(host: str) -> bool:
-    """The WHATWG "ends in a number" rule upstream mirrors to reject IPv4 forms.
-
-    A final label of ASCII digits, or a ``0x``-prefixed hex label, means the
-    host is really an IP address in some notation; Telegram Desktop refuses it.
-    """
     label = host.rsplit(".", 1)[-1]
     if not label:
         return False
@@ -91,12 +119,7 @@ def _last_label_is_numeric(host: str) -> bool:
 
 
 def normalize_web_domain(value: object) -> str:
-    """Require a real DNS name for the relay.
-
-    Telegram Desktop rejects an IP address (including numeric and hex-looking
-    forms) or a single label, and the borrowed FakeTLS cover domain belongs to a
-    third party, so the WEB host is always a dedicated operator-owned name.
-    """
+    """Require a real DNS name for the relay."""
     host = normalize_hostname(value, field="Домен WEB-релея")
     if _last_label_is_numeric(host):
         raise ValueError("Домен WEB-релея должен быть доменным именем, а не IP-адресом")
@@ -104,12 +127,7 @@ def normalize_web_domain(value: object) -> str:
 
 
 def normalize_cover_domain(value: object) -> str:
-    """Require a real DNS name for the borrowed FakeTLS cover host.
-
-    The cover name is somebody else's site and the SNI router refuses to give
-    one name to two backends, so it is validated exactly like the WEB host:
-    IP literals, including numeric and hex-looking forms, are not accepted.
-    """
+    """Require a real DNS name for the borrowed FakeTLS cover host."""
     host = normalize_hostname(value, field="Домен FakeTLS")
     if _last_label_is_numeric(host):
         raise ValueError("Домен FakeTLS должен быть доменным именем, а не IP-адресом")
@@ -121,14 +139,12 @@ def web_active(config: Mapping[str, JsonValue]) -> bool:
 
 
 def _confirmed(value: object) -> bool:
-    """Accept a real boolean and the string form a headless caller passes."""
     if isinstance(value, bool):
         return value
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _ensure_passthrough_route(config: dict, changed: bool) -> bool:
-    """Re-declare the FakeTLS passthrough route after a WEB-only period."""
     if isinstance(config.get(ROUTE_KEY), dict):
         return changed
     config[ROUTE_KEY] = route_metadata()
@@ -140,15 +156,7 @@ def set_cover_domain(
     domain: str,
     confirm_change: object = False,
 ) -> bool:
-    """Persist the FakeTLS cover domain without touching the WEB relay domain.
-
-    The cover host is embedded in every issued FakeTLS secret
-    (``ee<secret><domain hex>``), so changing it invalidates those links and
-    needs explicit confirmation from any caller, including a headless one. The
-    name is validated before any mutation, and a collision with the WEB relay
-    host is refused here so the operator sees the conflict instead of the raw
-    SNI-router error.
-    """
+    """Persist the FakeTLS cover domain without touching the WEB relay domain."""
     protocol = state.protocols.setdefault("mtproto_zig", PluginState())
     host = normalize_cover_domain(domain)
     current = str(protocol.config.get("domain", "")).strip().lower().rstrip(".")
@@ -174,17 +182,7 @@ def set_web_settings(
     domain: str = "",
     confirm_host_change: object = False,
 ) -> bool:
-    """Persist the WEB access mode and the route set it requires.
-
-    A non-``off`` mode needs its own operator-controlled DNS name: Telegram
-    Desktop rejects IPs and single labels, and the borrowed FakeTLS cover domain
-    belongs to a third party. ``web-only`` additionally drops the FakeTLS
-    passthrough route, because the frontend otherwise keeps forwarding direct
-    traffic from its own loopback address, which the relay trusts as a carrier
-    source. Changing an already distributed WEB domain invalidates every issued
-    link, so it needs explicit confirmation from any caller, including a headless
-    one.
-    """
+    """Persist the WEB access mode and the route set it requires."""
     normalized = normalize_web_mode(mode)
     protocol = state.protocols.setdefault("mtproto_zig", PluginState())
     current_mode = web_mode(protocol.config)
@@ -207,12 +205,6 @@ def set_web_settings(
     protocol.config["web_domain"] = host
     protocol.config[WEB_ROUTE_KEY] = web_route_metadata()
     if normalized == "web-only":
-        # Tombstone, don't delete: the command apply path re-runs
-        # normalize_protocol_config, whose config_defaults setdefault only fills
-        # *missing* keys — an explicit None survives, a deleted key gets the
-        # FakeTLS route back. Resurrecting it made plan_configuration reject
-        # web-only for the route it had just removed. The router and the
-        # web-only guard both treat a non-Mapping value as "no route".
         removed = isinstance(protocol.config.get(ROUTE_KEY), Mapping)
         protocol.config[ROUTE_KEY] = None
         return removed or changed
@@ -224,11 +216,6 @@ def effective_listener(state: PluginStateAccess) -> tuple[str, int]:
 
 
 def _toml_key(name: str) -> str:
-    """Quote a user key: derived usernames are base64 and may hold +, / or =.
-
-    An unquoted key with those characters is a TOML parse error, which makes
-    the whole mtproto.zig config unusable.
-    """
     escaped = name.replace("\\", "\\\\").replace('"', '\\"')
     return f'"{escaped}"'
 
@@ -247,9 +234,6 @@ def _web_section(domain: str, backend: str, *, only: bool, public_dir: str = "")
         section.append(f'public_dir = "{public_dir}"')
     section += [
         f'ws_path = "{WEB_WS_PATH}"',
-        # The managed frontend forwards one raw decrypted stream, so no trusted
-        # header carries the client address. Declaring one would credit every
-        # relayed user with the frontend's loopback address.
         "trust_forwarded_for = false",
     ]
     return section
@@ -318,8 +302,6 @@ def plan_configuration(
         if not isinstance(config.get(WEB_ROUTE_KEY), Mapping):
             raise ValueError("Маршрут WEB MTProto Zig отсутствует в состоянии")
     if mode == "web-only" and isinstance(config.get(ROUTE_KEY), Mapping):
-        # The frontend would keep forwarding direct FakeTLS traffic from its own
-        # loopback address, which the relay trusts as a carrier source.
         raise ValueError("Режим «только WEB» требует снятого маршрута FakeTLS")
     address, port = effective_listener(state)
     users = {derive_username(user.uuid): derive_secret(user.uuid) for user in state.users if not user.blocked}
@@ -336,14 +318,9 @@ def plan_configuration(
         ConfigFragment(),
     )
 
-def apply_node_config(state: PluginStateAccess, config: dict) -> bool:
-    """Make the FakeTLS cover and WEB relay material match a node's public settings.
 
-    ``domain`` is embedded in every issued FakeTLS secret, and a non-``off``
-    ``web_mode`` needs its own route set; both are command-owned, so a node has to run
-    the owner instead of storing the keys. The base operator confirmed the change when
-    they made it, which is what ``confirm_*`` carries here.
-    """
+def apply_node_config(state: PluginStateAccess, config: dict) -> bool:
+    """Make the FakeTLS cover and WEB relay material match a node's public settings."""
     if state.protocols.get("mtproto_zig") is None:
         raise ValueError("MTProto Zig is not installed")
     cover = str(config.get("domain", "") or "").strip()
@@ -360,9 +337,64 @@ def apply_node_config(state: PluginStateAccess, config: dict) -> bool:
         raise ValueError(f"MTProto Zig WEB relay: {exc}") from None
     return True
 
-class MtprotoNodePreparationMixin:
-    """Keep the FakeTLS cover and WEB relay in line with a node's public settings."""
 
-    def prepare_node_config(self, state: PluginStateAccess, config: dict) -> bool:
-        """Make the FakeTLS cover and WEB relay material match a node's public settings."""
-        return apply_node_config(state, config)
+def _protocol_config(state: PluginStateAccess) -> dict:
+    protocol = state.protocols.get(NAME)
+    return dict(protocol.config) if protocol else {}
+
+
+def fake_tls_link(user: User, state: PluginStateAccess, *, resolve_public_ip: Callable[[], str]) -> str:
+    config = _protocol_config(state)
+    domain = str(config.get("domain", "")).strip()
+    if not domain:
+        return ""
+    server = state.network.server_ip or resolve_public_ip()
+    return f"tg://proxy?server={server}&port=443&secret={make_tls_secret(derive_secret(user.uuid), domain)}"
+
+
+def web_link(user: User, state: PluginStateAccess) -> str:
+    """Telegram Desktop 7.1+ WEB link: the relay host is the SNI, port is implicit."""
+    config = _protocol_config(state)
+    domain = web_domain(config)
+    if not domain:
+        return ""
+    return f"tg://webproxy?server={domain}&secret=dd{derive_secret(user.uuid)}"
+
+
+def client_links(user: User, state: PluginStateAccess, *, resolve_public_ip: Callable[[], str]) -> list[str]:
+    """Return the links that actually connect in the configured access mode."""
+    mode = web_mode(_protocol_config(state))
+    links: list[str] = []
+    if mode != "web-only":
+        direct = fake_tls_link(user, state, resolve_public_ip=resolve_public_ip)
+        if direct:
+            links.append(direct)
+    if mode != "off":
+        web = web_link(user, state)
+        if web:
+            links.append(web)
+    return links
+
+
+def client_link(user: User, state: PluginStateAccess, *, resolve_public_ip: Callable[[], str]) -> str:
+    links = client_links(user, state, resolve_public_ip=resolve_public_ip)
+    return links[0] if links else ""
+
+
+def generate_client_config(link: str) -> str:
+    return json.dumps({"link": link, "protocol": "mtproto_zig"}) if link else ""
+
+
+def plan_cover_site(state: PluginStateAccess, theme: str) -> tuple[str, str, str]:
+    """Return ``(config, public_dir, failure)`` for an active WEB mode."""
+    from hydra.core.decoy import ensure_decoy_site
+
+    domain = web_domain(_protocol_config(state))
+    without_site, _fragment = plan_configuration(state)
+    try:
+        directory = str(ensure_decoy_site(NAME, theme, domain=domain))
+    except (OSError, ValueError) as exc:
+        reason = f"сайт-заглушка WEB не сгенерирован: {exc}"
+        return without_site, "", reason
+    rendered, _fragment = plan_configuration(state, public_dir=directory)
+    return rendered, directory, ""
