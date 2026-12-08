@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 from hydra import cli
 from hydra.core.state import AppState, User
-from hydra.ui import menus
+from hydra.ui._menus import client_status
 
 
 def test_cli_user_command_uses_injected_application_service(monkeypatch):
@@ -26,4 +26,4 @@ def test_cli_user_command_uses_injected_application_service(monkeypatch):
 
 def test_menu_dependency_fallback_is_only_used_when_no_context_is_passed():
     injected = SimpleNamespace()
-    assert menus._application(injected) is injected
+    assert client_status._application(injected) is injected

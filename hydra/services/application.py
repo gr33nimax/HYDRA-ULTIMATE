@@ -25,16 +25,12 @@ from hydra.services.backups import (
     BackupOperations,
     UnavailableBackupOperations,
 )
-from hydra.services.plugin_commands import (
-    PluginCommands,
-    UnavailablePluginCommands,
-)
-from hydra.services.plugin_actions import (
+from hydra.services.plugin_operations import (
     PluginActions,
-    UnavailablePluginActions,
-)
-from hydra.services.plugin_queries import (
+    PluginCommands,
     PluginQueries,
+    UnavailablePluginActions,
+    UnavailablePluginCommands,
     UnavailablePluginQueries,
 )
 from hydra.services.configuration_plan import (

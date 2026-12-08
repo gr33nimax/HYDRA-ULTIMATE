@@ -12,9 +12,6 @@ from hydra.services.active_connections import (
 )
 from hydra.services.application import ApplicationService
 from hydra.services.device_sessions import user_sessions
-from hydra.services.system_monitoring_compatibility import (
-    monitoring_from_application,
-)
 from hydra.ui._menus.device_formatting import address_label
 from hydra.ui._menus.monitoring_support import (
     ACCOUNTING_WIDTH,
@@ -269,7 +266,7 @@ def _render_connection_warning(state: AppState) -> None:
 
 
 def _show_connections(state: AppState, app: ApplicationService):
-    monitoring = monitoring_from_application(app)
+    monitoring = app.monitoring
     while True:
         clear()
         title("🔌 Подключения и активность")

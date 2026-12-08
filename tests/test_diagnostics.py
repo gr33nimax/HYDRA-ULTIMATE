@@ -18,6 +18,7 @@ import pytest
 
 from hydra.core.state import AppState
 from hydra.services.admin import SingboxDiagnostics
+from hydra.services.system_monitoring_infrastructure import HOST_MONITORING
 from hydra.ui import diagnostics
 from hydra.ui._diagnostics import (
     censorship_checks,
@@ -50,6 +51,7 @@ def response(body: bytes = b"", *, status: int = 200, headers=None):
 def diagnostic_app(admin: MagicMock | None = None) -> MagicMock:
     app = MagicMock()
     app.admin = admin or MagicMock()
+    app.monitoring = HOST_MONITORING
     return app
 
 

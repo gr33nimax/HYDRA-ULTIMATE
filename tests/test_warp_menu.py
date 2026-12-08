@@ -4,18 +4,19 @@ from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState, PluginState
 from hydra.services.application import ApplicationService
-from hydra.ui.plugin_managers._warp_local_lists import _menu_manage_local_list_items, _menu_rules_lists
-from hydra.ui.plugin_managers._warp_menu import (
-    _dispatch,
-    _options,
-    _status_lines,
-)
-from hydra.ui.plugin_managers._warp_profiles import _menu_geo_profiles
 from hydra.ui.plugin_managers._warp_routing import (
     _category_row,
     _choose_target,
     _filter_sources,
+    _menu_manage_local_list_items,
+    _menu_rules_lists,
     _target_label,
+)
+from hydra.ui.plugin_managers.warp import (
+    _dispatch,
+    _menu_geo_profiles,
+    _options,
+    _status_lines,
 )
 
 
@@ -44,14 +45,14 @@ def test_failed_apply_restores_deleted_local_list_and_target():
     state = AppState(protocols={"warp": ps})
     app = SimpleNamespace(admin=SimpleNamespace(save_state=MagicMock()), apply=MagicMock(return_value=False))
     with (
-        patch("hydra.ui.plugin_managers._warp_local_lists._external_sources", return_value={}),
-        patch("hydra.ui.plugin_managers._warp_local_lists.menu", side_effect=["3", "1", "0"]),
-        patch("hydra.ui.plugin_managers._warp_local_lists.confirm", return_value=True),
-        patch("hydra.ui.plugin_managers._warp_local_lists.prompt"),
-        patch("hydra.ui.plugin_managers._warp_local_lists.panel"),
-        patch("hydra.ui.plugin_managers._warp_local_lists.clear"),
-        patch("hydra.ui.plugin_managers._warp_local_lists.success"),
-        patch("hydra.ui.plugin_managers._warp_local_lists.error"),
+        patch("hydra.ui.plugin_managers._warp_routing._external_sources", return_value={}),
+        patch("hydra.ui.plugin_managers._warp_routing.menu", side_effect=["3", "1", "0"]),
+        patch("hydra.ui.plugin_managers._warp_routing.confirm", return_value=True),
+        patch("hydra.ui.plugin_managers._warp_routing.prompt"),
+        patch("hydra.ui.plugin_managers._warp_routing.panel"),
+        patch("hydra.ui.plugin_managers._warp_routing.clear"),
+        patch("hydra.ui.plugin_managers._warp_routing.success"),
+        patch("hydra.ui.plugin_managers._warp_routing.error"),
     ):
         _menu_rules_lists(state, ps, cast(ApplicationService, app))
     assert "mine" in cast(dict, ps.config["local_lists"])
@@ -69,12 +70,12 @@ def test_failed_apply_restores_local_list_before_next_edit():
     state = AppState(protocols={"warp": ps})
     app = SimpleNamespace(admin=SimpleNamespace(save_state=MagicMock()), apply=MagicMock(return_value=False))
     with (
-        patch("hydra.ui.plugin_managers._warp_local_lists.menu", side_effect=["1", "0"]),
-        patch("hydra.ui.plugin_managers._warp_local_lists.prompt", side_effect=["new.example.com", ""]),
-        patch("hydra.ui.plugin_managers._warp_local_lists.panel"),
-        patch("hydra.ui.plugin_managers._warp_local_lists.clear"),
-        patch("hydra.ui.plugin_managers._warp_local_lists.success"),
-        patch("hydra.ui.plugin_managers._warp_local_lists.error"),
+        patch("hydra.ui.plugin_managers._warp_routing.menu", side_effect=["1", "0"]),
+        patch("hydra.ui.plugin_managers._warp_routing.prompt", side_effect=["new.example.com", ""]),
+        patch("hydra.ui.plugin_managers._warp_routing.panel"),
+        patch("hydra.ui.plugin_managers._warp_routing.clear"),
+        patch("hydra.ui.plugin_managers._warp_routing.success"),
+        patch("hydra.ui.plugin_managers._warp_routing.error"),
     ):
         _menu_manage_local_list_items(state, ps, "mine", cast(ApplicationService, app))
     assert cast(dict, ps.config["local_lists"])["mine"]["domains"] == ["example.com"]
@@ -89,18 +90,18 @@ def test_relay_with_active_routes_cannot_be_deleted_and_silently_sent_direct():
     )
     with (
         patch(
-            "hydra.ui.plugin_managers._warp_profiles._warp_observation",
+            "hydra.ui.plugin_managers.warp._warp_observation",
             return_value={
                 "profile_directory": "/tmp",
                 "profiles": [{"name": "finland"}],
             },
         ),
-        patch("hydra.ui.plugin_managers._warp_profiles.menu", side_effect=["1", "1", "0"]),
-        patch("hydra.ui.plugin_managers._warp_profiles.confirm", return_value=True),
-        patch("hydra.ui.plugin_managers._warp_profiles.panel"),
-        patch("hydra.ui.plugin_managers._warp_profiles.clear"),
-        patch("hydra.ui.plugin_managers._warp_profiles.prompt"),
-        patch("hydra.ui.plugin_managers._warp_profiles.error"),
+        patch("hydra.ui.plugin_managers.warp.menu", side_effect=["1", "1", "0"]),
+        patch("hydra.ui.plugin_managers.warp.confirm", return_value=True),
+        patch("hydra.ui.plugin_managers.warp.panel"),
+        patch("hydra.ui.plugin_managers.warp.clear"),
+        patch("hydra.ui.plugin_managers.warp.prompt"),
+        patch("hydra.ui.plugin_managers.warp.error"),
     ):
         _menu_geo_profiles(state, state.protocols["warp"], cast(ApplicationService, app))
     app.plugin_action.assert_not_called()
@@ -185,7 +186,7 @@ def test_options_offer_the_normal_plugin_lifecycle():
 def test_masque_menu_is_reachable_from_warp_manager():
     state = AppState(protocols={"warp": PluginState(installed=True)})
     app = _app()
-    with patch("hydra.ui.plugin_managers._warp_menu._menu_masque") as picker:
+    with patch("hydra.ui.plugin_managers.warp._menu_masque") as picker:
         _dispatch("4", state, app, state.protocols["warp"], _status(installed=True), ["direct", "warp"])
     picker.assert_called_once_with(state, app)
 
@@ -196,9 +197,9 @@ def test_an_uninstalled_plugin_installs_from_the_menu():
     app = _app(install=install)
 
     with (
-        patch("hydra.ui.plugin_managers._warp_menu.info"),
-        patch("hydra.ui.plugin_managers._warp_menu.success"),
-        patch("hydra.ui.plugin_managers._warp_menu.prompt"),
+        patch("hydra.ui.plugin_managers.warp.info"),
+        patch("hydra.ui.plugin_managers.warp.success"),
+        patch("hydra.ui.plugin_managers.warp.prompt"),
     ):
         _dispatch(
             "1",
@@ -220,11 +221,11 @@ def test_an_installed_plugin_reinstalls_and_uninstalls_from_the_menu():
     app = _app(reinstall=reinstall, disable=disable, uninstall=uninstall)
 
     with (
-        patch("hydra.ui.plugin_managers._warp_menu.info"),
-        patch("hydra.ui.plugin_managers._warp_menu.success"),
-        patch("hydra.ui.plugin_managers._warp_menu.warn"),
-        patch("hydra.ui.plugin_managers._warp_menu.confirm", return_value=True),
-        patch("hydra.ui.plugin_managers._warp_menu.prompt"),
+        patch("hydra.ui.plugin_managers.warp.info"),
+        patch("hydra.ui.plugin_managers.warp.success"),
+        patch("hydra.ui.plugin_managers.warp.warn"),
+        patch("hydra.ui.plugin_managers.warp.confirm", return_value=True),
+        patch("hydra.ui.plugin_managers.warp.prompt"),
     ):
         _dispatch(
             "8",

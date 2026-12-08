@@ -281,4 +281,14 @@ def build_report(
     return report.render()
 
 
-__all__ = ["DiagnosticReport", "build_report"]
+def run_diagnostics_report(app: ApplicationService) -> str:
+    """Collect a live report through explicit application query ports."""
+    monitoring = app.monitoring
+    return build_report(
+        app,
+        checked_at=monitoring.local_time("%Y-%m-%d %H:%M:%S"),
+        windows=monitoring.is_windows(),
+    )
+
+
+__all__ = ["DiagnosticReport", "build_report", "run_diagnostics_report"]

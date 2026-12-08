@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from hydra.core.state import AppState
-from hydra.ui import menus
+from hydra.ui._menus import protocols
 
 
 ROOT = Path(__file__).parents[1]
@@ -47,7 +47,7 @@ def test_menu_dispatch_passes_injected_application(name):
     with patch(
         f"hydra.ui.plugin_managers.{name}.menu_{name}",
     ) as manager:
-        menus.menu_plugin(state, plugin, app)  # type: ignore[attr-defined]
+        protocols.menu_plugin(state, plugin, app)
 
     manager.assert_called_once_with(state, app)
 

@@ -340,7 +340,15 @@ def menu_core(state: AppState, app: ApplicationService) -> None:
         elif choice == "7":
             _system_check_menu(state, app)
         elif choice == "8":
-            show_source("Sing-Box", "journal", "sing-box", 50, logs=app.logs, enter_pressed=enter_pressed)
+            show_source(
+                "Sing-Box",
+                "journal",
+                "sing-box",
+                50,
+                logs=app.logs,
+                enter_pressed=enter_pressed,
+                sleep=app.monitoring.sleep,
+            )
 
 
 __all__ = ["menu_core"]

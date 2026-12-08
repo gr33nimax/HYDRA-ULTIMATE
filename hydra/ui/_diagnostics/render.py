@@ -3,9 +3,6 @@ from __future__ import annotations
 
 from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
-from hydra.services.system_monitoring_compatibility import (
-    monitoring_from_application,
-)
 from hydra.ui.tui import clear, error, kv, menu, panel, prompt, title
 from hydra.ui._diagnostics.censorship_checks import test_censorcheck
 from hydra.ui._diagnostics.network_checks import test_ip_region
@@ -15,7 +12,7 @@ from hydra.ui._diagnostics.performance_checks import (
     test_iperf3_ru,
 )
 from hydra.ui._diagnostics.system_checks import run_function_with_spinner
-from hydra.ui._diagnostics.report import run_diagnostics_report
+from hydra.ui._diagnostics.report_sections import run_diagnostics_report
 
 
 def show_live_report(app: ApplicationService):
@@ -40,7 +37,7 @@ test_generate_report = show_live_report
 
 def menu_diagnostics(state: AppState, app: ApplicationService):
     """Меню раздела «Тестирование и диагностика VPS»"""
-    monitoring = monitoring_from_application(app)
+    monitoring = app.monitoring
     while True:
         clear()
 

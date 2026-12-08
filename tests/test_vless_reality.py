@@ -23,7 +23,7 @@ from hydra.plugins.vless_xhttp.security import (
     PASSTHROUGH_ROUTE_KEY,
     is_reality,
 )
-from hydra.services.plugin_commands import PluginCommandService
+from hydra.services.plugin_operations import PluginCommandService
 from hydra.services.protocol_setup import ProtocolSetupService
 from hydra.ui._menus import vless_xhttp_settings
 

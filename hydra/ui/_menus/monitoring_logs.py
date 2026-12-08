@@ -3,9 +3,6 @@ from __future__ import annotations
 
 from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
-from hydra.services.system_monitoring_compatibility import (
-    monitoring_from_application,
-)
 from hydra.ui import log_viewer
 from hydra.ui._menus.monitoring_support import (
     _is_enter_pressed,
@@ -45,7 +42,7 @@ def _menu_logs(state: AppState, app: ApplicationService):
     lines_count = 30
     while True:
         try:
-            monitoring_from_application(app).maintain_traffic_log()
+            app.monitoring.maintain_traffic_log()
         except Exception:
             pass
         clear()
@@ -148,7 +145,7 @@ def _show_log_source(
         num_lines,
         logs=app.logs,
         enter_pressed=_is_enter_pressed,
-        sleep=monitoring_from_application(app).sleep,
+        sleep=app.monitoring.sleep,
     )
 
 
@@ -165,7 +162,7 @@ def _show_log_file(
         num_lines,
         logs=app.logs,
         enter_pressed=_is_enter_pressed,
-        sleep=monitoring_from_application(app).sleep,
+        sleep=app.monitoring.sleep,
     )
 
 
@@ -192,7 +189,7 @@ def _watch_journal(
         unit,
         app.logs,
         _is_enter_pressed,
-        sleep=monitoring_from_application(app).sleep,
+        sleep=app.monitoring.sleep,
     )
 
 

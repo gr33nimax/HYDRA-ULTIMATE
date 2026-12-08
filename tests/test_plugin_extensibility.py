@@ -18,9 +18,11 @@ from hydra.plugins.base import (
 from hydra.plugins.catalog import PluginCatalog
 from hydra.plugins.container import PluginContainer
 from hydra.plugins.defaults import default_plugins
-from hydra.services.plugin_actions import PluginActionService
-from hydra.services.plugin_commands import PluginCommandService
-from hydra.services.plugin_queries import PluginQueryService
+from hydra.services.plugin_operations import (
+    PluginActionService,
+    PluginCommandService,
+    PluginQueryService,
+)
 from hydra.services.protocol_setup import ProtocolSetupService
 from hydra.services.protocols import ProtocolService
 from hydra.services.sync_ports import default_sync_operations
@@ -366,14 +368,10 @@ def test_production_composition_does_not_import_global_registry() -> None:
 
 
 def test_services_do_not_reintroduce_central_plugin_allowlists() -> None:
-    for filename, forbidden in (
-        ("plugin_commands.py", "PLUGIN_COMMANDS"),
-        ("plugin_queries.py", "PLUGIN_QUERIES"),
-        ("plugin_actions.py", "PLUGIN_ACTIONS"),
-    ):
-        source = (
-            ROOT / "hydra" / "services" / filename
-        ).read_text(encoding="utf-8")
+    source = (
+        ROOT / "hydra" / "services" / "plugin_operations.py"
+    ).read_text(encoding="utf-8")
+    for forbidden in ("PLUGIN_COMMANDS", "PLUGIN_QUERIES", "PLUGIN_ACTIONS"):
         assert forbidden not in source
 
     traffic_path = ROOT / "hydra" / "services" / "traffic.py"

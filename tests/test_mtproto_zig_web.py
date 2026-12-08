@@ -1177,7 +1177,7 @@ def test_cover_domain_change_requests_no_certificate_and_no_decoy_site():
 
 
 def test_cover_domain_change_runs_through_the_transactional_command_service():
-    from hydra.services.plugin_commands import PluginCommandService
+    from hydra.services.plugin_operations import PluginCommandService
 
     plugin = MtprotoZigPlugin()
     state = _state()

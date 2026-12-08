@@ -5,9 +5,6 @@ from datetime import datetime
 from typing import Callable
 
 from hydra.services.logs import LogOperations
-from hydra.services.system_monitoring_compatibility import (
-    legacy_system_monitoring,
-)
 from hydra.ui.tui import DIM, NC, PANEL_W, clear, error, menu, prompt, title, warn
 
 
@@ -198,7 +195,8 @@ def watch_journal(
                 print(f"  {DIM}{line}{NC}")
         if not stream.running():
             warn("journalctl завершил работу.")
-            (sleep or legacy_system_monitoring().sleep)(1)
+            if sleep is not None:
+                sleep(1)
     except KeyboardInterrupt:
         pass
     finally:

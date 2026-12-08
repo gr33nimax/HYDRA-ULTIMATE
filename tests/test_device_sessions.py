@@ -263,7 +263,7 @@ def test_rollback_lands_after_a_background_write():
         save_state,
         update_state,
     )
-    from hydra.services.plugin_commands import PluginCommandService
+    from hydra.services.plugin_operations import PluginCommandService
 
     state = AppState()
     state.users = [User("alice@example.com", "uuid-a")]

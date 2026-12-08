@@ -35,7 +35,7 @@ from hydra.ui._diagnostics.render import (
     menu_diagnostics as _menu_diagnostics,
     show_live_report as _show_live_report,
 )
-from hydra.ui._diagnostics.report import (
+from hydra.ui._diagnostics.report_sections import (
     run_diagnostics_report as _run_diagnostics_report,
 )
 from hydra.ui._diagnostics.system_checks import (

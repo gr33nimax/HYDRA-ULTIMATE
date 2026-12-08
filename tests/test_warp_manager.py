@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 from hydra.core.state import AppState, PluginState
-from hydra.ui.plugin_managers.warp import _commit_route_target
+from hydra.ui.plugin_managers._warp_routing import _commit_route_target
 
 
 def _state_with_target(target="direct"):

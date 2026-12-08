@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from hydra.core.state import AppState, PluginState
-from hydra.services.plugin_commands import PluginCommandService
+from hydra.services.plugin_operations import PluginCommandService
 
 
 class _Plugin:

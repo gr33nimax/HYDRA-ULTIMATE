@@ -1,14 +1,121 @@
-"""Transactional application boundary for plugin-specific settings."""
+"""Transport-neutral plugin actions, queries, and command application services."""
+
 from __future__ import annotations
 
 import copy
 from dataclasses import dataclass, field
-from typing import Callable, Mapping, Protocol
+from typing import Any, Callable, Mapping, Protocol
 
 from hydra.core.state_models import AppState
 from hydra.plugins.base import BasePlugin
 from hydra.plugins.invoker import PluginInvoker
 from hydra.services.configuration import restore_state_in_place
+
+
+class PluginActions(Protocol):
+    def execute(
+        self,
+        plugin_name: str,
+        action: str,
+        **parameters: object,
+    ) -> Any: ...
+
+
+@dataclass(frozen=True)
+class UnavailablePluginActions:
+    def execute(
+        self,
+        plugin_name: str,
+        action: str,
+        **parameters: object,
+    ) -> Any:
+        raise RuntimeError("plugin action service is unavailable")
+
+
+@dataclass(frozen=True)
+class PluginActionService:
+    """Invoke a public runtime action without exposing a plugin instance."""
+
+    get_plugin: Callable[[str], BasePlugin | None]
+    invoker: PluginInvoker = field(default_factory=PluginInvoker)
+    actions: Mapping[str, frozenset[str]] | None = None
+
+    def execute(
+        self,
+        plugin_name: str,
+        action: str,
+        **parameters: object,
+    ) -> Any:
+        if action.startswith("_"):
+            raise ValueError(
+                f"unsupported plugin action: {plugin_name}.{action}",
+            )
+        plugin = self.get_plugin(plugin_name)
+        if plugin is None:
+            raise ValueError(f"unknown plugin: {plugin_name}")
+        allowed = (
+            self.actions.get(plugin_name, frozenset())
+            if self.actions is not None
+            else frozenset(plugin.meta.capabilities.actions)
+        )
+        if action not in allowed:
+            raise ValueError(
+                f"unsupported plugin action: {plugin_name}.{action}",
+            )
+        return self.invoker.action(plugin, action, **parameters)
+
+
+class PluginQueries(Protocol):
+    def execute(
+        self,
+        plugin_name: str,
+        query: str,
+        **parameters: object,
+    ) -> Any: ...
+
+
+@dataclass(frozen=True)
+class UnavailablePluginQueries:
+    def execute(
+        self,
+        plugin_name: str,
+        query: str,
+        **parameters: object,
+    ) -> Any:
+        raise RuntimeError("plugin query service is unavailable")
+
+
+@dataclass(frozen=True)
+class PluginQueryService:
+    """Expose narrow plugin-owned projections without leaking plugin objects."""
+
+    get_plugin: Callable[[str], BasePlugin | None]
+    invoker: PluginInvoker = field(default_factory=PluginInvoker)
+    queries: Mapping[str, frozenset[str]] | None = None
+
+    def execute(
+        self,
+        plugin_name: str,
+        query: str,
+        **parameters: object,
+    ) -> Any:
+        if query.startswith("_"):
+            raise ValueError(
+                f"unsupported plugin query: {plugin_name}.{query}",
+            )
+        plugin = self.get_plugin(plugin_name)
+        if plugin is None:
+            raise ValueError(f"unknown plugin: {plugin_name}")
+        allowed = (
+            self.queries.get(plugin_name, frozenset())
+            if self.queries is not None
+            else frozenset(plugin.meta.capabilities.queries)
+        )
+        if query not in allowed:
+            raise ValueError(
+                f"unsupported plugin query: {plugin_name}.{query}",
+            )
+        return self.invoker.query(plugin, query, **parameters)
 
 
 class PluginCommands(Protocol):
@@ -179,7 +286,13 @@ class PluginCommandService:
 
 
 __all__ = [
+    "PluginActionService",
+    "PluginActions",
     "PluginCommandService",
     "PluginCommands",
+    "PluginQueries",
+    "PluginQueryService",
+    "UnavailablePluginActions",
     "UnavailablePluginCommands",
+    "UnavailablePluginQueries",
 ]

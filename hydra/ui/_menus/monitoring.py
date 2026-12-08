@@ -5,10 +5,6 @@ from hydra.core.state_models import AppState
 from hydra.plugins.base import PluginCategory
 from hydra.services.application import ApplicationService
 from hydra.services.certificate_management import IssuedCertificate
-from hydra.services.system_monitoring_compatibility import (
-    legacy_system_monitoring,
-    monitoring_from_application,
-)
 from hydra.ui import system_monitor
 from hydra.ui._menus.monitoring_logs import (
     _log_source_status,
@@ -64,32 +60,6 @@ _CERT_STATUS = {
 }
 
 
-def _monitoring(app: ApplicationService | None):
-    return (
-        monitoring_from_application(app)
-        if app is not None
-        else legacy_system_monitoring()
-    )
-
-
-def _read_proc_cpu(
-    app: ApplicationService | None = None,
-) -> tuple[float, float]:
-    return _monitoring(app).cpu_counters()
-
-
-def _read_proc_mem(
-    app: ApplicationService | None = None,
-) -> tuple[int, int, float]:
-    return _monitoring(app).memory_usage()
-
-
-def _read_proc_net(
-    app: ApplicationService | None = None,
-) -> tuple[int, int]:
-    return _monitoring(app).network_counters()
-
-
 def _show_status(app: ApplicationService | None = None):
     app = _application(app)
     clear()
@@ -119,10 +89,11 @@ def _show_status(app: ApplicationService | None = None):
 def _show_realtime_sys_monitor(
     app: ApplicationService | None = None,
 ):
+    app = _application(app)
     system_monitor.show_realtime(
         enter_pressed=_is_enter_pressed,
         bytes_auto=_bytes_auto,
-        monitoring=_monitoring(app),
+        monitoring=app.monitoring,
     )
 
 
@@ -131,7 +102,7 @@ def _menu_sync_agent(state: AppState, app: ApplicationService):
         state = app.admin.load_state()
         clear()
         timer_active = _unit_active("hydra-sync-agent.timer", app)
-        log_path = monitoring_from_application(app).sync_agent_log_path()
+        log_path = app.monitoring.sync_agent_log_path()
         last_log_line, log_freshness, log_stale = (
             _sync_agent_log_snapshot(log_path, app)
         )
@@ -432,7 +403,7 @@ def menu_monitoring(
     app: ApplicationService | None = None,
 ):
     app = _application(app)
-    monitoring = monitoring_from_application(app)
+    monitoring = app.monitoring
     while True:
         state = app.admin.load_state()
         clear()
@@ -509,9 +480,6 @@ __all__ = [
     "_menu_service_settings",
     "_menu_sync_agent",
     "_read_log_source",
-    "_read_proc_cpu",
-    "_read_proc_mem",
-    "_read_proc_net",
     "_show_connections",
     "_show_devices",
     "_show_log_file",

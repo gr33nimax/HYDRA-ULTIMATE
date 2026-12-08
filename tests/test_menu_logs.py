@@ -2,7 +2,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hydra.services.logs import LogReadResult, LogSourceInfo
-from hydra.ui.menus import (
+from hydra.ui._menus.monitoring_logs import (
     _log_source_status,
     _read_log_source,
     _sync_agent_log_snapshot,

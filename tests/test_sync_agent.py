@@ -9,8 +9,7 @@ from hydra.plugins.defaults import default_plugins
 from hydra.plugins.warp.plugin import external_rules_update_due
 from hydra.services.protocols import ProtocolService
 from hydra.services import sync_agent
-from hydra.services.plugin_actions import PluginActionService
-from hydra.services.plugin_queries import PluginQueryService
+from hydra.services.plugin_operations import PluginActionService, PluginQueryService
 from hydra.services.sync_ports import default_sync_operations
 
 

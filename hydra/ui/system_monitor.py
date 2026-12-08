@@ -4,9 +4,6 @@ from __future__ import annotations
 from typing import Callable
 
 from hydra.services.system_monitoring import SystemMonitoring
-from hydra.services.system_monitoring_compatibility import (
-    legacy_system_monitoring,
-)
 from hydra.ui.tui import (
     BOLD,
     CYAN,
@@ -22,41 +19,18 @@ from hydra.ui.tui import (
 )
 
 
-def read_proc_cpu(stat_path: object | None = None) -> tuple[float, float]:
-    """Compatibility wrapper for the host monitoring adapter."""
-
-    return legacy_system_monitoring().cpu_counters(stat_path)
-
-
-def read_proc_mem(
-    meminfo_path: object | None = None,
-) -> tuple[int, int, float]:
-    """Compatibility wrapper for the host monitoring adapter."""
-
-    return legacy_system_monitoring().memory_usage(meminfo_path)
-
-
-def read_proc_net(
-    route_path: object | None = None,
-    dev_path: object | None = None,
-) -> tuple[int, int]:
-    """Compatibility wrapper for the host monitoring adapter."""
-
-    return legacy_system_monitoring().network_counters(route_path, dev_path)
-
-
 def show_realtime(
     *,
     enter_pressed: Callable[[], bool],
     bytes_auto: Callable[[int], str],
-    monitoring: SystemMonitoring | None = None,
+    monitoring: SystemMonitoring,
     read_cpu: Callable[[], tuple[float, float]] | None = None,
     read_mem: Callable[[], tuple[int, int, float]] | None = None,
     read_net: Callable[[], tuple[int, int]] | None = None,
 ) -> None:
     """Render realtime host metrics until Enter is pressed."""
 
-    operations = monitoring or legacy_system_monitoring()
+    operations = monitoring
     cpu_reader = read_cpu or operations.cpu_counters
     memory_reader = read_mem or operations.memory_usage
     network_reader = read_net or operations.network_counters

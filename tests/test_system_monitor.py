@@ -1,11 +1,11 @@
-from hydra.ui.system_monitor import read_proc_cpu, read_proc_mem, read_proc_net
+from hydra.services.system_monitoring_infrastructure import HOST_MONITORING
 
 
 def test_read_proc_cpu(tmp_path):
     stat = tmp_path / "stat"
     stat.write_text("cpu  10 2 3 40 5 6 7 8\n", encoding="utf-8")
 
-    assert read_proc_cpu(stat) == (45.0, 73.0)
+    assert HOST_MONITORING.cpu_counters(stat) == (45.0, 73.0)
 
 
 def test_read_proc_mem_uses_available(tmp_path):
@@ -15,7 +15,7 @@ def test_read_proc_mem_uses_available(tmp_path):
         encoding="utf-8",
     )
 
-    used, total, percent = read_proc_mem(meminfo)
+    used, total, percent = HOST_MONITORING.memory_usage(meminfo)
 
     assert (used, total) == (750 * 1024, 1000 * 1024)
     assert percent == 75.0
@@ -29,7 +29,7 @@ def test_read_proc_mem_supports_legacy_kernel_fields(tmp_path):
         encoding="utf-8",
     )
 
-    used, _, percent = read_proc_mem(meminfo)
+    used, _, percent = HOST_MONITORING.memory_usage(meminfo)
 
     assert used == 650 * 1024
     assert percent == 65.0
@@ -50,4 +50,4 @@ def test_read_proc_net_uses_default_route_interface(tmp_path):
         encoding="utf-8",
     )
 
-    assert read_proc_net(route, dev) == (100, 200)
+    assert HOST_MONITORING.network_counters(route, dev) == (100, 200)

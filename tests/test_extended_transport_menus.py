@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 from hydra.core.state import AppState, PluginState
 
-from hydra.ui.menus import _menu_hysteria2_settings, _menu_snell_settings
+from hydra.ui._menus.protocols import _menu_hysteria2_settings, _menu_snell_settings
 from hydra.ui._menus.extended_protocol_awg import _menu_amneziawg
 
 

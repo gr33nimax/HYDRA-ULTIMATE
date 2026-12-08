@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hydra.core.state_models import AppState, PluginState
-from hydra.ui.plugin_managers._warp_masque import _menu_masque, _result_lines
+from hydra.ui.plugin_managers.warp import _menu_masque, _result_lines
 
 
 def test_picker_matches_numbered_dnscrypt_pages_without_selecting_a_dead_endpoint():
@@ -36,10 +36,10 @@ def test_cancel_after_scan_does_not_persist_a_candidate():
         plugin_command=MagicMock(),
     )
     with (
-        patch("hydra.ui.plugin_managers._warp_masque.menu", side_effect=["1", "0"]),
-        patch("hydra.ui.plugin_managers._warp_masque.confirm", return_value=True),
-        patch("hydra.ui.plugin_managers._warp_masque.prompt", side_effect=["0"]),
-        patch("hydra.ui.plugin_managers._warp_masque.clear"),
+        patch("hydra.ui.plugin_managers.warp.menu", side_effect=["1", "0"]),
+        patch("hydra.ui.plugin_managers.warp.confirm", return_value=True),
+        patch("hydra.ui.plugin_managers.warp.prompt", side_effect=["0"]),
+        patch("hydra.ui.plugin_managers.warp.clear"),
     ):
         _menu_masque(state, app)
     app.plugin_command.assert_not_called()
