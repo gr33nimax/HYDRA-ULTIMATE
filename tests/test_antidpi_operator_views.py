@@ -8,7 +8,7 @@ from unittest.mock import MagicMock, patch
 
 from hydra.plugins.antidpi.labels import management_projection
 from hydra.plugins.base import PluginStatus
-from hydra.services.telegram import dashboards, security_actions
+from hydra.services.telegram import dashboards, security as security_actions
 from hydra.ui.plugin_managers import _antidpi_views as views
 
 NOW = 1_800_000_000.0
@@ -390,7 +390,7 @@ def test_telegram_antidpi_keyboard_offers_drilldown_routes():
 
 
 def test_telegram_ban_list_is_paged_and_rows_open_an_address_card():
-    from hydra.services.telegram import controller_screens
+    from hydra.services.telegram import controller as controller_screens
 
     snapshot = _snapshot()
     snapshot["ban_rows"] = [
@@ -431,7 +431,7 @@ def test_telegram_ban_list_is_paged_and_rows_open_an_address_card():
 
 
 def test_telegram_address_card_reports_every_source():
-    from hydra.services.telegram import controller_screens
+    from hydra.services.telegram import controller as controller_screens
 
     snapshot = _snapshot()
     app = _application(snapshot)
@@ -471,7 +471,7 @@ def test_telegram_address_card_reports_every_source():
 
 
 def test_telegram_address_card_rejects_non_addresses():
-    from hydra.services.telegram import controller_screens
+    from hydra.services.telegram import controller as controller_screens
 
     text, _keyboard = controller_screens.render_address_card(
         _application(_snapshot()),

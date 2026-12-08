@@ -9,7 +9,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 
 from hydra.bootstrap import production_application
 from hydra.core.state import load_state
-from hydra.services.telegram.bot import run_admin_bot
+from hydra.services.telegram.controller import run_admin_bot
 
 
 def main():

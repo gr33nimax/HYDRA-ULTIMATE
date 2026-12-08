@@ -20,25 +20,31 @@ import pytest
 from hydra.core.state import AppState, TelegramConfig, load_state, save_state
 from hydra.plugins.base import PluginStatus
 from hydra.services.admin import SystemOverview
-from hydra.services.telegram import security_actions
-from hydra.services.telegram.bot import (
-    send_admin_notification,
-    get_system_info_text,
-    get_antidpi_status_text,
-    get_honeypot_status_text,
-    get_fail2ban_dashboard_text,
-    get_fail2ban_status_text,
-    unban_ip_everywhere,
-    _process_fail2ban_log_line,
-    _process_honeypot_log_line,
-    _parse_fail2ban_jail,
-    _parse_fail2ban_ban_lines,
-    _main_keyboard,
-    _notification_settings_text,
-    _toggle_notification,
+from hydra.services.security_notifications import (
     notification_allowed,
+    send_admin_notification,
+)
+from hydra.services.telegram import security as security_actions
+from hydra.services.telegram.controller import (
     AdminBot,
     run_admin_bot,
+)
+from hydra.services.telegram.dashboards import (
+    _parse_fail2ban_ban_lines,
+    _parse_fail2ban_jail,
+    get_antidpi_status_text,
+    get_fail2ban_dashboard_text,
+    get_fail2ban_status_text,
+    get_honeypot_status_text,
+    get_system_info_text,
+)
+from hydra.services.telegram.security import (
+    _main_keyboard,
+    _notification_settings_text,
+    _process_fail2ban_log_line,
+    _process_honeypot_log_line,
+    _toggle_notification,
+    unban_ip_everywhere,
 )
 from hydra.plugins.antidpi.plugin import AntiDPIPlugin
 
@@ -198,7 +204,7 @@ def test_get_fail2ban_status_text(application):
 
 
 def test_run_admin_bot_uses_an_injected_application(application):
-    with patch("hydra.services.telegram.bot.AdminBot") as bot_type:
+    with patch("hydra.services.telegram.controller.AdminBot") as bot_type:
         run_admin_bot(
             "123:TOKEN",
             "999888",
@@ -238,7 +244,7 @@ def test_admin_bot_entrypoint_composes_the_application(application):
 
 
 def test_fail2ban_log_processor():
-    with patch("hydra.services.telegram.bot.send_admin_notification") as mock_notify:
+    with patch("hydra.services.telegram.security.send_admin_notification") as mock_notify:
         _process_fail2ban_log_line("2026-07-20 12:00:00 fail2ban.actions [1234]: NOTICE [hydra-sshd] Ban 192.168.1.50")
         mock_notify.assert_called_once()
         msg = mock_notify.call_args[0][0]
@@ -249,7 +255,7 @@ def test_fail2ban_log_processor():
 
 
 def test_security_event_formatter_escapes_all_dynamic_fields():
-    from hydra.services.telegram.bot import format_security_event
+    from hydra.services.security_notifications import format_security_event
 
     message = format_security_event("Anti<DPI", "alert", [("Source", "a&b")])
     assert message == "<b>Anti&lt;DPI · ALERT</b>\n<b>Source:</b> <code>a&amp;b</code>"
@@ -314,7 +320,7 @@ def test_antidpi_alert_ban_callback_updates_original_message(application):
         "offense_count": 1,
     }
     with patch(
-        "hydra.services.telegram.security_actions.ban_ip_antidpi",
+        "hydra.services.telegram.security.ban_ip_antidpi",
         return_value=result,
     ):
         asyncio.run(bot.handle_callback(update, MagicMock()))
@@ -356,7 +362,7 @@ def test_configured_group_admin_can_use_antidpi_ban_callback(application):
         "offense_count": 1,
     }
     with patch(
-        "hydra.services.telegram.security_actions.ban_ip_antidpi",
+        "hydra.services.telegram.security.ban_ip_antidpi",
         return_value=result,
     ):
         asyncio.run(bot.handle_callback(update, MagicMock()))
@@ -539,7 +545,7 @@ def test_main_keyboard_callback_payloads_fit_telegram_limit():
 
 
 def test_honeypot_notification_is_separate_category(application):
-    with patch("hydra.services.telegram.bot.send_admin_notification") as notify:
+    with patch("hydra.services.telegram.security.send_admin_notification") as notify:
         _process_honeypot_log_line(
             "[2026-07-21T10:00:00] CONNECT 198.51.100.55:45678",
             application,

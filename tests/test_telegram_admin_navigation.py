@@ -23,10 +23,10 @@ from hydra.services.security_notifications import (
     notification_allowed,
 )
 from hydra.services.telegram import (
-    controller_screens,
+    controller as controller_screens,
     navigation,
-    security_actions,
-    security_monitors,
+    security as security_actions,
+    security as security_monitors,
 )
 from hydra.services.telegram.controller import AdminBot
 

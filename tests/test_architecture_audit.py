@@ -66,7 +66,11 @@ def test_management_adapters_use_the_application_boundary_for_lifecycle():
         "disable",
     }
     violations: list[str] = []
-    for relative in ("hydra/ui/menus.py", "hydra/services/telegram/bot.py"):
+    for relative in (
+        "hydra/ui/menus.py",
+        "hydra/services/telegram/controller.py",
+        "hydra/services/telegram/security.py",
+    ):
         path = ROOT / relative
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -341,7 +345,8 @@ def test_telegram_admin_adapter_has_one_explicit_composition_root():
     internal_modules = (
         telegram_root / "controller.py",
         telegram_root / "dashboards.py",
-        telegram_root / "security_actions.py",
+        telegram_root / "navigation.py",
+        telegram_root / "security.py",
     )
     violations: list[str] = []
     for path in internal_modules:
@@ -368,26 +373,6 @@ def test_telegram_admin_adapter_has_one_explicit_composition_root():
             ):
                 violations.append(f"{path.name}:{node.lineno} direct plugin status()")
 
-    facade_tree = ast.parse((telegram_root / "bot.py").read_text(encoding="utf-8"))
-    top_level_functions = {
-        node.name: node for node in facade_tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    removed_dependency_free_shims = {
-        "_fail2ban_monitor_worker",
-        "_recent_fail2ban_bans",
-    }
-    exports_node = next(
-        node
-        for node in facade_tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets)
-    )
-    facade_exports = set(ast.literal_eval(exports_node.value))
-    production_calls = [
-        node
-        for node in ast.walk(facade_tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "production_application"
-    ]
     entrypoint_tree = ast.parse(
         (telegram_root / "admin_bot_entrypoint.py").read_text(
             encoding="utf-8",
@@ -399,10 +384,9 @@ def test_telegram_admin_adapter_has_one_explicit_composition_root():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "production_application"
     ]
 
+    assert not (telegram_root / "bot.py").exists()
+    assert not (telegram_root / "security_actions.py").exists()
     assert violations == [], ", ".join(violations)
-    assert removed_dependency_free_shims.isdisjoint(top_level_functions)
-    assert removed_dependency_free_shims.isdisjoint(facade_exports)
-    assert production_calls == []
     assert len(entrypoint_calls) == 1
 
 
@@ -411,7 +395,6 @@ def test_all_telegram_internals_use_application_boundaries():
     composition_modules = {
         "__init__.py",
         "admin_bot_entrypoint.py",
-        "bot.py",
     }
     internal_modules = sorted(path for path in telegram_root.rglob("*.py") if path.name not in composition_modules)
     violations: list[str] = []

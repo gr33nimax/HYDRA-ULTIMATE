@@ -41,7 +41,7 @@ from hydra.plugins.antidpi.runtime import (
     AntiDPIStateStore,
 )
 from hydra.plugins.antidpi.selftest import redactor
-from hydra.services.telegram.dashboard_lists import address_card_text
+from hydra.services.telegram.dashboards import address_card_text
 from hydra.ui.plugin_managers import antidpi as tui_manager
 from hydra.ui.plugin_managers._antidpi_views import ban_table
 
