@@ -10,9 +10,13 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from hydra.plugins.antidpi.labels import (
+    address_details,
+    ban_rows,
     ban_view,
     counter_rows,
+    counters,
     health_label,
+    management_projection,
     signal_label,
     signal_list,
     signal_summary,
@@ -25,12 +29,6 @@ from hydra.plugins.antidpi.model import (
     prune_runtime_state,
 )
 from hydra.plugins.antidpi.plugin import AntiDPIPlugin
-from hydra.plugins.antidpi.projection import (
-    address_details,
-    ban_rows,
-    counters,
-    management_projection,
-)
 
 NOW = 1_800_000_000.0
 

@@ -1,23 +1,30 @@
-"""Injected systemd and host runtime adapter for AntiDPI."""
+"""Injected systemd, host runtime adapter, and state persistence for AntiDPI."""
 
 # audit: allow-generated-runtime-subprocess
 from __future__ import annotations
 
+import copy
 import ipaddress
-import sys
+import json
+import os
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from hydra.plugins.antidpi.firewall import FirewallAdapter
-from hydra.plugins.antidpi.firewall_rules import SET_V4, SET_V6
-from hydra.plugins.antidpi.model import ban_duration, expire_bans
-from hydra.plugins.antidpi.state_store import AntiDPIStateStore, lock_state_file
 from hydra.contracts.coercion import as_int as _as_int
+from hydra.core.install_layout import python_executable
+from hydra.plugins.antidpi.firewall import SET_V4, SET_V6, FirewallAdapter
+from hydra.plugins.antidpi.model import ban_duration, expire_bans
 
-# AmneziaWG kernel debug hooks owned by earlier versions.  AntiScan does not
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows development hosts
+    fcntl = None
+
+# AmneziaWG kernel debug hooks owned by earlier versions. AntiScan does not
 # observe AmneziaWG at all, so these names survive only to switch the hooks
 # back off on an upgraded host.
 AWG_DEBUG_FUNCTIONS = (
@@ -25,6 +32,132 @@ AWG_DEBUG_FUNCTIONS = (
     "wg_noise_handshake_consume_initiation",
     "prepare_awg_message",
 )
+
+
+def empty_state() -> dict:
+    """Return a fresh backward-compatible runtime state."""
+    return {
+        "banned": {},
+        "scores": {},
+        "events": 0,
+        "whitelist": [],
+        "history": [],
+        "ban_counts": {},
+    }
+
+
+class AntiDPIStateCorruptError(RuntimeError):
+    """The persisted AntiDPI state was quarantined and needs recovery."""
+
+
+def load_cursor(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()[:4096]
+    except OSError:
+        return ""
+
+
+def store_cursor(path: Path, cursor: str) -> None:
+    cursor = cursor.strip()[:4096]
+    try:
+        if not cursor:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(cursor + "\n", encoding="utf-8")
+        temporary.replace(path)
+    except OSError:
+        pass
+
+
+@contextmanager
+def lock_state_file(path: Path) -> Iterator[None]:
+    """Serialize read-modify-write operations for one state path."""
+    if fcntl is None:
+        yield
+        return
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        lock_file = path.with_suffix(".lock").open("w", encoding="utf-8")
+    except OSError as exc:
+        raise RuntimeError(f"could not lock AntiDPI state: {exc}") from exc
+    try:
+        try:
+            fcntl.flock(lock_file, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise RuntimeError(f"could not lock AntiDPI state: {exc}") from exc
+        try:
+            yield
+        finally:
+            try:
+                fcntl.flock(lock_file, fcntl.LOCK_UN)
+            except OSError:
+                pass
+    finally:
+        try:
+            lock_file.close()
+        except OSError:
+            pass
+
+
+class AntiDPIStateStore:
+    """Small explicit store used by the plugin and diagnostic composition."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+
+    def load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            if self.degraded():
+                raise AntiDPIStateCorruptError(
+                    "AntiDPI state is quarantined; restore a valid state file",
+                )
+            return empty_state()
+        except OSError:
+            raise
+        except ValueError:
+            self._quarantine_corrupt()
+            raise AntiDPIStateCorruptError(
+                "AntiDPI state is corrupt and was quarantined",
+            )
+        if isinstance(data, dict):
+            return data
+        self._quarantine_corrupt()
+        raise AntiDPIStateCorruptError(
+            "AntiDPI state root is not an object and was quarantined",
+        )
+
+    def degraded(self) -> bool:
+        """Return whether a quarantined state awaits explicit recovery."""
+        return not self.path.exists() and any(
+            self.path.parent.glob(f"{self.path.name}.corrupt-*")
+        )
+
+    def _quarantine_corrupt(self) -> None:
+        try:
+            quarantine = self.path.with_name(
+                f"{self.path.name}.corrupt-{time.time_ns()}",
+            )
+            self.path.replace(quarantine)
+        except OSError:
+            pass
+
+    def save(self, data: dict) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_suffix(".json.tmp")
+        with temporary.open("w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.chmod(0o600)
+        temporary.replace(self.path)
+
+    def snapshot(self) -> dict:
+        """Return a detached state view suitable for application queries."""
+        return copy.deepcopy(self.load())
 
 
 def _is_true(value: object) -> bool:
@@ -50,8 +183,6 @@ class RuntimePaths:
     awg_debug_service: Path
     awg_debug_controls: tuple[Path, ...]
     project_root: Path
-    # ``awg_debug_service``/``awg_debug_controls`` are retained only so the
-    # upgrade path can delete the artifacts a previous version installed.
 
 
 class AntiDPIRuntime(FirewallAdapter):
@@ -93,12 +224,7 @@ class AntiDPIRuntime(FirewallAdapter):
             )
 
     def remove_awg_debug_artifacts(self) -> bool:
-        """Undo the AmneziaWG debug service owned by earlier versions.
-
-        The contraction removed every AmneziaWG observation, so an upgraded
-        host must not keep its kernel debug hook enabled.  The cleanup is
-        idempotent: a host that never had the service stays healthy.
-        """
+        """Undo the AmneziaWG debug service owned by earlier versions."""
         control = next(
             (path for path in self.paths.awg_debug_controls if path.exists()),
             None,
@@ -110,7 +236,6 @@ class AntiDPIRuntime(FirewallAdapter):
                     encoding="utf-8",
                 )
             except OSError:
-                # Best effort: the service removal below is the real cleanup.
                 pass
         service = self.paths.awg_debug_service
         self.run(["systemctl", "disable", "--now", service.name])
@@ -194,6 +319,7 @@ class AntiDPIRuntime(FirewallAdapter):
         )
 
     def _service_unit(self) -> str:
+        executable = python_executable(self.paths.project_root)
         return f"""[Unit]
 Description=HYDRA Anti-DPI probe detector
 After=network-online.target caddy-l4.service
@@ -203,7 +329,7 @@ StartLimitBurst=5
 [Service]
 Type=simple
 WorkingDirectory={self.paths.project_root}
-ExecStart={sys.executable} {self.paths.script}
+ExecStart={executable} {self.paths.script}
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true

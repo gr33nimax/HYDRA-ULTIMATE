@@ -6,7 +6,7 @@ from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from hydra.plugins.antidpi.projection import management_projection
+from hydra.plugins.antidpi.labels import management_projection
 from hydra.plugins.base import PluginStatus
 from hydra.services.telegram import dashboards, security_actions
 from hydra.ui.plugin_managers import _antidpi_views as views

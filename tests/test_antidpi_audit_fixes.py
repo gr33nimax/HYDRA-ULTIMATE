@@ -20,7 +20,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hydra.core.state_models import AppState
-from hydra.plugins.antidpi.adapters import parse_protocol_line
 from hydra.plugins.antidpi.agent import (
     JsonTail,
     _event_now,
@@ -31,17 +30,17 @@ from hydra.plugins.antidpi.agent import (
     _store_cursor,
     run,
 )
-from hydra.plugins.antidpi.normalization import normalize_decoy_record
-from hydra.plugins.antidpi.plugin import AntiDPIPlugin
-from hydra.plugins.antidpi.projection import (
+from hydra.plugins.antidpi.labels import (
     address_details,
     management_projection,
 )
-from hydra.plugins.antidpi.selftest_report import redactor
-from hydra.plugins.antidpi.state_store import (
+from hydra.plugins.antidpi.model import normalize_decoy_record, parse_protocol_line
+from hydra.plugins.antidpi.plugin import AntiDPIPlugin
+from hydra.plugins.antidpi.runtime import (
     AntiDPIStateCorruptError,
     AntiDPIStateStore,
 )
+from hydra.plugins.antidpi.selftest import redactor
 from hydra.services.telegram.dashboard_lists import address_card_text
 from hydra.ui.plugin_managers import antidpi as tui_manager
 from hydra.ui.plugin_managers._antidpi_views import ban_table
@@ -78,7 +77,7 @@ def _handle(tail: JsonTail):
 
 def test_udp_and_kernel_telemetry_is_no_longer_parsed_at_all():
     """The kernel scan format was deleted, not merely muted in the detector."""
-    from hydra.plugins.antidpi import adapters
+    from hydra.plugins.antidpi import model as adapters
 
     assert not hasattr(adapters, "parse_kernel_scan_line")
     assert not hasattr(adapters, "parse_unattributed_protocol_line")

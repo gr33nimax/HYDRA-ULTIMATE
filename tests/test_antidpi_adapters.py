@@ -13,15 +13,14 @@ from pathlib import Path
 
 import pytest
 
-from hydra.plugins.antidpi.adapters import (
+from hydra.plugins.antidpi.model import (
+    DECOY_PATH_TOKENS,
     decode_log_message,
+    evidence_problem,
+    is_enforcement_evidence,
+    normalize_decoy_record,
     parse_protocol_line,
     remote_ip,
-)
-from hydra.plugins.antidpi.detection import evidence_problem, is_enforcement_evidence
-from hydra.plugins.antidpi.normalization import (
-    DECOY_PATH_TOKENS,
-    normalize_decoy_record,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "antidpi"

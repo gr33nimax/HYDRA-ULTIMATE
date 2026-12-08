@@ -1,17 +1,26 @@
-"""Privileged AntiDPI firewall adapter over an injected command runner."""
+"""Privileged AntiDPI firewall rules and adapter over an injected runner."""
 
 from __future__ import annotations
 
 import shlex
 from collections.abc import Callable
 
-from hydra.plugins.antidpi.firewall_rules import (
-    OBSOLETE_LOG_PREFIXES,
-    OBSOLETE_RULE_COMMENTS,
-    OBSOLETE_UDP_PROBE_CHAIN,
-    RULE_COMMENT,
-    SET_V4,
-    SET_V6,
+SET_V4, SET_V6 = "hydra_antidpi", "hydra_antidpi6"
+RULE_COMMENT = "hydra-antidpi"
+
+# Obsolete AntiDPI-owned telemetry. Reconciliation deletes any rule carrying
+# these comments or prefixes so the contraction actually reaches the host.
+OBSOLETE_RULE_COMMENTS = (
+    "hydra-antidpi-scan",
+    "hydra-antidpi-udp-probes",
+    "hydra-antidpi-mieru-probes",
+)
+OBSOLETE_UDP_PROBE_CHAIN = "HYDRA_ANTIDPI_UDP"
+OBSOLETE_LOG_PREFIXES = (
+    "HYDRA_SCAN_TCP ",
+    "HYDRA_SCAN_UDP ",
+    "HYDRA_UDP_PROBE ",
+    "HYDRA_MIERU_SHORT ",
 )
 
 CommandRunner = Callable[..., object]
@@ -141,11 +150,7 @@ class FirewallAdapter:
         return ok
 
     def remove_obsolete_telemetry(self) -> bool:
-        """Delete scan/UDP/Mieru telemetry rules owned by earlier versions.
-
-        The contraction removed every observation that consumed this
-        telemetry, so an upgraded host must not keep logging rules for it.
-        """
+        """Delete scan/UDP/Mieru telemetry rules owned by earlier versions."""
         ok = True
         for binary in ("iptables", "ip6tables"):
             specs = self._obsolete_input_rules(binary)

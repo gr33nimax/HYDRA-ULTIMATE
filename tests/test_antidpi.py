@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hydra.core.state_models import AppState
-from hydra.plugins.antidpi.detection import (
+from hydra.plugins.antidpi.model import (
     evidence_problem,
     is_enforcement_evidence,
 )
@@ -33,7 +33,7 @@ def _accepted():
 
 def _snell_event() -> dict:
     """The event the deployed Snell parser produces for a real reject."""
-    from hydra.plugins.antidpi.adapters import parse_protocol_line
+    from hydra.plugins.antidpi.model import parse_protocol_line
 
     line = next(
         line
@@ -48,7 +48,7 @@ def _snell_event() -> dict:
 
 
 def _decoy_event() -> dict:
-    from hydra.plugins.antidpi.normalization import normalize_decoy_record
+    from hydra.plugins.antidpi.model import normalize_decoy_record
 
     record = next(
         json.loads(line)
@@ -130,14 +130,14 @@ def test_snell_is_absent_from_the_enforcement_allowlist():
     Snell to this allowlist without a tag-ownership check in the journal
     normalizer re-opens the false-positive ban this change removed.
     """
-    from hydra.plugins.antidpi.detection import PROTOCOL_REJECT_RULES
+    from hydra.plugins.antidpi.model import PROTOCOL_REJECT_RULES
 
     assert "snell" not in PROTOCOL_REJECT_RULES
 
 
 def test_the_parser_still_recognises_the_record_as_a_diagnostic():
     """Demoting the parser must not blind the capture pipeline."""
-    from hydra.plugins.antidpi.adapters import parse_protocol_line
+    from hydra.plugins.antidpi.model import parse_protocol_line
 
     line = next(
         line
@@ -436,7 +436,7 @@ def test_reconciliation_keeps_the_underlying_step_cause(wired):
 
 
 def test_lock_state_file_does_not_mask_caller_oserror(tmp_path):
-    from hydra.plugins.antidpi.state_store import lock_state_file
+    from hydra.plugins.antidpi.runtime import lock_state_file
 
     with pytest.raises(FileNotFoundError, match="inner-missing"):
         with lock_state_file(tmp_path / "antidpi.json"):
@@ -445,7 +445,7 @@ def test_lock_state_file_does_not_mask_caller_oserror(tmp_path):
 
 def test_unban_strips_whitespace_and_selftest_targets_handles_none_snell(wired):
     from hydra.core.state import User
-    from hydra.plugins.antidpi.selftest_targets import targets
+    from hydra.plugins.antidpi.selftest_probes import targets
 
     _state_file, runner = wired
     plugin = AntiDPIPlugin()

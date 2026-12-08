@@ -1,28 +1,15 @@
-"""Human-readable AntiDPI vocabulary owned by the plugin that produces it.
-
-Adapters must never disagree about what a signal means or how long a ban still
-lasts, and the service layer is not allowed to import plugin internals.  The
-plugin therefore owns the vocabulary and ships rendered labels inside its
-management projection; generic number and date formatting lives in
-:mod:`hydra.utils.format_ru`.
-"""
+"""Human-readable AntiDPI vocabulary and bounded read projections."""
 
 from __future__ import annotations
 
+import copy
+import time
 from collections.abc import Iterable
 
-from hydra.contracts.coercion import positive_int as _positive_int
-from hydra.plugins.antidpi.model import ban_duration
+from hydra.contracts.coercion import as_float as _as_float, as_int as _as_int, positive_int as _positive_int
+from hydra.plugins.antidpi.model import active_bans, ban_duration
 from hydra.utils.format_ru import format_duration
 
-# Only the evidence AntiScan can actually produce is translated; anything
-# else stays visible under its raw key instead of inventing a meaning.
-#
-# ``snell:record_auth_failed`` stays translated because bans recorded before
-# the Snell withdrawal are still displayed in history.  It is historical
-# vocabulary, not a claim that the signal can ban today: a Snell rejection is
-# byte-identical for a probe and for a client with stale credentials, so it is
-# no longer an enforcement input.
 SIGNAL_LABELS: dict[str, str] = {
     "snell:record_auth_failed": "Snell: неверный ключ клиента",
     "https:scanner_path": "поиск уязвимых путей на decoy-сайте",
@@ -47,6 +34,11 @@ HEALTH_LABELS: dict[str, str] = {
     "state": "состояние детектора",
     "reconciliation": "сверка правил и банов",
 }
+
+HISTORY_LIMIT = 200
+COUNTER_LIMIT = 6
+# Derived or legacy state that must never reach an operator view.
+_DERIVED_KEYS = ("banned", "scores", "history", "subnets")
 
 
 def signal_label(value: object) -> str:
@@ -158,13 +150,90 @@ def _number(value: object) -> float:
     return 0.0
 
 
+def address_details(data: dict, address: str, *, now: float) -> dict:
+    """Return the exact evidence projection for one address."""
+    source = data if isinstance(data, dict) else {}
+    result: dict = {"ip": address, "now": _as_float(now, time.time())}
+    metadata = active_bans(source, now=now).get(address)
+    if isinstance(metadata, dict):
+        result["ban"] = ban_view(address, metadata, now=now)
+    history = source.get("history", [])
+    matches = [
+        copy.deepcopy(item)
+        for item in (history if isinstance(history, list) else [])
+        if isinstance(item, dict) and item.get("ip") == address
+    ]
+    if matches:
+        result["history"] = matches[-20:]
+    result["tracked"] = bool(result.get("ban") or matches)
+    return result
+
+
+def ban_rows(data: dict, *, now: float) -> list[dict]:
+    """Return active bans, newest first, with adapter-ready labels."""
+    banned = data.get("banned", {}) if isinstance(data, dict) else {}
+    if not isinstance(banned, dict):
+        return []
+    rows = [ban_view(address, metadata, now=now) for address, metadata in active_bans(data, now=now).items()]
+    rows.sort(key=lambda row: row["at"], reverse=True)
+    return rows
+
+
+def counters(data: dict, *, limit: int = COUNTER_LIMIT) -> dict:
+    """Return ranked, translated signal and source counters."""
+    source = data if isinstance(data, dict) else {}
+    return {
+        "signals": counter_rows(
+            source.get("signal_counts"),
+            signal_label,
+            limit=limit,
+        ),
+        "sources": counter_rows(
+            source.get("source_counts"),
+            source_label,
+            limit=limit,
+        ),
+    }
+
+
+def management_projection(
+    data: dict,
+    *,
+    now: float,
+    history_limit: int = HISTORY_LIMIT,
+    watchlist_limit: int = 0,
+) -> dict:
+    """Return the bounded operator view of one persisted runtime state."""
+    del watchlist_limit  # legacy call sites; the watchlist no longer exists
+    source = data if isinstance(data, dict) else {}
+    projection = {key: copy.deepcopy(value) for key, value in source.items() if key not in _DERIVED_KEYS}
+    projection["now"] = _as_float(now, time.time())
+    projection["last_event_source_label"] = source_label(
+        source.get("last_event_source"),
+    )
+    projection["banned"] = copy.deepcopy(active_bans(source, now=now))
+    projection["ban_rows"] = ban_rows(source, now=now)
+    history = source.get("history", [])
+    projection["history"] = (
+        copy.deepcopy(history[-max(0, _as_int(history_limit, HISTORY_LIMIT)) :]) if isinstance(history, list) else []
+    )
+    projection["counters"] = counters(source)
+    return projection
+
+
 __all__ = [
+    "COUNTER_LIMIT",
     "HEALTH_LABELS",
+    "HISTORY_LIMIT",
     "SIGNAL_LABELS",
     "SOURCE_LABELS",
+    "address_details",
+    "ban_rows",
     "ban_view",
     "counter_rows",
+    "counters",
     "health_label",
+    "management_projection",
     "signal_label",
     "signal_list",
     "signal_summary",
