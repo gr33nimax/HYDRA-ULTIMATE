@@ -24,9 +24,6 @@ from hydra.plugins.vless_cdn.plugin import PROTOCOL_NAME
 from hydra.services.application import ApplicationService
 from hydra.ui.protocol_ui import protocol_menu_title, protocol_status_panel
 from hydra.ui.tui import (
-    BOLD,
-    CYAN,
-    NC,
     clear,
     confirm,
     error,

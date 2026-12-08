@@ -24,7 +24,7 @@ from hydra.plugins.warp import (
 )
 from hydra.plugins.warp.constants import (
     DEFAULT_WARP_DOMAINS,
-    EXTERNAL_LISTS,
+    EXTERNAL_LISTS as EXTERNAL_LISTS,
     LEGACY_WGCF_PATHS,
     RUSSIA_TLD_SUFFIXES,
     WARP_CATALOG_CACHE,

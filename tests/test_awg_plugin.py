@@ -1,31 +1,22 @@
 """tests/test_awg_plugin.py — Тесты для AmneziaWG plugin v2."""
 
-import base64
 import copy
-import json
-import struct
-import zlib
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.plugins.amneziawg.plugin import (
-    AWG_CONF,
-    AWG_CONF_1,
     AmneziaWGPlugin,
 )
 from hydra.plugins.amneziawg.constants import (
     DEFAULT_OBFUSCATION,
     ENDPOINT_TAG_DESKTOP,
-    ENDPOINT_TAG_MOBILE,
 )
 from hydra.plugins.amneziawg.presets import generate_params, validate_params
-from hydra.plugins.base import PluginCategory, ConfigFragment
+from hydra.plugins.base import PluginCategory
 from hydra.core.state import AppState, PluginState, User
-from hydra.services.plugin_commands import PluginCommandService
 
 
 FAKE_CONF = """[Interface]

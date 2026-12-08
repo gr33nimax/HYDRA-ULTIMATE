@@ -3,7 +3,6 @@
 import json
 import time
 from pathlib import Path
-from contextlib import nullcontext
 from unittest.mock import patch, MagicMock
 import sys
 
@@ -12,7 +11,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.plugins.naive.access_logs import ingest_access_logs
-from hydra.plugins.naive.plugin import NaivePlugin, CADDYFILE
+from hydra.plugins.naive.plugin import NaivePlugin
 from hydra.plugins.naive.profiles import derive_username
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, User, PluginState
@@ -309,7 +308,7 @@ def test_on_disable_closes_firewall():
     """on_disable() закрывает порт 443."""
     p = NaivePlugin()
     state = _make_state([_make_user("a@x.com", uuid="uuid-a")])
-    with patch("hydra.utils.firewall.close_tcp") as mock_close, patch("subprocess.run") as mock_run:
+    with patch("hydra.utils.firewall.close_tcp") as mock_close, patch("subprocess.run"):
         p.on_disable(state)
         mock_close.assert_called_once_with(443, "naive")
 

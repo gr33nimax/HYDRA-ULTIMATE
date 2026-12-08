@@ -33,9 +33,11 @@ from hydra.services.subscriptions.metadata import (
     get_subscription_url,
     get_subscription_urls,
     get_user_access_status,
-    get_user_entitlement_status,
     is_user_valid,
     resolve_subscription_format,
+)
+from hydra.services.user_access import (
+    entitlement_status as get_user_entitlement_status,
 )
 from hydra.services.subscriptions.serialization import (
     clean_link_to_sn,

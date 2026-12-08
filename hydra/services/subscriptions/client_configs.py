@@ -18,7 +18,9 @@ from hydra.services.subscriptions.node_exports import (
     node_profiles_for_user,
 )
 from hydra.services.subscriptions.serialization import serialize_nekobox_config
-from hydra.services.subscriptions.singbox_config import generate_singbox_config
+from hydra.services.subscriptions.singbox_config import (
+    generate_singbox_config as generate_singbox_config,
+)
 
 
 def _links_without_custom_configs(

@@ -10,7 +10,6 @@ import os
 import tarfile
 import tempfile
 import urllib.error
-from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 import pytest
@@ -497,7 +496,7 @@ class TestLocalIp:
 
 
 class TestPublicIp:
-    @patch("hydra.utils.net.subprocess.run")
+    @patch("hydra.utils.net.HOST.run")
     def test_public_ip_success(self, mock_run):
         """Успешное получение публичного IP через curl."""
         mock_run.return_value = MagicMock(
@@ -506,7 +505,7 @@ class TestPublicIp:
         )
         assert net.public_ip() == "203.0.113.42"
 
-    @patch("hydra.utils.net.subprocess.run", side_effect=Exception("fail"))
+    @patch("hydra.utils.net.HOST.run", side_effect=Exception("fail"))
     def test_public_ip_fallback(self, _mock):
         """При ошибке → 127.0.0.1."""
         assert net.public_ip() == "127.0.0.1"

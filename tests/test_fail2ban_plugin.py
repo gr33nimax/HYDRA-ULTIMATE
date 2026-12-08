@@ -1,6 +1,6 @@
 """tests/test_fail2ban_plugin.py — Тесты для Fail2banPlugin."""
 from pathlib import Path
-from unittest.mock import patch, MagicMock, ANY
+from unittest.mock import patch, MagicMock
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 

@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from hydra.plugins.anytls.plugin import AnyTLSPlugin, DEFAULT_PADDING_SCHEME
+from hydra.plugins.anytls.plugin import AnyTLSPlugin
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, User, PluginState
 
@@ -258,8 +258,8 @@ def test_domain_conflict_check():
     # Пытаемся включить anytls с тем же доменом conflict.com
     state.protocols["anytls"].config["domain"] = "conflict.com"
     
-    with patch("hydra.core.sni_router.rebuild") as mock_rebuild, \
-         patch("hydra.utils.firewall.open_tcp") as mock_open:
+    with patch("hydra.core.sni_router.rebuild"), \
+         patch("hydra.utils.firewall.open_tcp"):
         with pytest.raises(ValueError) as excinfo:
             p.on_enable(state)
         assert "уже используется NaiveProxy" in str(excinfo.value)
@@ -274,7 +274,7 @@ def test_on_enable_opens_firewall():
     with patch("hydra.core.sni_router.rebuild") as mock_rebuild, \
          patch("hydra.utils.firewall.open_tcp") as mock_open, \
          patch.object(p, "_resolve_certs", return_value=("/cert.pem", "/key.pem")), \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         p.on_enable(state)
         mock_open.assert_called_once_with(443, "anytls")
         mock_rebuild.assert_not_called()
@@ -286,7 +286,7 @@ def test_on_disable_defers_rebuild_to_orchestrator():
     state = _state()
     
     with patch("hydra.core.sni_router.rebuild") as mock_rebuild, \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         p.on_disable(state)
         mock_rebuild.assert_not_called()
         # Lifecycle state belongs to PluginLifecycleOperations.

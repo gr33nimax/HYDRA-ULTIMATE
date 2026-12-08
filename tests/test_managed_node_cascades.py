@@ -13,7 +13,7 @@ from hydra.contracts.managed_node_models import (
     Operation,
     ProtocolAssignment,
 )
-from hydra.contracts.managed_node_observations import CheckResult, ConfirmedProfile, ConfirmedProfiles
+from hydra.contracts.managed_node_observations import CheckResult, ConfirmedProfiles
 from hydra.core import state as state_backend
 from hydra.core.host import HostBackend
 from hydra.core.state_models import (

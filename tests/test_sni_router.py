@@ -15,7 +15,6 @@ from hydra.core.sni_router import (
     get_effective_port,
     _generate_config,
     rebuild,
-    stop,
     get_quic_owner,
     get_quic_owners,
     audit_routes,

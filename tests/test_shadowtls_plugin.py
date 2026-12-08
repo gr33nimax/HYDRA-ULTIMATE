@@ -10,7 +10,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.plugins.shadowtls.plugin import ShadowTLSPlugin, SHADOWTLS_SNI_PRESETS
-from hydra.ui.protocol_setup import choose_shadowtls_sni
+from hydra.ui._menus.plugin_settings import choose_shadowtls_sni
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.contracts.plugin_config import validate_fragment
 from hydra.core.state import AppState, User, PluginState
@@ -225,7 +225,7 @@ def test_domain_conflict_check():
     state.protocols["shadowtls"].config["handshake_sni"] = "conflict.com"
 
     with patch("hydra.utils.firewall.open_tcp") as mock_open, \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         with pytest.raises(ValueError) as excinfo:
             p.on_enable(state)
         assert "принадлежит этому серверу" in str(excinfo.value)
@@ -296,7 +296,7 @@ def test_on_enable_opens_firewall():
     state = _state()
 
     with patch("hydra.utils.firewall.open_tcp") as mock_open, \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         p.on_enable(state)
         mock_open.assert_called_once_with(443, "shadowtls")
         assert state.protocols["shadowtls"].enabled is True
@@ -307,7 +307,7 @@ def test_on_disable_defers_rebuild():
     p = ShadowTLSPlugin()
     state = _state()
 
-    with patch("subprocess.run") as mock_run:
+    with patch("subprocess.run"):
         p.on_disable(state)
         assert state.protocols["shadowtls"].enabled is True
 

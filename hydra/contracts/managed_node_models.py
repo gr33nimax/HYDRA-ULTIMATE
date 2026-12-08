@@ -11,7 +11,6 @@ from hydra.contracts.managed_node_common import (
     _ID,
     _OPERATION_STATES,
     _SHA1,
-    _SHA256,
     _digest,
     _identifier,
     _integer,

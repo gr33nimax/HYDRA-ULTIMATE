@@ -9,7 +9,6 @@ import ssl
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
 from hydra.core import (
     sni_router_document as _rendering,

@@ -1,12 +1,11 @@
 from hydra.core.state import AppState, PluginState, User
-from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
 
 import pytest
 
 from hydra.plugins.mtproto_zig import configuration, installation, observation, runtime
-from hydra.plugins.mtproto_zig.credentials import derive_secret, derive_username
+from hydra.plugins.mtproto_zig.credentials import derive_username
 from hydra.plugins.mtproto_zig.plugin import MtprotoZigPlugin
 
 

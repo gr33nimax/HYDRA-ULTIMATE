@@ -22,8 +22,6 @@ DEFAULT_THEMES = {
     "hysteria2": "status",
     "mtproto_zig": "landing",
 }
-# Historical alias kept for callers written before themes became configurable.
-DECOY_THEMES = DEFAULT_THEMES
 SUPPORTED_THEMES = frozenset(registry.THEME_NAMES)
 
 
@@ -69,7 +67,6 @@ def ensure_site(site_dir: Path | str, theme: str, *, domain: str = "") -> Path:
 
 __all__ = [
     "DECOY_DIRS",
-    "DECOY_THEMES",
     "DEFAULT_THEMES",
     "SUPPORTED_THEMES",
     "default_theme",

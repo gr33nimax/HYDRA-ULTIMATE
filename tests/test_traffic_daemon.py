@@ -1,7 +1,6 @@
 """tests/test_traffic_daemon.py — Тесты для фонового демона трафика."""
 import json
 import pytest
-from pathlib import Path
 from unittest.mock import patch, MagicMock
 
 from hydra.core.state import AppState, User
@@ -347,7 +346,6 @@ def test_daemon_collects_traffic_from_clash_api():
         return state, result
         
     # We patch _log by patching the print or log function if needed, or by allowing it to fail silently.
-    import urllib.request
     
     with patch("hydra.services.traffic_daemon.load_state", return_value=state), \
          patch("hydra.services.traffic_daemon.update_state", side_effect=mock_update), \

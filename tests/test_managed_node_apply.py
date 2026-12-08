@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -13,7 +12,6 @@ from hydra.contracts.managed_node_observations import ConfirmedProfile
 from hydra.core import state as state_backend
 from hydra.core.host import HostBackend
 from hydra.core.state_models import AppState, PluginState, User
-from hydra.plugins.base import PluginCategory
 from hydra.services.managed_nodes.apply import ManagedNodeApplyService
 from hydra.services.managed_nodes.profile_store import ManagedNodeProfileStore
 from hydra.services.managed_nodes.profiles import ManagedNodeProfileBuilder

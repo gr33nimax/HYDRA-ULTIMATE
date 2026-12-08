@@ -151,9 +151,8 @@ def test_ensure_default_uses_transactional_user_boundary(capsys):
         cli,
         "production_application",
         return_value=app,
-    ), patch.object(cli, "_require_root"), patch.object(
-        cli,
-        "save_state",
+    ), patch.object(cli, "_require_root"), patch(
+        "hydra.core.state.save_state",
     ) as direct_save:
         assert cli.main(["user", "ensure-default"]) == 0
 

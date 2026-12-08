@@ -1,7 +1,6 @@
 """tests/test_dnscrypt_plugin.py — Тесты для плагина DNSCrypt."""
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))

@@ -1,10 +1,10 @@
 """tests/test_honeypot_plugin.py — Тесты для HoneypotPlugin."""
 from pathlib import Path
-from unittest.mock import patch, MagicMock, ANY
+from unittest.mock import patch, MagicMock
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from hydra.plugins.honeypot.plugin import HoneypotPlugin, HONEYPOT_PORT, HONEYPOT_SCRIPT
+from hydra.plugins.honeypot.plugin import HoneypotPlugin
 import hydra.plugins.honeypot.plugin as honeypot_module
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, PluginState

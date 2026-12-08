@@ -6,13 +6,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hydra.core import singbox
-from hydra.core.singbox import (
-    parse_version,
-    update_kernel,
-    SINGBOX_BIN,
-    SINGBOX_CONFIG,
-)
-from hydra.core.singbox_upgrade import newer_release_available
+from hydra.core.singbox import update_kernel
+from hydra.core.singbox_upgrade import newer_release_available, parse_version
 from hydra.core.state import AppState
 
 
@@ -331,7 +326,7 @@ def test_update_kernel_success(mock_singbox_paths):
 
     with (
         patch("hydra.core.singbox.is_running", return_value=True),
-        patch("hydra.core.singbox.install", side_effect=mock_install_success) as mock_install,
+        patch("hydra.core.singbox.install", side_effect=mock_install_success),
         patch("hydra.core.singbox.get_version", return_value="1.19.0"),
         patch("hydra.core.singbox._run") as mock_run,
         patch("hydra.core.singbox.start", return_value=True) as mock_start,
@@ -461,7 +456,7 @@ def test_update_kernel_fail_installation(mock_singbox_paths):
     with (
         patch("hydra.core.singbox.is_running", return_value=True),
         patch("hydra.core.singbox.install", side_effect=mock_install_fail),
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start") as mock_start,
     ):
         success, msg = update_kernel()
@@ -506,7 +501,7 @@ def test_update_kernel_fail_verification(mock_singbox_paths):
         patch("hydra.core.singbox.is_running", return_value=True),
         patch("hydra.core.singbox.install", side_effect=mock_install_succ),
         patch("hydra.core.singbox.get_version", return_value=None),
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start") as mock_start,
     ):
         success, msg = update_kernel()
@@ -553,7 +548,7 @@ def test_update_kernel_fail_config_check(mock_singbox_paths):
         patch("hydra.core.singbox.install", side_effect=mock_install_succ),
         patch("hydra.core.singbox.get_version", return_value="1.19.0"),
         patch("hydra.core.singbox._run") as mock_run,
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start") as mock_start,
     ):
         run_result = MagicMock()
@@ -604,7 +599,7 @@ def test_update_kernel_fail_service_start(mock_singbox_paths):
         patch("hydra.core.singbox.install", side_effect=mock_install_succ),
         patch("hydra.core.singbox.get_version", return_value="1.19.0"),
         patch("hydra.core.singbox._run") as mock_run,
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start", side_effect=[False, True]) as mock_start,
     ):  # first start fails, second rollback start succeeds
         run_result = MagicMock()

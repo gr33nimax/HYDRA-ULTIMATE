@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.core.singbox_config import generate_config
 from hydra.plugins.warp import observation, parsing
-from hydra.plugins.warp.plugin import WarpPlugin, WARP_EXTERNAL_CACHE
+from hydra.plugins.warp.plugin import WarpPlugin
 from hydra.core.state import AppState, PluginState
 
 
@@ -549,7 +549,6 @@ def test_parse_endpoint_supports_ipv6_and_rejects_invalid_ports():
 
 
 def test_wireguard_parser_ignores_unknown_sections_and_requires_keys():
-    plugin = WarpPlugin()
     assert parsing.parse_wg_conf("[Unknown]\nFoo = bar") is None
     assert parsing.parse_wg_conf("[Interface]\nAddress = 10.0.0.2/32\n[Peer]\nEndpoint = host:1") is None
 

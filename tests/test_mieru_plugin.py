@@ -157,7 +157,7 @@ def test_on_enable_opens_firewall():
     """on_enable() открывает порты."""
     p = MieruPlugin()
     with patch("hydra.utils.firewall.open_range") as mock, \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         p.on_enable(_state())
         mock.assert_called_once_with("tcp", 2012, 2022, "mieru")
 
@@ -166,7 +166,7 @@ def test_on_disable_closes_firewall():
     """on_disable() закрывает порты."""
     p = MieruPlugin()
     with patch("hydra.utils.firewall.close_range") as mock, \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         p.on_disable(_state())
         mock.assert_called_once_with("tcp", 2012, 2022, "mieru")
 

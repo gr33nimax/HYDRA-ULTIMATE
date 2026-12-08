@@ -182,9 +182,9 @@ def _menu_sync_agent(state: AppState, app: ApplicationService):
             ("3", "📋 Показать лог", "Последние 30 строк sync-agent.log"),
             ("-", "", ""),
             *maintenance_items,
-            (limits_key, f"👥 Автопроверка лимитов: {GREEN}[ВКЛ]{NC}" if limits_auto else f"👥 Автопроверка лимитов: \033[0;31m[ВЫКЛ]\033[0m",
+            (limits_key, f"👥 Автопроверка лимитов: {GREEN}[ВКЛ]{NC}" if limits_auto else "👥 Автопроверка лимитов: \033[0;31m[ВЫКЛ]\033[0m",
              "Блокировать пользователей при превышении трафика/TTL"),
-            (updates_key, f"🆙 Автопроверка обновлений ядра: {GREEN}[ВКЛ]{NC}" if updates_auto else f"🆙 Автопроверка обновлений ядра: \033[0;31m[ВЫКЛ]\033[0m",
+            (updates_key, f"🆙 Автопроверка обновлений ядра: {GREEN}[ВКЛ]{NC}" if updates_auto else "🆙 Автопроверка обновлений ядра: \033[0;31m[ВЫКЛ]\033[0m",
              "Раз в 24 часа проверять наличие обновлений Sing-Box"),
             ("0", "↩ Назад", ""),
         ], "SYNC AGENT")

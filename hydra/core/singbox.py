@@ -27,7 +27,6 @@ from hydra.core.state_models import (
     DEFAULT_KERNEL_CHANNEL,
     KERNEL_HYDRACORE,
     AppState,
-    PluginState,
 )
 from hydra.core.host import HOST, HostBackend
 from hydra.core import singbox_config
@@ -35,7 +34,6 @@ from hydra.core.singbox_config import redacted_debug_config
 from hydra.core.singbox_upgrade import (
     UpgradeOperations,
     migrate_runtime_dns_config,
-    parse_version,
     upgrade_kernel,
     version_token,
 )

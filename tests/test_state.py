@@ -107,7 +107,6 @@ def test_get_protocol_creates():
 
 def test_save_and_load():
     """Сохранение и загрузка состояния."""
-    import os
 
     state = AppState()
     user = User(email="test@example.com", uuid="test-uuid", traffic_limit_gb=25)

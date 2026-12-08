@@ -69,9 +69,9 @@ HYDRA — оркестратор многопротокольного прокс
    services   не импортируют ui и entrypoints
 ```
 
-Единственные исключения — тонкие compatibility-фасады
-`hydra.core.orchestrator`, `hydra.plugins.registry` и `hydra.ui.menus`, а также
-явно разрешённый Telegram-entrypoint. Новый код на них опираться не должен.
+Единственные исключения — публичный entrypoint `hydra.ui.menus` и явно
+разрешённый Telegram-entrypoint. Новый код должен напрямую зависеть от
+канонических сервисных модулей.
 
 Production-сборка приложения находится только в
 `hydra.bootstrap.production_application()`. Process-global `ApplicationService`,

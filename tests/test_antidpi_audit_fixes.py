@@ -9,7 +9,6 @@ diagnostic archives lose unknown secrets.
 from __future__ import annotations
 
 import copy
-import ipaddress
 import json
 import queue
 import re

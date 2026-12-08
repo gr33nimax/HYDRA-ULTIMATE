@@ -8,9 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.plugins.wdtt.plugin import (
-    WdttPlugin, BIN_PATH, SERVICE_FILE, CONFIG_DIR, CONFIG_FILE, PASSWORDS_FILE,
-    DEFAULT_DTLS_PORT, DEFAULT_WG_PORT, DEFAULT_WG_SUBNET, SYSTEM_PASSWORD,
-    WG_INTERFACE, SOURCE_EXTRACT_TIMEOUT, GO_MODULE_TIMEOUT, GO_BUILD_TIMEOUT,
+    WdttPlugin, CONFIG_DIR, DEFAULT_DTLS_PORT, DEFAULT_WG_PORT, WG_INTERFACE, SOURCE_EXTRACT_TIMEOUT, GO_MODULE_TIMEOUT, GO_BUILD_TIMEOUT,
 )
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, User, PluginState
@@ -432,7 +430,7 @@ def test_uninstall_removes_service_and_binary():
     mock_cfg_dir = MagicMock(spec=Path)
     mock_cfg_dir.exists.return_value = True
     with (
-        patch("subprocess.run") as mock_run,
+        patch("subprocess.run"),
         patch("hydra.plugins.wdtt.plugin.SERVICE_FILE", mock_svc),
         patch("hydra.plugins.wdtt.plugin.BIN_PATH", mock_bin),
         patch("hydra.plugins.wdtt.plugin.CONFIG_DIR", mock_cfg_dir),

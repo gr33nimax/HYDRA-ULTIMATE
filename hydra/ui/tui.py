@@ -17,7 +17,7 @@ from hydra import __version__
 from hydra.build_info import get_build_info
 
 try:
-    import readline
+    import readline  # noqa: F401
 except ImportError:
     pass
 

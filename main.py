@@ -89,7 +89,7 @@ def main() -> None:
     try:
         main_menu(state, application)
     except KeyboardInterrupt:
-        print(f"\nДо свидания! 👋")
+        print("\nДо свидания! 👋")
         sys.exit(0)
     except Exception as e:
         print(f"\n[CRITICAL] Неожиданная ошибка: {e}", file=sys.stderr)

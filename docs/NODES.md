@@ -142,5 +142,3 @@ Unit-тесты и loopback-проверки подтверждают контр
 подписок, CLI и TUI; для проверки реального прохождения трафика между отдельными VPS
 по-прежнему требуется live test с двумя серверами. Не выполняйте setup, installer,
 systemd или firewall-команды на рабочем VPS ради проверки.
-
-Сопоставление удалённых legacy-тестов и сохранённых гарантий: [legacy retirement map](superpowers/specs/2026-10-01-managed-nodes-v2-legacy-retirement-map.md).

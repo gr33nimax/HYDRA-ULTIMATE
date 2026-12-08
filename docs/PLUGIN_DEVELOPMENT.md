@@ -237,9 +237,7 @@ CI дополнительно проверяет Python 3.10–3.13, завис�
 
 - Добавлять центральные таблицы команд, запросов или действий.
 - Писать `if plugin.meta.name == ...` в общих сервисах.
-- Добавлять новые импорты `hydra.plugins.registry` в production-код (фасад сохранён
-  ради совместимости; зависить от канонического модуля).
-- Создавать новый глобальный singleton или process-global `ApplicationService`.
+- Создавать глобальный реестр плагинов, singleton или process-global `ApplicationService`.
 - Мутировать желаемое состояние из query, render или lifecycle hooks.
 - Редактировать итоговый `config.json` Sing-Box из плагина.
 

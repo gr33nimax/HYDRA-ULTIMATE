@@ -10,7 +10,6 @@ import json
 import os
 import platform
 import socket
-import subprocess
 from functools import lru_cache
 
 

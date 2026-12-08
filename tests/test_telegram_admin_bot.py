@@ -25,7 +25,6 @@ from hydra.services.telegram.bot import (
     send_admin_notification,
     get_system_info_text,
     get_antidpi_status_text,
-    get_antidpi_dashboard_text,
     get_honeypot_status_text,
     get_fail2ban_dashboard_text,
     get_fail2ban_status_text,

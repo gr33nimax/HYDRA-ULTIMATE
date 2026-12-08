@@ -5,7 +5,6 @@ import json
 import base64
 from pathlib import Path
 from unittest.mock import patch, MagicMock
-import pytest
 import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))

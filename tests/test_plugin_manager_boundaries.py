@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from hydra.core.state import AppState, PluginState
+from hydra.core.state import AppState
 from hydra.ui import menus
 
 

@@ -1,5 +1,5 @@
 from types import SimpleNamespace
-from unittest.mock import MagicMock, Mock
+from unittest.mock import Mock
 
 from hydra.core.state import AppState, PluginState
 from hydra.ui.plugin_managers.warp import _commit_route_target
