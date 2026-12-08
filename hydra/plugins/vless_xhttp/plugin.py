@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ipaddress
+import json
+import urllib.parse
+from collections.abc import Mapping
 
 from hydra.core.state_models import User
 from hydra.plugins.base import (
@@ -15,38 +18,31 @@ from hydra.plugins.base import (
 )
 from hydra.plugins.context import PluginStateAccess
 from hydra.plugins.decoy_support import DecoyThemeSupport
-from hydra.plugins.vless_xhttp.client import (
-    profile as client_profile,
-    share_link as client_share_link,
-)
-from hydra.plugins.vless_xhttp.health import check as health_check
-from hydra.plugins.vless_xhttp.inbounds import (
-    INTERNAL_PORT,
-    applied_port,
-    certificate_inbound,
-    reality_inbound,
+from hydra.plugins.vless_xhttp.presets import (
+    apply_preset,
+    current_preset,
+    get_preset,
 )
 from hydra.plugins.vless_xhttp.security import (
     DECOY_ROUTE_KEY,
     DEFAULT_HANDSHAKE,
+    DEFAULT_REALITY_FINGERPRINT,
     HANDSHAKE_CONFIG_KEY,
+    MODE_REALITY,
     MODE_TLS,
+    PASSTHROUGH_ROUTE_KEY,
     apply_reality_mode,
     apply_tls_mode,
+    client_tls as reality_client_tls,
     handshake_target,
     is_reality,
+    link_parameters as reality_link_parameters,
     normalize_domain,
     security_mode,
     server_tls,
     validate_handshake,
     validate_security,
     validate_short_id,
-)
-from hydra.plugins.vless_xhttp.preparation import VlessNodePreparationMixin
-from hydra.plugins.vless_xhttp.presets import (
-    apply_preset,
-    current_preset,
-    get_preset,
 )
 from hydra.plugins.vless_xhttp.tuning import (
     DEFAULT_MODE,
@@ -55,22 +51,307 @@ from hydra.plugins.vless_xhttp.tuning import (
     TUNING_DEFAULTS,
     XHTTP_MODES,
     apply_settings,
+    client_tls as xhttp_client_tls,
     effective as effective_tuning,
+    link_extra,
+    link_params,
     summary as tuning_summary,
+    transport as build_transport,
     validate_mode as _validate_mode,
     validate_path as _validate_path,
 )
 from hydra.utils.tls import resolve_tls_material
 
 
+PUBLIC_PORT = 443
+INTERNAL_PORT = 20448
+INBOUND_TAG = "vless-xhttp-in"
 DECOY_HTTP_PORT = 10804
 DECOY_DIR = "/var/www/decoy-vless"
 ROUTE_CONFIG_KEY = DECOY_ROUTE_KEY
 
 _normalize_domain = normalize_domain
 
+_CLIENT_PARAM_ORDER = (
+    "encryption",
+    "security",
+    "sni",
+    "alpn",
+    "pbk",
+    "sid",
+    "fp",
+    "type",
+    "host",
+    "path",
+    "mode",
+    "extra",
+)
 
-class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin):
+
+def _applied_port(config: dict, state: PluginStateAccess | None) -> int:
+    """Порт, который реально слушает inbound в выбранном режиме."""
+    if not is_reality(config):
+        return INTERNAL_PORT
+    from hydra.core.sni_router import needs_mux
+
+    return INTERNAL_PORT if state is not None and needs_mux(state) else PUBLIC_PORT
+
+
+def _certificate_inbound(config: dict, users: list[dict]) -> dict[str, object] | None:
+    """Вход на нашем сертификате: TLS завершает frontend, слушаем loopback."""
+    raw_domain = str(config.get("domain", "")).strip()
+    if not raw_domain:
+        return None
+    domain = normalize_domain(raw_domain)
+    cert, key = resolve_tls_material(domain, config)
+    if not cert or not key:
+        return None
+    return {
+        "type": "vless",
+        "tag": INBOUND_TAG,
+        "listen": "127.0.0.1",
+        "listen_port": INTERNAL_PORT,
+        "users": users,
+        "tls": {
+            "enabled": True,
+            "server_name": domain,
+            "alpn": ["h2"],
+            "certificate_path": cert,
+            "key_path": key,
+        },
+        "transport": build_transport(config, client=False),
+    }
+
+
+def _reality_inbound(
+    state: PluginStateAccess,
+    config: dict,
+    users: list[dict],
+) -> dict[str, object] | None:
+    """Reality: чужое рукопожатие и наш ключ. Без мультиплексора слушаем сами 443."""
+    from hydra.core.sni_router import needs_mux
+
+    try:
+        tls = server_tls(config)
+    except ValueError:
+        return None
+    behind_mux = needs_mux(state)
+    return {
+        "type": "vless",
+        "tag": INBOUND_TAG,
+        "listen": "127.0.0.1" if behind_mux else "::",
+        "listen_port": _applied_port(config, state),
+        "users": users,
+        "tls": tls,
+        "transport": build_transport(config, client=False),
+    }
+
+
+def _health_reality(
+    state: PluginStateAccess,
+    config: dict,
+    checks: dict[str, bool],
+) -> HealthResult:
+    try:
+        handshake = handshake_target(config)
+    except ValueError as exc:
+        return HealthResult(False, str(exc), "error", checks)
+
+    from hydra.core import sni_router
+
+    behind_mux = sni_router.needs_mux(state)
+    checks["reality_keys"] = bool(
+        str(config.get("reality_private_key", "")).strip()
+        and str(config.get("reality_public_key", "")).strip(),
+    )
+    detail = ""
+    if behind_mux:
+        checks["caddy_l4"] = sni_router.is_active()
+        route_active = False
+        if all(checks.values()):
+            audit = sni_router.audit_routes(state)
+            route_active = audit.ok and handshake in audit.actual
+        checks["caddy_route"] = route_active
+    healthy = all(checks.values())
+    if not checks["sing_box"]:
+        detail = "sing-box service is not active"
+    elif not checks["vless_xhttp_inbound"]:
+        detail = "VLESS inbound is missing from Sing-Box config"
+    elif not checks["reality_keys"]:
+        detail = "Reality keypair is missing from the desired state"
+    elif behind_mux and not checks.get("caddy_l4"):
+        detail = "Caddy L4 service is not active"
+    elif behind_mux and not checks.get("caddy_route"):
+        detail = f"Caddy does not route SNI {handshake} to VLESS Reality"
+    return HealthResult(
+        healthy,
+        detail,
+        "ok" if healthy else "error",
+        checks,
+    )
+
+
+def _health_certificate(
+    state: PluginStateAccess,
+    config: dict,
+    checks: dict[str, bool],
+) -> HealthResult:
+    from hydra.core import sni_router
+
+    domain = str(config.get("domain", "")).strip().lower().rstrip(".")
+    route = config.get(DECOY_ROUTE_KEY)
+    checks["caddy_l4"] = sni_router.is_active()
+    route_declared = isinstance(route, dict) and route.get("kind") == "http_path_proxy"
+    route_active = False
+    tls_healthy = False
+    tls_detail = ""
+    if all(checks.values()) and route_declared:
+        audit = sni_router.audit_routes(state)
+        route_active = audit.ok and bool(domain) and domain in audit.actual
+        if route_active:
+            tls_healthy, tls_detail = sni_router.probe_tls_route(domain)
+    checks["caddy_route"] = route_active
+    checks["tls_handshake"] = tls_healthy
+    healthy = all(checks.values()) and route_declared
+    detail = ""
+    if not checks["sing_box"]:
+        detail = "sing-box service is not active"
+    elif not checks["vless_xhttp_inbound"]:
+        detail = "VLESS XHTTP inbound is missing from Sing-Box config"
+    elif not checks["caddy_l4"]:
+        detail = "Caddy L4 service is not active"
+    elif not route_declared:
+        detail = "VLESS XHTTP Caddy route metadata is missing"
+    elif not route_active:
+        detail = (
+            "VLESS XHTTP Caddy route is not active for "
+            f"{domain or 'configured domain'}"
+        )
+    elif not tls_healthy:
+        detail = f"VLESS XHTTP TLS route failed: {tls_detail}"
+    return HealthResult(
+        healthy,
+        detail,
+        "ok" if healthy else "error",
+        checks,
+    )
+
+
+def _health_check(state: PluginStateAccess) -> HealthResult:
+    from hydra.core import singbox
+
+    protocol = state.protocols.get("vless")
+    config = protocol.config if protocol is not None else {}
+    checks = {
+        "sing_box": singbox.is_running(),
+        "vless_xhttp_inbound": singbox.has_configured_inbound(INBOUND_TAG),
+    }
+    if is_reality(config):
+        return _health_reality(state, config, checks)
+    return _health_certificate(state, config, checks)
+
+
+def _fingerprint(config: Mapping[str, object]) -> str:
+    fingerprint = str(config.get("utls_fingerprint", "none")).strip().lower()
+    return "" if fingerprint == "none" else fingerprint
+
+
+def _client_tls_block(config: Mapping[str, object], host: str) -> dict[str, object]:
+    if is_reality(config):
+        return reality_client_tls(
+            config,
+            fingerprint=_fingerprint(config) or DEFAULT_REALITY_FINGERPRINT,
+        )
+    return {
+        "enabled": True,
+        "server_name": host,
+        "alpn": ["h2"],
+        **xhttp_client_tls(config),
+    }
+
+
+def _ordered_params(parameters: dict[str, str]) -> list[tuple[str, str]]:
+    known = [(key, parameters[key]) for key in _CLIENT_PARAM_ORDER if key in parameters]
+    rest = sorted(
+        (key, value)
+        for key, value in parameters.items()
+        if key not in set(_CLIENT_PARAM_ORDER)
+    )
+    return [*known, *rest]
+
+
+def _client_profile(
+    user: User,
+    config: Mapping[str, object],
+    *,
+    server: str,
+    host: str,
+) -> str:
+    outbound = {
+        "type": "vless",
+        "tag": f"vless-xhttp-{user.email}",
+        "server": server,
+        "server_port": PUBLIC_PORT,
+        "uuid": user.uuid,
+        "tls": _client_tls_block(config, host),
+        "transport": build_transport(config, client=True, domain=host),
+    }
+    return json.dumps(
+        {
+            "log": {"level": "info"},
+            "outbounds": [outbound, {"type": "direct", "tag": "direct"}],
+            "route": {"final": outbound["tag"]},
+        },
+        indent=2,
+    )
+
+
+def _client_share_link(
+    user: User,
+    config: Mapping[str, object],
+    *,
+    server: str,
+    host: str,
+) -> str:
+    parameters: dict[str, str] = {
+        "encryption": "none",
+        "type": "xhttp",
+        "host": host,
+        "path": _validate_path(config.get("xhttp_path", DEFAULT_PATH)),
+        "mode": _validate_mode(config.get("xhttp_mode", DEFAULT_MODE)),
+    }
+    if is_reality(config):
+        parameters.update(
+            reality_link_parameters(
+                config,
+                fingerprint=_fingerprint(config),
+            ),
+        )
+        parameters["host"] = handshake_target(config)
+    else:
+        parameters.update(
+            {
+                "security": "tls",
+                "sni": host,
+                "alpn": "h2",
+            },
+        )
+        parameters.update(link_params(config))
+    extra = link_extra(config)
+    if extra:
+        parameters["extra"] = json.dumps(
+            extra,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+    query = urllib.parse.urlencode(_ordered_params(parameters))
+    uuid = urllib.parse.quote(user.uuid, safe="")
+    label = "VLESS Reality" if is_reality(config) else "VLESS XHTTP"
+    tag = urllib.parse.quote(f"{user.email} {label}", safe="")
+    return f"vless://{uuid}@{server}:{PUBLIC_PORT}?{query}#{tag}"
+
+
+class VlessXhttpPlugin(DecoyThemeSupport, BasePlugin):
     """Multi-user VLESS/XHTTP endpoint in certificate or Reality mode."""
 
     decoy_default_theme = "media"
@@ -145,9 +426,9 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
         if not users:
             return ConfigFragment()
         if is_reality(protocol.config):
-            inbound = reality_inbound(state, protocol.config, users)
+            inbound = _reality_inbound(state, protocol.config, users)
         else:
-            inbound = certificate_inbound(protocol.config, users)
+            inbound = _certificate_inbound(protocol.config, users)
         return ConfigFragment(inbounds=[inbound]) if inbound else ConfigFragment()
 
     def _endpoint(
@@ -193,7 +474,7 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
         server, host = self._endpoint(state, protocol.config)
         if not server:
             return ""
-        return client_profile(
+        return _client_profile(
             user,
             protocol.config,
             server=server,
@@ -207,7 +488,7 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
         server, host = self._endpoint(state, protocol.config)
         if not server:
             return ""
-        return client_share_link(
+        return _client_share_link(
             user,
             protocol.config,
             server=server,
@@ -272,7 +553,7 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
                     if reality
                     else protocol.config.get("domain", "")
                 )
-                port = applied_port(protocol.config, state)
+                port = _applied_port(protocol.config, state)
             except ValueError as exc:
                 preset, summary = "invalid", str(exc)
                 sec_mode = str(protocol.config.get("security", ""))
@@ -285,15 +566,13 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
                 "XHTTP preset": preset,
                 "XHTTP tuning": summary,
             }
-        # Порт — тот, что реально слушает inbound, а не константа: за мультиплексором
-        # это внутренний порт, и панель обязана показывать именно его.
         return PluginStatus(installed, enabled, running, port, info)
 
     def healthcheck_for_state(
         self,
         state: PluginStateAccess,
     ) -> HealthResult:
-        return health_check(state)
+        return _health_check(state)
 
     def set_domain(
         self,
@@ -409,6 +688,56 @@ class VlessXhttpPlugin(VlessNodePreparationMixin, DecoyThemeSupport, BasePlugin)
         )
         return True
 
+    @staticmethod
+    def _security_is_ready(config: Mapping[str, object], mode: str, domain: str) -> tuple[bool, str]:
+        """Whether local material can really serve the requested security mode."""
+        if str(config.get("security", MODE_TLS)) != mode:
+            return False, "the stored security mode differs"
+        if mode == MODE_REALITY:
+            if not str(config.get("reality_private_key", "")).strip():
+                return False, "the Reality private key is missing"
+            if not str(config.get("reality_public_key", "")).strip():
+                return False, "the Reality public key is missing"
+            if not isinstance(config.get(PASSTHROUGH_ROUTE_KEY), dict):
+                return False, "the Reality passthrough route is missing"
+            try:
+                current = handshake_target(config)
+            except ValueError:
+                return False, "the Reality handshake is missing or invalid"
+            if domain and current != domain:
+                return False, "the Reality handshake differs from the requested host"
+            return True, ""
+        if domain and str(config.get("domain", "")).strip().lower().rstrip(".") != domain:
+            return False, "the certificate domain differs from the requested one"
+        if not isinstance(config.get(DECOY_ROUTE_KEY), dict):
+            return False, "the certificate decoy route is missing"
+        return True, ""
+
+    def prepare_node_config(self, state, config: Mapping[str, object]) -> bool:
+        """Make the certificate or Reality material match a node's public settings."""
+        protocol = state.protocols.get("vless")
+        if protocol is None:
+            raise ValueError("VLESS is not installed")
+        local = protocol.config
+        mode = validate_security(config.get("security", local.get("security", MODE_TLS)))
+        requested = str(config.get("domain", "") or "").strip()
+        if mode == MODE_REALITY:
+            domain = validate_handshake(requested or local.get(HANDSHAKE_CONFIG_KEY) or DEFAULT_HANDSHAKE)
+        else:
+            if not requested and not str(local.get("domain", "") or "").strip():
+                raise ValueError("VLESS in TLS mode needs its own domain")
+            try:
+                domain = normalize_domain(requested or local.get("domain", ""))
+            except ValueError as exc:
+                raise ValueError(f"VLESS in TLS mode needs a valid domain: {exc}") from None
+        ready, _ = self._security_is_ready(local, mode, domain)
+        if not ready:
+            self.set_security(state, mode, handshake=domain, domain=domain)
+        ready, reason = self._security_is_ready(protocol.config, mode, domain)
+        if not ready:
+            raise ValueError(f"VLESS cannot serve {mode}: {reason}")
+        return True
+
     def get_tuning(self, state: PluginStateAccess) -> dict[str, object]:
         """Return the effective XHTTP transport settings for operators."""
         protocol = state.protocols.get("vless")
@@ -429,6 +758,7 @@ __all__ = [
     "DECOY_DIR",
     "DECOY_HTTP_PORT",
     "INTERNAL_PORT",
+    "PUBLIC_PORT",
     "ROUTE_CONFIG_KEY",
     "XHTTP_MODES",
     "VlessXhttpPlugin",

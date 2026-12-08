@@ -11,8 +11,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.plugins.naive.access_logs import ingest_access_logs
+from hydra.plugins.naive.configuration import derive_username
 from hydra.plugins.naive.plugin import NaivePlugin
-from hydra.plugins.naive.profiles import derive_username
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, User, PluginState
 

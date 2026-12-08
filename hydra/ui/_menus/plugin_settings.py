@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from hydra.core.state_models import AppState, PluginState
 from hydra.plugins.base import BasePlugin
-from hydra.plugins.shadowtls.constants import SHADOWTLS_SNI_PRESETS
+from hydra.plugins.shadowtls.plugin import SHADOWTLS_SNI_PRESETS
 from hydra.services.application import ApplicationService
 from hydra.ui._menus.vless_xhttp_settings import (
     open_menu as _menu_vless_xhttp,
