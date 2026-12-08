@@ -34,6 +34,7 @@ JournalRecord = tuple[Normalized | None, str]
 
 RESTORE_INTERVAL = 600.0
 HEARTBEAT_INTERVAL = 60.0
+CURSOR_FLUSH_INTERVAL = 2.0
 # Only protocols with a fixture-proven adapter are collected.  Sing-box serves
 # Snell; generic TLS, kernel, UDP and unsupported transports are not observed
 # at all, so they cannot become events, state or Telegram noise.
@@ -324,9 +325,11 @@ def run(
         JsonTail(NAIVE_ACCESS_LOG, (normalize_decoy_record,), create=False),
         JsonTail(TRUSTTUNNEL_LOG, (normalize_decoy_record,)),
     )
+    pending_cursor = ""
     try:
         last_restore = time.monotonic()
         last_heartbeat = 0.0
+        last_cursor_flush = time.monotonic()
         pending_journal: JournalRecord | None = None
         while True:
             if time.monotonic() - last_restore >= RESTORE_INTERVAL:
@@ -357,8 +360,12 @@ def run(
                     if cursor and plugin.journal_cursor() != cursor:
                         break
                 if cursor:
-                    _store_cursor(cursor)
+                    pending_cursor = cursor
                 pending_journal = None
+            if pending_cursor and time.monotonic() - last_cursor_flush >= CURSOR_FLUSH_INTERVAL:
+                _store_cursor(pending_cursor)
+                pending_cursor = ""
+                last_cursor_flush = time.monotonic()
             while True:
                 try:
                     ip, event = events.get_nowait()
@@ -371,6 +378,8 @@ def run(
                 )
             time.sleep(0.25)
     finally:
+        if pending_cursor:
+            _store_cursor(pending_cursor)
         stop.set()
         with process_lock:
             proc = active_process[0]

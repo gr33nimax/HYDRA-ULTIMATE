@@ -106,6 +106,7 @@ def test_client_and_server_agree_on_every_shared_setting():
         "sc_max_buffered_posts",
         "sc_min_posts_interval_ms",
         "server_max_header_bytes",
+        "trusted_x_forwarded_for",
     }
     shared_server = {key: value for key, value in server.items() if key not in differing}
     shared_client = {key: value for key, value in client.items() if key not in differing}
