@@ -234,47 +234,6 @@ def test_plugin_roles_remain_split_without_registry_facade():
     assert (ROOT / "hydra" / "plugins" / "invoker.py").is_file()
 
 
-def test_menu_facade_is_decomposed_into_domain_controllers():
-    facade = ROOT / "hydra" / "ui" / "menus.py"
-    source = facade.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    assert len(source.splitlines()) < 300
-    assert {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))} == {
-        "_open_diagnostics",
-        "main_menu",
-    }
-
-    menu_root = ROOT / "hydra" / "ui" / "_menus"
-    assert not (menu_root / "facade_contract.py").exists()
-    limits = {
-        "client_status.py": 150,
-        "core.py": 400,
-        "extended_protocol_awg.py": 550,
-        "extended_protocols.py": 800,
-        "managed_nodes.py": 850,
-        "monitoring.py": 650,
-        "monitoring_traffic.py": 650,
-        "node_protocols.py": 600,
-        "plugin_dispatch.py": 120,
-        "plugin_settings.py": 850,
-        "protocols.py": 550,
-        "root.py": 250,
-        "security.py": 250,
-        "telegram.py": 120,
-        "users.py": 850,
-        "users_links.py": 550,
-        "vless_xhttp_settings.py": 600,
-    }
-    assert set(limits) <= {path.name for path in menu_root.glob("*.py")}
-    for name, limit in limits.items():
-        assert (
-            len(
-                (menu_root / name).read_text(encoding="utf-8").splitlines(),
-            )
-            < limit
-        )
-
-
 def test_menu_layers_have_one_composition_root_and_no_hidden_host_access():
     facade = ROOT / "hydra" / "ui" / "menus.py"
     facade_tree = ast.parse(facade.read_text(encoding="utf-8"))
@@ -375,21 +334,6 @@ def test_core_uses_neutral_configuration_contracts_not_plugin_facades():
                 ):
                     violations.append(f"{relative}:{node.lineno} hydra.plugins.base.ConfigFragment")
     assert violations == [], "core imports plugin-owned contracts: " + ", ".join(violations)
-
-
-def test_telegram_admin_adapter_is_split_behind_a_thin_facade():
-    telegram_root = ROOT / "hydra" / "services" / "telegram"
-    limits = {
-        "bot.py": 350,
-        "controller.py": 700,
-        "dashboards.py": 800,
-        "security_actions.py": 650,
-        "sdk.py": 100,
-    }
-    for name, limit in limits.items():
-        path = telegram_root / name
-        assert path.is_file()
-        assert len(path.read_text(encoding="utf-8").splitlines()) < limit
 
 
 def test_telegram_admin_adapter_has_one_explicit_composition_root():

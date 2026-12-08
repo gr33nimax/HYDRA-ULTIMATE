@@ -2,7 +2,19 @@
 from __future__ import annotations
 
 import ast
+import inspect
 from pathlib import Path
+
+import pytest
+
+from hydra.plugins.amneziawg.plugin import AmneziaWGPlugin
+from hydra.plugins.anytls.plugin import AnyTLSPlugin
+from hydra.plugins.hysteria2.plugin import Hysteria2Plugin
+from hydra.plugins.mieru.plugin import MieruPlugin
+from hydra.plugins.naive.plugin import NaivePlugin
+from hydra.plugins.shadowtls.plugin import ShadowTLSPlugin
+from hydra.plugins.snell.plugin import SnellPlugin
+from hydra.plugins.trusttunnel.plugin import TrustTunnelPlugin
 
 
 ROOT = Path(__file__).parents[1]
@@ -386,3 +398,64 @@ def test_runtime_to_desired_compatibility_methods_are_gone():
 
     assert not hasattr(NaivePlugin, "update_traffic")
     assert not hasattr(WdttPlugin, "sync_fs_to_state")
+
+
+PURE_COMMAND_HELPERS = (
+    (AmneziaWGPlugin, "add_profile"),
+    (AmneziaWGPlugin, "remove_profile"),
+    (AnyTLSPlugin, "set_preset"),
+    (Hysteria2Plugin, "set_domain"),
+    (Hysteria2Plugin, "set_port"),
+    (Hysteria2Plugin, "set_congestion"),
+    (Hysteria2Plugin, "set_obfs_password"),
+    (MieruPlugin, "set_preset"),
+    (NaivePlugin, "set_domain"),
+    (NaivePlugin, "set_transport"),
+    (ShadowTLSPlugin, "set_handshake_sni"),
+    (SnellPlugin, "set_settings"),
+    (TrustTunnelPlugin, "set_transport"),
+)
+
+
+@pytest.mark.parametrize(("plugin_type", "method_name"), PURE_COMMAND_HELPERS)
+def test_plugin_commands_do_not_own_persistence_or_runtime_apply(
+    plugin_type,
+    method_name,
+):
+    parameters = inspect.signature(
+        getattr(plugin_type, method_name),
+    ).parameters
+    assert "state" in parameters
+    assert "apply_configuration" not in parameters
+
+
+def test_plugin_helpers_do_not_resolve_the_application_boundary_themselves():
+    forbidden = {
+        "hydra.core.orchestrator",
+        "hydra.plugins.management",
+        "hydra.services.application",
+    }
+    paths = {
+        ROOT / (inspect.getsourcefile(plugin_type) or "")
+        for plugin_type, _method_name in PURE_COMMAND_HELPERS
+    }
+    paths.add(ROOT / "hydra" / "plugins" / "context.py")
+    violations: list[str] = []
+    for path in sorted(paths):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                modules = {alias.name for alias in node.names}
+            elif isinstance(node, ast.ImportFrom):
+                modules = {node.module or ""}
+                if node.module == "hydra.core":
+                    modules.update(
+                        "hydra.core.orchestrator"
+                        for alias in node.names
+                        if alias.name == "orchestrator"
+                    )
+            else:
+                continue
+            for module in modules & forbidden:
+                violations.append(f"{path.relative_to(ROOT)}:{node.lineno} {module}")
+    assert violations == []

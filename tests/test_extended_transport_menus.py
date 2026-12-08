@@ -337,3 +337,40 @@ def test_shadowtls_cancel_does_not_prompt_for_enter():
         plugin_settings._menu_shadowtls(AppState(), object(), MagicMock())
 
     prompt_mock.assert_not_called()
+
+
+def test_anytls_menu_dispatches_to_obfuscation_submenu(monkeypatch):
+    from hydra.plugins.base import PluginStatus
+    from hydra.ui._menus import extended_protocols
+
+    state = AppState(
+        protocols={
+            "anytls": PluginState(installed=True, enabled=True),
+        },
+    )
+    plugin = MagicMock()
+    plugin.meta.name = "anytls"
+    app = MagicMock()
+    app.admin.load_state.return_value = state
+    app.protocols.status.return_value = PluginStatus(
+        installed=True,
+        enabled=True,
+        running=True,
+        port=443,
+    )
+    app.plugin_query.return_value = "web_browsing"
+    choices = iter(("3", "0"))
+    nested = MagicMock()
+
+    monkeypatch.setattr(extended_protocols, "clear", MagicMock())
+    monkeypatch.setattr(extended_protocols, "protocol_status_panel", MagicMock())
+    monkeypatch.setattr(extended_protocols, "menu", lambda *_args: next(choices))
+    monkeypatch.setattr(
+        extended_protocols,
+        "_menu_anytls_obfuscation",
+        nested,
+    )
+
+    extended_protocols._menu_anytls(state, plugin, app)
+
+    nested.assert_called_once_with(state, plugin, app)

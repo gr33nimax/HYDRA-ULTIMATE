@@ -113,3 +113,21 @@ def test_sync_agent_log_snapshot_marks_missed_intervals_as_stale(tmp_path):
 
     assert freshness == "10 мин назад"
     assert stale is True
+
+
+def test_monitoring_service_settings_opens_logs() -> None:
+    from hydra.core.state import AppState
+    from hydra.ui._menus import monitoring
+
+    state = AppState()
+    app = MagicMock()
+    app.admin.load_state.return_value = state
+    app.admin.unit_active.return_value = False
+
+    with patch.object(monitoring, "clear"), \
+         patch.object(monitoring, "panel"), \
+         patch.object(monitoring, "menu", side_effect=["1", "0"]), \
+         patch.object(monitoring, "_menu_logs") as menu_logs:
+        monitoring._menu_service_settings(state, app)
+
+    menu_logs.assert_called_once_with(state, app)

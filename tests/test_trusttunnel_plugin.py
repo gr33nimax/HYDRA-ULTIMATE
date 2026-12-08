@@ -311,3 +311,95 @@ def test_on_disable_closes_tcp_and_unshared_udp_443():
 
     mock_close_tcp.assert_called_once_with(443, "trusttunnel")
     mock_close_udp.assert_not_called()
+
+
+def test_status_without_state_is_runtime_only(monkeypatch) -> None:
+    from hydra.core import singbox, state as state_storage
+
+    def fail_persistence():
+        raise AssertionError("plugin attempted persistence I/O")
+
+    monkeypatch.setattr(state_storage, "load_state", fail_persistence)
+    monkeypatch.setattr(singbox, "is_installed", lambda: True)
+    monkeypatch.setattr(singbox, "is_running", lambda: True)
+
+    result = TrustTunnelPlugin().status()
+    assert result.installed is True
+    assert result.enabled is False
+    assert result.running is False
+    assert result.port == 443
+    assert result.info == {}
+
+
+def test_status_uses_explicit_state_access(monkeypatch) -> None:
+    from hydra.core import singbox
+
+    monkeypatch.setattr(singbox, "is_installed", lambda: True)
+    monkeypatch.setattr(singbox, "is_running", lambda: True)
+    trust_state = AppState(
+        protocols={
+            "trusttunnel": PluginState(
+                enabled=True,
+                config={
+                    "domain": "tt.example.com",
+                    "transport": "tcp",
+                },
+            )
+        }
+    )
+    trust_plugin = TrustTunnelPlugin()
+    monkeypatch.setattr(
+        trust_plugin,
+        "health",
+        lambda _state: {"ok": True, "errors": []},
+    )
+    monkeypatch.setattr(
+        trust_plugin,
+        "_get_total_traffic",
+        lambda _state: 1024,
+    )
+
+    result = trust_plugin.status(trust_state)
+    assert result.enabled is True
+    assert result.running is True
+    assert result.info["Общий трафик"] == "1.00 KB"
+
+
+class _TrustRuntimeHost:
+    def run(self, command, **_kwargs):
+        from types import SimpleNamespace
+
+        if command[:2] == ["ss", "-t"]:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    "ESTAB 0 0 127.0.0.1:443 "
+                    "198.51.100.7:54321\n"
+                ),
+            )
+        raise AssertionError(command)
+
+
+def test_connected_clients_without_state_is_runtime_only(
+    monkeypatch,
+) -> None:
+    from hydra.core import state as state_storage
+    from hydra.plugins.trusttunnel import plugin as trusttunnel_plugin
+
+    def fail_persistence():
+        raise AssertionError("plugin attempted persistence I/O")
+
+    monkeypatch.setattr(state_storage, "load_state", fail_persistence)
+    monkeypatch.setattr(
+        trusttunnel_plugin.shutil,
+        "which",
+        lambda _name: "/usr/bin/ss",
+    )
+    monkeypatch.setattr(
+        trusttunnel_plugin,
+        "HOST",
+        _TrustRuntimeHost(),
+    )
+
+    trust = TrustTunnelPlugin().connected_clients()
+    assert trust[0]["email"] == "198.51.100.7 (TCP, 1 Conns)"

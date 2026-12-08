@@ -721,3 +721,33 @@ def test_ipv6_endpoint_is_bracketed_in_config_and_wg_link():
     assert "Endpoint = [2001:db8::1]:51820" in cfg
     assert link.startswith("wg://[2001:db8::1]:51820?")
 
+
+def test_the_plugin_owns_no_host_side_apply_and_no_configuration_file():
+    """Removal fence: the core serves the tunnel, so nothing here writes a host file or drives a unit."""
+    import ast
+    import inspect
+    import textwrap
+
+    methods: dict[str, ast.FunctionDef] = {}
+    for cls in AmneziaWGPlugin.__mro__:
+        if not cls.__module__.startswith("hydra.plugins.amneziawg"):
+            continue
+        tree = ast.parse(textwrap.dedent(inspect.getsource(cls)))
+        cls_node = next(n for n in tree.body if isinstance(n, ast.ClassDef))
+        for item in cls_node.body:
+            if isinstance(item, ast.FunctionDef) and item.name not in methods:
+                methods[item.name] = item
+
+    assert "apply" not in methods
+    assert "_generate_config_for_iface" not in methods
+    for method_name, tree in methods.items():
+        literals = {
+            node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        assert "awg-quick" not in literals, method_name
+        assert "amneziawg-install" not in literals, method_name
+        assert "systemctl" not in literals, method_name
+    fragment = AmneziaWGPlugin().configure(AppState())
+    assert fragment.endpoints == []
+    assert fragment.nft_tproxy_ifaces == []
+

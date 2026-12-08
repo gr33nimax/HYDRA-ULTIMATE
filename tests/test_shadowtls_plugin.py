@@ -351,3 +351,89 @@ def test_on_disable_closes_tcp_443_and_muxed_clients_ignore_443():
     assert clients[0]["rx"] == 0
     assert clients[0]["tx"] == 0
 
+
+def test_status_without_state_is_runtime_only(monkeypatch) -> None:
+    from hydra.core import singbox, state as state_storage
+
+    def fail_persistence():
+        raise AssertionError("plugin attempted persistence I/O")
+
+    monkeypatch.setattr(state_storage, "load_state", fail_persistence)
+    monkeypatch.setattr(singbox, "is_installed", lambda: True)
+    monkeypatch.setattr(singbox, "is_running", lambda: True)
+
+    result = ShadowTLSPlugin().status()
+    assert result.installed is True
+    assert result.enabled is False
+    assert result.running is False
+    assert result.port == 443
+    assert result.info == {}
+
+
+def test_status_uses_explicit_state_access(monkeypatch) -> None:
+    from hydra.core import singbox
+
+    monkeypatch.setattr(singbox, "is_installed", lambda: True)
+    monkeypatch.setattr(singbox, "is_running", lambda: True)
+    shadow_state = AppState(
+        protocols={
+            "shadowtls": PluginState(
+                enabled=True,
+                config={"handshake_sni": "www.google.com"},
+            )
+        }
+    )
+    shadow_plugin = ShadowTLSPlugin()
+    monkeypatch.setattr(
+        shadow_plugin,
+        "_get_total_traffic",
+        lambda: 1024,
+    )
+
+    result = shadow_plugin.status(shadow_state)
+    assert result.enabled is True
+    assert result.running is True
+    assert result.info["Общий трафик"] == "1.00 KB"
+
+
+class _ShadowRuntimeHost:
+    def run(self, command, **_kwargs):
+        from types import SimpleNamespace
+
+        if command[:2] == ["ss", "-t"]:
+            return SimpleNamespace(
+                returncode=0,
+                stdout=(
+                    "ESTAB 0 127.0.0.1:443 "
+                    "198.51.100.8:54321\n"
+                ),
+            )
+        if command[0] == "iptables":
+            return SimpleNamespace(returncode=0, stdout="")
+        raise AssertionError(command)
+
+
+def test_connected_clients_without_state_is_runtime_only(
+    monkeypatch,
+) -> None:
+    from hydra.core import state as state_storage
+    from hydra.plugins.shadowtls import plugin as shadowtls_plugin
+
+    def fail_persistence():
+        raise AssertionError("plugin attempted persistence I/O")
+
+    monkeypatch.setattr(state_storage, "load_state", fail_persistence)
+    monkeypatch.setattr(
+        shadowtls_plugin.shutil,
+        "which",
+        lambda _name: "/usr/bin/ss",
+    )
+    monkeypatch.setattr(
+        shadowtls_plugin,
+        "HOST",
+        _ShadowRuntimeHost(),
+    )
+
+    shadow = ShadowTLSPlugin().connected_clients()
+    assert shadow[0]["email"] == "198.51.100.8 (1 TCP)"
+

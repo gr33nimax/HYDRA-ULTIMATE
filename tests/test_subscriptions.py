@@ -964,3 +964,23 @@ PersistentKeepalive = 25
     kryo_name = bytes.fromhex("eda0bcedb7abeda0bcedb7ae2041574720322e30")
     assert data.endswith(b"\x8d" + kryo_name + b"\x81\x81")
     assert name.encode() not in data
+
+
+def test_generation_requires_explicit_plugin_access():
+    import inspect
+    from hydra.services.subscriptions.generator import generate_hydrabox_subscription
+
+    functions = (
+        generate_links,
+        generate_base64_sub,
+        generate_shadowrocket_sub,
+        generate_throne_sub,
+        generate_nekobox_sub,
+        generate_singbox_config,
+        generate_hydrabox_subscription,
+        generate_client_config,
+    )
+    for function in functions:
+        parameter = inspect.signature(function).parameters["plugins"]
+        assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+        assert parameter.default is inspect.Parameter.empty

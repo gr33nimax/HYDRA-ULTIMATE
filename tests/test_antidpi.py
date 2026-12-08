@@ -464,3 +464,19 @@ def test_tui_resolve_targets_rejects_bare_zero():
         assert antidpi_ui._resolve_targets("0", ["198.51.100.1"]) == []
         assert antidpi_ui._resolve_targets("99", ["198.51.100.1"]) == []
 
+
+def test_healthcheck_calls_the_no_arg_healthcheck_implementation():
+    """`healthcheck()` must not pass arguments `_healthcheck` no longer accepts."""
+    from hydra.plugins.base import HealthResult
+
+    plugin = AntiDPIPlugin()
+    with patch.object(
+        plugin,
+        "_healthcheck",
+        return_value=HealthResult(True, "", "ok", {}),
+    ) as impl:
+        result = plugin.healthcheck()
+
+    impl.assert_called_once_with()
+    assert result.healthy is True
+

@@ -203,3 +203,28 @@ def test_global_configuration_name_editor_selects_from_visible_configs() -> None
     )
     app.configuration_names.set_user.assert_not_called()
     app.admin.save_state.assert_called_once_with(state)
+
+
+def test_users_menu_dispatches_to_show_users(monkeypatch) -> None:
+    choices = iter(("1", "0"))
+    show_users = MagicMock()
+    monkeypatch.setattr(users, "clear", MagicMock())
+    monkeypatch.setattr(users, "title", MagicMock())
+    monkeypatch.setattr(users, "info", MagicMock())
+    monkeypatch.setattr(users, "menu", lambda *_args: next(choices))
+    monkeypatch.setattr(users, "_show_users", show_users)
+
+    users.menu_users(AppState(), MagicMock())
+
+    show_users.assert_called_once()
+
+
+def test_user_detail_hydrabox_action_is_valid_utf8() -> None:
+    choices = users.detail_menu_choices(blocked=False)
+    action = next(item for item in choices if item[0] == "9")
+
+    assert action == (
+        "9",
+        "🔑 Сменить HydraBox JWE-ключ",
+        "Немедленно отозвать все старые HydraBox-ссылки",
+    )

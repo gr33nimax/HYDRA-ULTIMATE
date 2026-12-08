@@ -499,3 +499,14 @@ def test_install_go_toolchain_verifies_sha256_and_keeps_gosumdb(tmp_path):
         assert p._install_go_toolchain("1.25") is None
         assert not any("tar" in str(call.args[0]) for call in run.call_args_list)
 
+
+def test_wdtt_preserves_generic_and_aggregate_traffic_hooks() -> None:
+    from hydra.plugins.base import BasePlugin
+
+    assert WdttPlugin.traffic_snapshot is BasePlugin.traffic_snapshot
+    assert WdttPlugin.ingest_traffic is BasePlugin.ingest_traffic
+    assert (
+        WdttPlugin.aggregate_traffic_snapshot
+        is not BasePlugin.aggregate_traffic_snapshot
+    )
+
