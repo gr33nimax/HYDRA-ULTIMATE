@@ -262,7 +262,7 @@ hydra check
 ## State Format и legacy import
 
 State Format — **v1**, один на весь репозиторий
-(`hydra/core/state_format.py`, `STATE_FORMAT_VERSION`), от ветки не зависит.
+(`hydra/core/state_models.py`, `STATE_FORMAT_VERSION`), от ветки не зависит.
 Обычное изменение Calls или другой feature не повышает `format_version` и не
 добавляет migration script. State хранит только desired config; совместимость
 transport/wire проверяется по runtime capabilities перед apply.

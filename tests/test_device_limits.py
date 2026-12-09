@@ -1,7 +1,7 @@
 from io import BytesIO
 
 from hydra.core.state import AppState, User, load_state, save_state
-from hydra.services.subscriptions.generator import (
+from hydra.services.subscriptions.devices import (
     register_subscription_device,
     subscription_device_id,
 )

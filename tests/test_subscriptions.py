@@ -10,22 +10,28 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from hydra.services.subscriptions.generator import (
-    SubscriptionPluginService,
-    build_shadowrocket_https_link,
-    generate_links,
-    generate_base64_sub,
-    generate_shadowrocket_sub,
-    generate_singbox_config,
-    generate_nekobox_sub,
-    generate_throne_sub,
-    clean_link_to_sn,
-    resolve_subscription_format,
-    serialize_nekobox_config,
+from hydra.services.subscriptions.access import SubscriptionPluginService
+from hydra.services.subscriptions.client_configs import (
     generate_client_config,
+    generate_nekobox_sub,
+    generate_singbox_config,
+    generate_throne_sub,
+)
+from hydra.services.subscriptions.links import (
+    generate_base64_sub,
+    generate_links,
+    generate_shadowrocket_sub,
+)
+from hydra.services.subscriptions.metadata import (
     get_subscription_urls,
     get_user_access_status,
+    resolve_subscription_format,
 )
+from hydra.services.subscriptions.serialization import (
+    clean_link_to_sn,
+    serialize_nekobox_config,
+)
+from hydra.services.subscriptions.shadowrocket import build_shadowrocket_https_link
 from hydra.services.subscriptions.server import SubscriptionHandler
 from hydra.core.state import AppState, PluginState, User
 from hydra.plugins.base import (
@@ -949,7 +955,7 @@ Endpoint = 31.77.203.66:51821
 AllowedIPs = 0.0.0.0/0
 PersistentKeepalive = 25
 """
-    from hydra.services.subscriptions.generator import generate_awg_sn_link
+    from hydra.services.subscriptions.serialization import generate_awg_sn_link
 
     expected = "sn://awg?eNpFjrFSg0AYhE8dH8JnYAbv-MNxFBRGiCFCDJOoTDoOjqjxkIABQhfeh8bC1t6nEhvd2Z1vq509RQgBUQ1D1TCo9FN-I0SwStmv4RI-ev8uWs6Vqf6e2jJ_dG9kpWXheF0_6HNHtO3Lm72ncn2odqFr9de4EE54Fedl4gXVvf20365mXqxt9OcdDhaQOxuoV2W-zbDVF1N-6zdLpWqUVxFLf-IUdlYvDkpUme1swseyDPMm8LLMtS6Gn-gcoePZQDKkQP_qSKf9dehGX4ZgIgUjBX1EeGpygRMwRWwyCjqPKTGx0KhghKUpFzoXiSAczAgo0WJGjoNOhqkBP0NhUSE"
     assert generate_awg_sn_link(conf, "") == expected
@@ -968,7 +974,7 @@ PersistentKeepalive = 25
 
 def test_generation_requires_explicit_plugin_access():
     import inspect
-    from hydra.services.subscriptions.generator import generate_hydrabox_subscription
+    from hydra.services.subscriptions.hydrabox import generate_hydrabox_subscription
 
     functions = (
         generate_links,

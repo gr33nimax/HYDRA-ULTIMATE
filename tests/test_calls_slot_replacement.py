@@ -3,7 +3,7 @@ from subprocess import CompletedProcess
 
 from hydra.core.host import HostBackend
 from hydra.services.calls_slot_replacement import stage_calls_slot_replacement
-from hydra.services.headless_creator_release import extract_call_hash
+from hydra.services.headless_creator_infrastructure import extract_call_hash
 
 
 class Host(HostBackend):

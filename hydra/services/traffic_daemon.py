@@ -27,21 +27,42 @@ from hydra.services.device_sessions import (
 from hydra.services.traffic_accounting import apply_connection_snapshot
 from hydra.services.traffic_attribution import (
     TrafficEvidence,
+    evidence_from_journal,
     parse_hysteria2_users,
 )
-from hydra.services.traffic_daemon_infrastructure import (
-    collect_traffic_evidence,
-)
-from hydra.services.traffic_log import maintain_traffic_log as _maintain_traffic_log
 from hydra.utils.commands import redact_text
 
 
 TRAFFIC_LOG = Path("/var/log/hydra/traffic-daemon.log")
 TRAFFIC_LOG_BACKUP = Path("/var/log/hydra/traffic-daemon.log.1")
 TRAFFIC_LOG_MAX_BYTES = 5 * 1024 * 1024
+JOURNAL_COMMAND = (
+    "journalctl",
+    "-u",
+    "sing-box",
+    "-n",
+    "1000",
+    "--no-pager",
+)
 
 # Historical private import retained for callers and tests.
 _parse_hysteria2_users = parse_hysteria2_users
+
+
+def collect_traffic_evidence(host: Any) -> TrafficEvidence:
+    """Read Sing-box once and build every protocol attribution index."""
+    try:
+        result = host.run(
+            list(JOURNAL_COMMAND),
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return evidence_from_journal(())
+    if result.returncode != 0:
+        return evidence_from_journal(())
+    return evidence_from_journal(result.stdout.splitlines())
 
 
 def _awg_source_addresses(state: AppState) -> dict[str, str]:
@@ -71,13 +92,28 @@ def _awg_source_addresses(state: AppState) -> dict[str, str]:
     return result
 
 
-def maintain_traffic_log() -> None:
-    """Compatibility wrapper retaining historical monkeypatch seams."""
-    _maintain_traffic_log(
-        TRAFFIC_LOG,
-        TRAFFIC_LOG_BACKUP,
-        TRAFFIC_LOG_MAX_BYTES,
-    )
+def maintain_traffic_log(
+    log: Path | None = None,
+    backup: Path | None = None,
+    max_bytes: int | None = None,
+) -> None:
+    """Compact an oversized log while preserving its recent complete lines."""
+    target_log = TRAFFIC_LOG if log is None else log
+    target_backup = TRAFFIC_LOG_BACKUP if backup is None else backup
+    limit = TRAFFIC_LOG_MAX_BYTES if max_bytes is None else max_bytes
+    try:
+        target_log.parent.mkdir(parents=True, exist_ok=True)
+        if target_log.exists() and target_log.stat().st_size >= limit:
+            with target_log.open("rb") as handle:
+                handle.seek(-min(target_log.stat().st_size, limit), 2)
+                tail = handle.read()
+            newline = tail.find(b"\n")
+            if newline >= 0:
+                tail = tail[newline + 1 :]
+            target_backup.write_bytes(tail)
+            target_log.write_text("", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _write_log(message: str) -> None:

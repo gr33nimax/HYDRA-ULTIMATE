@@ -11,8 +11,10 @@ from hydra.contracts.calls_configuration import CALL_COUNT
 from hydra.contracts.hydracore_calls import supports_native_vk_calls
 from hydra.core.host import HostBackend
 from hydra.services.calls_slot_replacement import CallsSlotReplacement, stage_calls_slot_replacement
-from hydra.services.headless_creator_infrastructure import validate_vk_join_link
-from hydra.services.headless_creator_release import extract_call_hash
+from hydra.services.headless_creator_infrastructure import (
+    extract_call_hash,
+    validate_vk_join_link,
+)
 from hydra.services.headless_creator_pool_snapshot import CreatorPoolRuntimeSnapshot, restore_creator_pool_snapshot
 
 

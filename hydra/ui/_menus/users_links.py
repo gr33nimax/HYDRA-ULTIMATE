@@ -9,8 +9,8 @@ from hydra.core.state_models import AppState, User
 from hydra.plugins.base import PluginCategory
 from hydra.services.application import ApplicationService
 from hydra.services.device_sessions import user_sessions
-from hydra.services.subscriptions.generator import get_subscription_urls
 from hydra.services.subscriptions.links import tag_client_link
+from hydra.services.subscriptions.metadata import get_subscription_urls
 from hydra.services.subscriptions.node_exports import node_profiles_for_user
 from hydra.services.user_access import access_status as get_user_access_status
 from hydra.ui._menus.device_formatting import address_label, source_label

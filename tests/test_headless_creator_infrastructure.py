@@ -11,10 +11,10 @@ import pytest
 from hydra.core.host import HostBackend
 from hydra.services.headless_creator_infrastructure import (
     HeadlessCreatorInfrastructure,
+    extract_call_hash,
     extract_vk_join_link,
     validate_vk_join_link,
 )
-from hydra.services.headless_creator_pool_infrastructure import extract_call_hash
 
 
 class Process:
@@ -310,7 +310,7 @@ def test_room_count_accepts_only_unique_valid_room_files(tmp_path) -> None:
 
 
 def test_restore_creator_pool_passes_room_count_to_snapshot_restore(tmp_path, monkeypatch) -> None:
-    from hydra.services import headless_creator_pool_infrastructure as pool_infra
+    from hydra.services import headless_creator_infrastructure as pool_infra
 
     runtime, _host = _pool_runtime(tmp_path, monkeypatch)
     seen = []
