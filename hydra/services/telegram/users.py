@@ -160,15 +160,15 @@ def users_view(app: ApplicationService, page: int = 1, *, query: str = "") -> Pa
         users = find_users_by_query(app, query) if query else all_users
     except Exception:
         return PagedView(
-            text=f"<b>{html.escape(navigation.breadcrumb('users'))}</b>\n\n<i>Нет данных</i>",
+            text=f"{navigation.heading('users')}\n\n<i>Нет данных</i>",
             empty=True,
             extra={"users": [], "query": query},
         )
     active_count = sum(1 for item in all_users if _user_access(app, item)[0])
     rows, current, pages = navigation.page_slice(users, page)
-    suffix = f" · поиск: <code>{html.escape(query)}</code>" if query else ""
+    suffix = f" · 🔍 <code>{html.escape(query)}</code>" if query else ""
     header = (
-        f"<b>{html.escape(navigation.breadcrumb('users'))}</b> · "
+        f"{navigation.heading('users')} · "
         f"{len(users)} (активны {active_count}){suffix}"
     )
     if not users:
@@ -188,12 +188,12 @@ def users_view(app: ApplicationService, page: int = 1, *, query: str = "") -> Pa
         email = str(getattr(user, "email", "—"))
         tail = f" · {html.escape(reason)}" if not ok else ""
         lines.append(
-            f"<code>{html.escape(email)}</code> — "
+            f"• <code>{html.escape(email)}</code> — "
             f"{traffic} · {html.escape(expiry)}{tail}",
         )
         meta.append((user_key(user), email, ok))
     return PagedView(
-        text=f"{header}\n\n" + "\n".join(lines),
+        text=f"{header}\n\n{navigation.card(lines)}",
         page=current,
         pages=pages,
         extra={"users": meta, "query": query},
@@ -209,9 +209,9 @@ def users_list_keyboard(
 ) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = [
         [
-            InlineKeyboardButton("Добавить", callback_data="uact:add:1:_"),
+            InlineKeyboardButton("➕ Добавить", callback_data="uact:add:1:_"),
             InlineKeyboardButton(
-                "Сбросить поиск" if query else "Найти",
+                "✖️ Сбросить поиск" if query else "🔍 Найти",
                 callback_data="view:users" if query else "uact:find:1:_",
             ),
         ],
@@ -229,10 +229,10 @@ def users_list_keyboard(
 
 
 def user_card_text(app: ApplicationService, key: str) -> str:
-    """Render one user card in unified KV layout."""
+    """Render one user card in unified graphical layout."""
     state, user = find_user_by_key(app, key)
     if user is None:
-        return "<b>Пользователь</b>\n\n<i>Не найден</i>"
+        return "👤 <b>Пользователь</b>\n\n<i>Не найден</i>"
     ok, reason = _user_access(app, user)
     icon = "🟢" if ok else "🔴"
     used_bytes = max(0, int(getattr(user, "traffic_used_bytes", 0) or 0))
@@ -240,26 +240,32 @@ def user_card_text(app: ApplicationService, key: str) -> str:
     if limit_gb > 0:
         limit_bytes = int(limit_gb * 1024**3)
         pct = min(100, int(round(used_bytes / limit_bytes * 100))) if limit_bytes > 0 else 0
-        traffic_line = f"{format_bytes(used_bytes)} / {limit_gb:g} ГБ ({pct}%)"
+        traffic_line = (
+            f"<code>{navigation.progress_bar(pct)}</code> "
+            f"{format_bytes(used_bytes)} / {limit_gb:g} ГБ ({pct}%)"
+        )
     else:
         traffic_line = f"{format_bytes(used_bytes)} / безлимит"
 
     devices = getattr(user, "devices", {}) or {}
     dev_limit = int(getattr(user, "device_limit", 0) or 0)
     dev_str = f"{len(devices)} / {dev_limit}" if dev_limit > 0 else f"{len(devices)} / безлимит"
-    lines = [
-        f"<b>{html.escape(str(user.email))}</b> · {icon} {html.escape(reason)}",
-        "",
-        f"Трафик: {traffic_line}",
-        f"Срок: {_format_expiry(getattr(user, 'expiry_date', ''))}",
-        f"Устройства: {dev_str}",
+    card_lines = [
+        f"📊 <b>Трафик:</b> {traffic_line}",
+        f"📅 <b>Срок:</b> {_format_expiry(getattr(user, 'expiry_date', ''))}",
+        f"📱 <b>Устройства:</b> {dev_str}",
     ]
     disabled = list(getattr(user, "disabled_protocols", []) or [])
     if disabled:
-        lines.append(f"Отключены: <code>{html.escape(', '.join(disabled))}</code>")
+        card_lines.append(f"🔌 <b>Отключены:</b> <code>{html.escape(', '.join(disabled))}</code>")
+    lines = [
+        f"👤 <b>{html.escape(str(user.email))}</b> · {icon} {html.escape(reason)}",
+        "",
+        navigation.card(card_lines),
+    ]
     sub_url = _safe_subscription_url(user, state)
     if sub_url:
-        lines.extend(["", f"<code>{html.escape(sub_url)}</code>"])
+        lines.extend(["", f"🔗 <code>{html.escape(sub_url)}</code>"])
     return "\n".join(lines)
 
 
@@ -269,12 +275,12 @@ def user_card_keyboard(
     page: int = 1,
     blocked: bool = False,
 ) -> InlineKeyboardMarkup:
-    toggle_label = "Разблокировать" if blocked else "Заблокировать"
+    toggle_label = "🔓 Разблокировать" if blocked else "🔒 Заблокировать"
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton(
-                    "Ссылки",
+                    "🔗 Ссылки",
                     callback_data=navigation.user_action_callback("links", key, page),
                 ),
                 InlineKeyboardButton(
@@ -284,49 +290,49 @@ def user_card_keyboard(
             ],
             [
                 InlineKeyboardButton(
-                    "Лимит",
+                    "📊 Лимит",
                     callback_data=navigation.user_action_callback("limit", key, page),
                 ),
                 InlineKeyboardButton(
-                    "Срок",
+                    "📅 Срок",
                     callback_data=navigation.user_action_callback("expiry", key, page),
                 ),
                 InlineKeyboardButton(
-                    "Устройства",
+                    "📱 Устройства",
                     callback_data=navigation.user_action_callback("devs", key, page),
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    "Протоколы",
+                    "🔌 Протоколы",
                     callback_data=navigation.user_action_callback("protos", key, page),
                 ),
                 InlineKeyboardButton(
-                    "Имя",
+                    "✏️ Имя",
                     callback_data=navigation.user_action_callback("rename", key, page),
                 ),
                 InlineKeyboardButton(
-                    "Сброс трафика",
+                    "🧹 Сброс трафика",
                     callback_data=navigation.user_action_callback("ask_reset", key, page),
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    "Удалить",
+                    "🗑️ Удалить",
                     callback_data=navigation.user_action_callback("ask_del", key, page),
                 ),
                 InlineKeyboardButton(
-                    "Обновить",
+                    "🔄 Обновить",
                     callback_data=navigation.user_callback(key, page),
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    "‹ Пользователи",
+                    "⬅️ Пользователи",
                     callback_data=navigation.view_callback("users", page),
                 ),
                 InlineKeyboardButton(
-                    "Меню",
+                    "🏠 Меню",
                     callback_data=navigation.view_callback(navigation.HOME.name),
                 ),
             ],
@@ -338,7 +344,7 @@ def user_links_text(app: ApplicationService, key: str) -> str:
     """Render client subscription URLs for one user."""
     state, user = find_user_by_key(app, key)
     if user is None:
-        return "<b>Ссылки</b>\n\n<i>Не найден</i>"
+        return "🔗 <b>Ссылки</b>\n\n<i>Не найден</i>"
     network = getattr(state, "network", None)
     has_host = bool(
         getattr(network, "sub_domain", "")
@@ -347,7 +353,7 @@ def user_links_text(app: ApplicationService, key: str) -> str:
     )
     if not has_host:
         return (
-            f"<b>{html.escape(str(user.email))} › Ссылки</b>\n\n"
+            f"🔗 <b>{html.escape(str(user.email))} › Ссылки</b>\n\n"
             "<i>Домен или IP сервера не настроены</i>"
         )
     urls = get_subscription_urls(user, state)
@@ -360,11 +366,12 @@ def user_links_text(app: ApplicationService, key: str) -> str:
         ("Shadowrocket", "shadowrocket"),
     ]
     rows = [
-        f"{name}:\n<code>{html.escape(urls[slug])}</code>"
+        f"<b>{name}:</b>\n<code>{html.escape(urls[slug])}</code>"
         for name, slug in labels
         if urls.get(slug)
     ]
-    return f"<b>{html.escape(str(user.email))} › Ссылки</b>\n\n" + "\n\n".join(rows)
+    body = "<blockquote>" + "\n\n".join(rows) + "</blockquote>" if rows else "<i>Пусто</i>"
+    return f"🔗 <b>{html.escape(str(user.email))} › Ссылки</b>\n\n{body}"
 
 
 def user_links_keyboard(key: str, *, page: int = 1) -> InlineKeyboardMarkup:
@@ -372,17 +379,17 @@ def user_links_keyboard(key: str, *, page: int = 1) -> InlineKeyboardMarkup:
         [
             [
                 InlineKeyboardButton(
-                    "Сменить JWE-ключ",
+                    "🔑 Сменить JWE-ключ",
                     callback_data=navigation.user_action_callback("rotkey", key, page),
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    "‹ Пользователь",
+                    "⬅️ Пользователь",
                     callback_data=navigation.user_callback(key, page),
                 ),
                 InlineKeyboardButton(
-                    "Меню",
+                    "🏠 Меню",
                     callback_data=navigation.view_callback(navigation.HOME.name),
                 ),
             ],
@@ -393,24 +400,28 @@ def user_links_keyboard(key: str, *, page: int = 1) -> InlineKeyboardMarkup:
 def render_user_limit(app: ApplicationService, key: str, page: int = 1) -> tuple[str, InlineKeyboardMarkup]:
     _, user = find_user_by_key(app, key)
     if user is None:
-        return "<b>Лимит</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
+        return "📊 <b>Лимит</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
     limit_gb = float(getattr(user, "traffic_limit_gb", 0) or 0)
     current = f"{limit_gb:g} ГБ" if limit_gb > 0 else "безлимит"
     text = (
-        f"<b>{html.escape(str(user.email))} › Лимит</b>\n\n"
-        f"Текущий: {current}\n"
-        "Отправьте число в ГБ или выберите вариант."
+        f"📊 <b>{html.escape(str(user.email))} › Лимит</b>\n\n"
+        + navigation.card(
+            [
+                f"Текущий: <b>{current}</b>",
+                "Отправьте число в ГБ или выберите вариант.",
+            ],
+        )
     )
     presets = [
-        InlineKeyboardButton("Безлимит", callback_data=navigation.user_set_callback("l", "0", key, page)),
-        InlineKeyboardButton("50 ГБ", callback_data=navigation.user_set_callback("l", "50", key, page)),
-        InlineKeyboardButton("100 ГБ", callback_data=navigation.user_set_callback("l", "100", key, page)),
-        InlineKeyboardButton("250 ГБ", callback_data=navigation.user_set_callback("l", "250", key, page)),
+        InlineKeyboardButton("♾️ Безлимит", callback_data=navigation.user_set_callback("l", "0", key, page)),
+        InlineKeyboardButton("📦 50 ГБ", callback_data=navigation.user_set_callback("l", "50", key, page)),
+        InlineKeyboardButton("📦 100 ГБ", callback_data=navigation.user_set_callback("l", "100", key, page)),
+        InlineKeyboardButton("📦 250 ГБ", callback_data=navigation.user_set_callback("l", "250", key, page)),
     ]
     markup = InlineKeyboardMarkup(
         [
             *two_column_buttons(presets),
-            [InlineKeyboardButton("Отмена", callback_data=navigation.user_callback(key, page))],
+            [InlineKeyboardButton("✖️ Отмена", callback_data=navigation.user_callback(key, page))],
         ],
     )
     return text, markup
@@ -419,23 +430,27 @@ def render_user_limit(app: ApplicationService, key: str, page: int = 1) -> tuple
 def render_user_expiry(app: ApplicationService, key: str, page: int = 1) -> tuple[str, InlineKeyboardMarkup]:
     _, user = find_user_by_key(app, key)
     if user is None:
-        return "<b>Срок</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
+        return "📅 <b>Срок</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
     current = _format_expiry(getattr(user, "expiry_date", ""))
     text = (
-        f"<b>{html.escape(str(user.email))} › Срок</b>\n\n"
-        f"Текущий: {current}\n"
-        "Отправьте дату YYYY-MM-DD или +Nд."
+        f"📅 <b>{html.escape(str(user.email))} › Срок</b>\n\n"
+        + navigation.card(
+            [
+                f"Текущий: <b>{current}</b>",
+                "Отправьте дату YYYY-MM-DD или +Nд.",
+            ],
+        )
     )
     presets = [
-        InlineKeyboardButton("Бессрочно", callback_data=navigation.user_set_callback("e", "0", key, page)),
-        InlineKeyboardButton("+30 дн.", callback_data=navigation.user_set_callback("e", "30", key, page)),
-        InlineKeyboardButton("+90 дн.", callback_data=navigation.user_set_callback("e", "90", key, page)),
-        InlineKeyboardButton("+365 дн.", callback_data=navigation.user_set_callback("e", "365", key, page)),
+        InlineKeyboardButton("♾️ Бессрочно", callback_data=navigation.user_set_callback("e", "0", key, page)),
+        InlineKeyboardButton("📅 +30 дн.", callback_data=navigation.user_set_callback("e", "30", key, page)),
+        InlineKeyboardButton("📅 +90 дн.", callback_data=navigation.user_set_callback("e", "90", key, page)),
+        InlineKeyboardButton("📅 +365 дн.", callback_data=navigation.user_set_callback("e", "365", key, page)),
     ]
     markup = InlineKeyboardMarkup(
         [
             *two_column_buttons(presets),
-            [InlineKeyboardButton("Отмена", callback_data=navigation.user_callback(key, page))],
+            [InlineKeyboardButton("✖️ Отмена", callback_data=navigation.user_callback(key, page))],
         ],
     )
     return text, markup
@@ -444,42 +459,39 @@ def render_user_expiry(app: ApplicationService, key: str, page: int = 1) -> tupl
 def render_user_devices(app: ApplicationService, key: str, page: int = 1) -> tuple[str, InlineKeyboardMarkup]:
     _, user = find_user_by_key(app, key)
     if user is None:
-        return "<b>Устройства</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
+        return "📱 <b>Устройства</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
     devices = getattr(user, "devices", {}) or {}
     limit = int(getattr(user, "device_limit", 0) or 0)
     limit_str = str(limit) if limit > 0 else "безлимит"
-    lines = [
-        f"<b>{html.escape(str(user.email))} › Устройства</b>",
-        f"Лимит: {limit_str} · подключено: {len(devices)}",
-    ]
+    card_lines = [f"Лимит: <b>{limit_str}</b> · подключено: <b>{len(devices)}</b>"]
     if devices:
-        lines.append("")
         for dev_id, meta in list(devices.items())[:8]:
             info = meta if isinstance(meta, dict) else {}
             addr = str(info.get("address") or dev_id)[:32]
             ua = str(info.get("user_agent") or info.get("source") or "—")[:24]
-            lines.append(f"• <code>{html.escape(addr)}</code> ({html.escape(ua)})")
-    lines.append("\nОтправьте лимит числом (0 — безлимит) или выберите вариант.")
+            card_lines.append(f"• <code>{html.escape(addr)}</code> ({html.escape(ua)})")
+    card_lines.append("Отправьте лимит числом (0 — безлимит) или выберите вариант.")
+    text = f"📱 <b>{html.escape(str(user.email))} › Устройства</b>\n\n{navigation.card(card_lines)}"
     presets = [
-        InlineKeyboardButton("Безлимит", callback_data=navigation.user_set_callback("d", "0", key, page)),
-        InlineKeyboardButton("1", callback_data=navigation.user_set_callback("d", "1", key, page)),
-        InlineKeyboardButton("3", callback_data=navigation.user_set_callback("d", "3", key, page)),
-        InlineKeyboardButton("5", callback_data=navigation.user_set_callback("d", "5", key, page)),
+        InlineKeyboardButton("♾️ Безлимит", callback_data=navigation.user_set_callback("d", "0", key, page)),
+        InlineKeyboardButton("📱 1", callback_data=navigation.user_set_callback("d", "1", key, page)),
+        InlineKeyboardButton("📱 3", callback_data=navigation.user_set_callback("d", "3", key, page)),
+        InlineKeyboardButton("📱 5", callback_data=navigation.user_set_callback("d", "5", key, page)),
     ]
     markup = InlineKeyboardMarkup(
         [
             *two_column_buttons(presets),
-            [InlineKeyboardButton("Отмена", callback_data=navigation.user_callback(key, page))],
+            [InlineKeyboardButton("✖️ Отмена", callback_data=navigation.user_callback(key, page))],
         ],
     )
-    return "\n".join(lines), markup
+    return text, markup
 
 
 def render_user_protocols(app: ApplicationService, key: str, page: int = 1) -> tuple[str, InlineKeyboardMarkup]:
     """Text carries header only; buttons carry the ✅/❌ toggle states."""
     state, user = find_user_by_key(app, key)
     if user is None:
-        return "<b>Протоколы</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
+        return "🔌 <b>Протоколы</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
     transports = _personal_transports(app, state)
     disabled = set(getattr(user, "disabled_protocols", []) or [])
     buttons = [
@@ -491,13 +503,13 @@ def render_user_protocols(app: ApplicationService, key: str, page: int = 1) -> t
     ]
     rows = two_column_buttons(buttons)
     if not rows:
-        text = f"<b>{html.escape(str(user.email))} › Протоколы</b>\n\n<i>Нет доступных протоколов</i>"
+        text = f"🔌 <b>{html.escape(str(user.email))} › Протоколы</b>\n\n<i>Нет доступных протоколов</i>"
     else:
-        text = f"<b>{html.escape(str(user.email))} › Протоколы</b>"
+        text = f"🔌 <b>{html.escape(str(user.email))} › Протоколы</b>"
     rows.append(
         [
-            InlineKeyboardButton("‹ Пользователь", callback_data=navigation.user_callback(key, page)),
-            InlineKeyboardButton("Меню", callback_data=navigation.view_callback(navigation.HOME.name)),
+            InlineKeyboardButton("⬅️ Пользователь", callback_data=navigation.user_callback(key, page)),
+            InlineKeyboardButton("🏠 Меню", callback_data=navigation.view_callback(navigation.HOME.name)),
         ],
     )
     return text, InlineKeyboardMarkup(rows)

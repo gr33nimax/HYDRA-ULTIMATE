@@ -30,9 +30,9 @@ Rendered = tuple[str, object]
 Renderer = Callable[[ApplicationService, str, int], Rendered]
 
 _COMMAND_HINT = (
-    "Команды: /system, /users, /user &lt;имя&gt;, /security, /antidpi, "
-    "/fail2ban, /honeypot, /ipban, /notifications, /unban &lt;ip&gt;.\n"
-    "Или отправьте IPv4/IPv6 адрес."
+    "💡 <b>Команды:</b> /system, /users, /user &lt;имя&gt;, /security, /antidpi, "
+    "/fail2ban, /honeypot, /ipban, /notifications, /unban &lt;ip&gt;\n"
+    "🔎 Или просто отправьте IPv4/IPv6 адрес."
 )
 
 _BOT_COMMANDS = (
@@ -568,7 +568,7 @@ class AdminBot:
         if text.startswith("/"):
             self._clear_pending(update)
             command = html.escape(text.split()[0][:32])
-            await self._show(update, f"<b>Неизвестная команда</b> <code>{command}</code>\n\n{_COMMAND_HINT}", security._main_keyboard())
+            await self._show(update, f"❓ <b>Неизвестная команда</b> <code>{command}</code>\n\n<blockquote>{_COMMAND_HINT}</blockquote>", security._main_keyboard())
             return
 
         pending = self._peek_pending(update)
@@ -580,7 +580,7 @@ class AdminBot:
         if address:
             await self.cmd_address(update, context, address=address)
             return
-        await self._show(update, f"<b>HYDRA</b>\n\n{_COMMAND_HINT}", security._main_keyboard())
+        await self._show(update, f"🐉 <b>HYDRA</b>\n\n<blockquote>{_COMMAND_HINT}</blockquote>", security._main_keyboard())
 
     async def _handle_pending_input(
         self,
@@ -694,7 +694,7 @@ class AdminBot:
                 await self._prompt_retry(update, msg, "view:ipban")
 
     async def _prompt_retry(self, update: Update, error_text: str, cancel_data: str) -> None:
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton("Отмена", callback_data=cancel_data)]])
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Отмена", callback_data=cancel_data)]])
         await self._show(update, f"❌ {html.escape(error_text)}", markup)
 
     async def _prompt_input(
@@ -707,8 +707,8 @@ class AdminBot:
         **payload: Any,
     ) -> None:
         self._set_pending(update, kind, **payload)
-        markup = InlineKeyboardMarkup([[InlineKeyboardButton("Отмена", callback_data=cancel_data)]])
-        await self._show(update, f"<b>{html.escape(title)}</b>\n\n{hint}", markup)
+        markup = InlineKeyboardMarkup([[InlineKeyboardButton("✖️ Отмена", callback_data=cancel_data)]])
+        await self._show(update, f"✏️ <b>{html.escape(title)}</b>\n\n<blockquote>{hint}</blockquote>", markup)
 
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not await self._check_admin(update):
@@ -1013,12 +1013,12 @@ class AdminBot:
         keyboard = InlineKeyboardMarkup(
             [
                 [
-                    InlineKeyboardButton(yes_label, callback_data=callback_data),
-                    InlineKeyboardButton("Отмена", callback_data=cancel_data),
+                    InlineKeyboardButton(f"✅ {yes_label}", callback_data=callback_data),
+                    InlineKeyboardButton("✖️ Отмена", callback_data=cancel_data),
                 ],
             ],
         )
-        await self._show(update, f"<b>Подтверждение</b>\n\n{prompt_text}", keyboard)
+        await self._show(update, f"⚠️ <b>Подтверждение</b>\n\n<blockquote>{prompt_text}</blockquote>", keyboard)
 
     async def _confirm_unban(self, update: Update, data: str) -> None:
         address = data.split(":", 1)[1]
@@ -1066,8 +1066,8 @@ class AdminBot:
         keyboard = InlineKeyboardMarkup(
             [
                 [
-                    InlineKeyboardButton("Карточка", callback_data=navigation.address_callback(address, "security")),
-                    InlineKeyboardButton("Меню", callback_data=navigation.view_callback(navigation.HOME.name)),
+                    InlineKeyboardButton("🔎 Карточка", callback_data=navigation.address_callback(address, "security")),
+                    InlineKeyboardButton("🏠 Меню", callback_data=navigation.view_callback(navigation.HOME.name)),
                 ],
             ],
         )

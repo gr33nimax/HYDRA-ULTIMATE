@@ -149,8 +149,8 @@ def test_address_card_returns_to_the_list_it_was_opened_from():
         origin="antidpi_bans",
     )
     labels = {button.text: button.callback_data for row in keyboard.inline_keyboard for button in row}
-    assert labels["‹ Баны"] == "view:antidpi_bans"
-    assert labels["Обновить"] == "ip:b:203.0.113.9"
+    assert labels["⬅️ Баны"] == "view:antidpi_bans"
+    assert labels["🔄 Обновить"] == "ip:b:203.0.113.9"
 
 
 def test_view_payloads_round_trip_through_the_parser():
@@ -170,9 +170,9 @@ def test_pagination_clamps_to_the_available_range():
 def test_back_button_returns_to_the_parent_not_the_main_menu(application):
     keyboard = security_actions._back_keyboard(refresh="antidpi_details")
     labels = {button.text: button.callback_data for row in keyboard.inline_keyboard for button in row}
-    assert labels["‹ AntiDPI"] == "view:antidpi"
-    assert labels["Обновить"] == "view:antidpi_details"
-    assert labels["Меню"] == "view:home"
+    assert labels["⬅️ AntiDPI"] == "view:antidpi"
+    assert labels["🔄 Обновить"] == "view:antidpi_details"
+    assert labels["🏠 Меню"] == "view:home"
 
 
 def test_honeypot_summary_links_to_the_paged_ban_list(application):

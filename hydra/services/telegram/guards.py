@@ -231,16 +231,13 @@ def security_hub_text(app: ApplicationService) -> str:
     ib_entries = _ipban_entries(app)
     ib_count = len(ib_entries) if ib_entries else int((getattr(ib_st, "info", {}) or {}).get("entries", 0))
 
-    return "\n".join(
-        [
-            "<b>Защита</b>",
-            "",
-            f"{'🟢' if ad_st.running else '🔴'} AntiDPI: банов {ad_bans} · wl {ad_wl}",
-            f"{'🟢' if f2_st.running else '🔴'} Fail2ban: банов {f2_bans} · джейлов {len(f2_jails)}",
-            f"{'🟢' if hp_st.running else '🔴'} Honeypot: банов {hp_bans} · порт {hp_port}/TCP",
-            f"{'🟢' if ib_st.running else '🔴'} IPBan: записей {ib_count}",
-        ],
-    )
+    blocks = [
+        f"⚡ <b>AntiDPI</b> · {_status_text(ad_st)}\n└ банов: <b>{ad_bans}</b> · whitelist: <b>{ad_wl}</b>",
+        f"🧱 <b>Fail2ban</b> · {_status_text(f2_st)}\n└ банов: <b>{f2_bans}</b> · джейлов: <b>{len(f2_jails)}</b>",
+        f"🍯 <b>Honeypot</b> · {_status_text(hp_st)}\n└ банов: <b>{hp_bans}</b> · порт: <code>{hp_port}/TCP</code>",
+        f"🚫 <b>IPBan</b> · {_status_text(ib_st)}\n└ записей: <b>{ib_count}</b>",
+    ]
+    return "🛡️ <b>Защита</b>\n\n<blockquote>" + "\n\n".join(blocks) + "</blockquote>"
 
 
 def security_hub_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
@@ -251,9 +248,9 @@ def security_hub_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
     return _back_keyboard(
         refresh="security",
         extra=[
-            [_btn("AntiDPI", navigation.view_callback("antidpi")), _btn("Fail2ban", navigation.view_callback("fail2ban"))],
-            [_btn("Honeypot", navigation.view_callback("honeypot")), _btn("IPBan", navigation.view_callback("ipban"))],
-            [_btn(f"Все баны ({total_bans})", navigation.view_callback("security_bans")), _btn("Проверить IP", navigation.guard_callback("sc", "check"))],
+            [_btn("⚡ AntiDPI", navigation.view_callback("antidpi")), _btn("🧱 Fail2ban", navigation.view_callback("fail2ban"))],
+            [_btn("🍯 Honeypot", navigation.view_callback("honeypot")), _btn("🚫 IPBan", navigation.view_callback("ipban"))],
+            [_btn(f"📋 Все баны ({total_bans})", navigation.view_callback("security_bans")), _btn("🔎 Проверить IP", navigation.guard_callback("sc", "check"))],
         ],
     )
 
@@ -284,24 +281,27 @@ def all_bans_view(
         entries.append({"target": display, "source": "IPBan", "detail": str(row.get("comment") or row.get("kind") or "—"), "kind": "ip" if _is_single_ip(display) else "ipban"})
 
     rows, current, pages = navigation.page_slice(entries, page)
-    header = f"<b>{html.escape(navigation.breadcrumb('security_bans'))}</b> · {len(entries)}"
+    header = f"{navigation.heading('security_bans')} · {len(entries)}"
     if not entries:
         return PagedView(text=f"{header}\n\n<i>Пусто</i>", empty=True, extra={"entries": []})
 
     ip_targets = [row["target"] for row in rows if row["kind"] == "ip"]
     intel = lookup_intel(ip_targets) if (lookup_intel and ip_targets) else {}
-    lines = [
-        f"{(html.escape(str(intel.get(r['target'], {}).get('flag', ''))) + ' ') if intel.get(r['target'], {}).get('flag') else ''}"
-        f"<code>{html.escape(r['target'])}</code> · {html.escape(r['source'])} · {html.escape(r['detail'])}"
-        for r in rows
-    ]
-    return PagedView(text=f"{header}\n\n" + "\n".join(lines), addresses=tuple(ip_targets), page=current, pages=pages, extra={"entries": rows})
+    src_icons = {"AntiDPI": "⚡", "Fail2ban": "🧱", "Honeypot": "🍯", "IPBan": "🚫"}
+    lines = []
+    for r in rows:
+        flag = str(intel.get(r["target"], {}).get("flag", "") or "").strip() if r["kind"] == "ip" else ""
+        prefix = html.escape(flag) if flag else src_icons.get(r["source"], "•")
+        lines.append(
+            f"{prefix} <code>{html.escape(r['target'])}</code> · {html.escape(r['source'])} · {html.escape(r['detail'])}",
+        )
+    return PagedView(text=f"{header}\n\n{navigation.card(lines)}", addresses=tuple(ip_targets), page=current, pages=pages, extra={"entries": rows})
 
 
 def all_bans_keyboard(view: PagedView) -> InlineKeyboardMarkup:
     buttons = [
         _btn(
-            str(row.get("target", ""))[:32] if row.get("kind") == "ip" else f"IPBan: {row.get('target', '')}"[:32],
+            f"🔎 {row.get('target', '')}"[:32] if row.get("kind") == "ip" else f"🚫 {row.get('target', '')}"[:32],
             navigation.address_callback(row.get("target", ""), "security_bans")
             if row.get("kind") == "ip"
             else navigation.view_callback("ipban_bans"),
@@ -322,8 +322,8 @@ def _antidpi_headline(app: ApplicationService, data: dict) -> list[str]:
     bans = _rows(data, "ban_rows")
     wl = data.get("whitelist", [])
     lines = [
-        f"Баны: <b>{len(bans)}</b> · Whitelist: <b>{len(wl) if isinstance(wl, list) else 0}</b>",
-        f"Событий: {format_count(data.get('events'))} · {html.escape(format_age(data.get('last_event_at'), now=now))}",
+        f"🚫 Баны: <b>{len(bans)}</b> · ✅ Whitelist: <b>{len(wl) if isinstance(wl, list) else 0}</b>",
+        f"📡 Событий: {format_count(data.get('events'))} · {html.escape(format_age(data.get('last_event_at'), now=now))}",
     ]
     if data.get("degraded"):
         lines.append("⚠️ State повреждён")
@@ -350,7 +350,8 @@ def _counter_lines(data: dict, key: str) -> list[str]:
 
 def get_antidpi_dashboard_text(app: ApplicationService) -> str:
     st = app.protocols.status("antidpi")
-    return f"<b>AntiDPI</b> · {_status_text(st)}\n\n" + "\n".join(_antidpi_headline(app, _snapshot(app, "antidpi") or {}))
+    headline = _antidpi_headline(app, _snapshot(app, "antidpi") or {})
+    return f"⚡ <b>AntiDPI</b> · {_status_text(st)}\n\n{navigation.card(headline)}"
 
 
 def get_antidpi_status_text(app: ApplicationService) -> str:
@@ -358,22 +359,22 @@ def get_antidpi_status_text(app: ApplicationService) -> str:
     data = _snapshot(app, "antidpi") or {}
     return "\n".join(
         [
-            f"<b>AntiDPI › Статистика</b> · {_status_text(st)}",
+            f"⚡ <b>AntiDPI › Статистика</b> · {_status_text(st)}",
             "",
-            *_antidpi_headline(app, data),
+            navigation.card(_antidpi_headline(app, data)),
             "",
-            "<b>Сигналы</b>",
-            *_counter_lines(data, "signals"),
+            "📊 <b>Сигналы</b>",
+            navigation.card(_counter_lines(data, "signals")),
             "",
-            "<b>Источники</b>",
-            *_counter_lines(data, "sources"),
+            "🧭 <b>Источники</b>",
+            navigation.card(_counter_lines(data, "sources")),
         ],
     )
 
 
 def antidpi_bans_view(app: ApplicationService, page: int = 1) -> PagedView:
     data = _snapshot(app, "antidpi")
-    header = f"<b>{html.escape(navigation.breadcrumb('antidpi_bans'))}</b>"
+    header = navigation.heading("antidpi_bans")
     if data is None:
         return PagedView(text=f"{header} · 0\n\n<i>Нет данных</i>", empty=True)
     bans = _rows(data, "ban_rows")
@@ -382,13 +383,13 @@ def antidpi_bans_view(app: ApplicationService, page: int = 1) -> PagedView:
     if not bans:
         return PagedView(text=f"{header}\n\n<i>Пусто</i>", empty=True)
     lines = [
-        f"<code>{html.escape(str(r.get('ip', '—')))}</code>"
+        f"🔴 <code>{html.escape(str(r.get('ip', '—')))}</code>"
         + (f" · {html.escape(str(r.get('protocol')))}" if r.get("protocol") else "")
         + f" · {html.escape(str(r.get('remaining_label') or '—'))} "
         f"({html.escape(str(r.get('reason') or '—'))})"
         for r in rows
     ]
-    return PagedView(text=f"{header}\n\n" + "\n".join(lines), addresses=tuple(str(r.get("ip", "")) for r in rows), page=current, pages=pages)
+    return PagedView(text=f"{header}\n\n{navigation.card(lines)}", addresses=tuple(str(r.get("ip", "")) for r in rows), page=current, pages=pages)
 
 
 def _antidpi_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
@@ -399,10 +400,10 @@ def _antidpi_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
     return _back_keyboard(
         refresh="antidpi",
         extra=[
-            [_btn("Остановить" if st.running else "Запустить", "ask:antidpi_toggle"), _btn("Синхронизировать", navigation.guard_callback("ad", "sync"))],
-            [_btn(f"Баны ({bans})", navigation.view_callback("antidpi_bans")), _btn("Забанить IP", navigation.guard_callback("ad", "ban"))],
-            [_btn(f"Whitelist ({wl})", navigation.view_callback("antidpi_wl")), _btn("Статистика", navigation.view_callback("antidpi_details"))],
-            [_btn("Лог", navigation.view_callback("antidpi_logs"))],
+            [_btn("⏹️ Остановить" if st.running else "▶️ Запустить", "ask:antidpi_toggle"), _btn("🔄 Синхронизировать", navigation.guard_callback("ad", "sync"))],
+            [_btn(f"🚫 Баны ({bans})", navigation.view_callback("antidpi_bans")), _btn("🔨 Забанить IP", navigation.guard_callback("ad", "ban"))],
+            [_btn(f"✅ Whitelist ({wl})", navigation.view_callback("antidpi_wl")), _btn("📊 Статистика", navigation.view_callback("antidpi_details"))],
+            [_btn("📜 Лог", navigation.view_callback("antidpi_logs"))],
         ],
     )
 
@@ -425,9 +426,9 @@ def _whitelist_view(screen_name: str, values: list[str], *, mod_code: str, page:
     sys_items = [item for item in values if item in _SYSTEM_LOOPBACKS]
     custom = [item for item in values if item not in _SYSTEM_LOOPBACKS]
     rows, current, pages = navigation.page_slice(custom, page)
-    lines = [f"<b>{html.escape(navigation.breadcrumb(screen_name))}</b> · {len(custom)}"]
+    lines = [f"{navigation.heading(screen_name)} · {len(custom)}"]
     if sys_items:
-        lines.append(f"Системные: <code>{html.escape(', '.join(sys_items))}</code>")
+        lines.extend(["", navigation.card([f"🔒 Системные: <code>{html.escape(', '.join(sys_items))}</code>"])])
     if not custom:
         lines.extend(["", "<i>Пусто</i>"])
     return PagedView(text="\n".join(lines), page=current, pages=pages, empty=not custom, extra={"items": rows, "mod": mod_code, "screen": screen_name})
@@ -436,8 +437,8 @@ def _whitelist_view(screen_name: str, values: list[str], *, mod_code: str, page:
 def whitelist_keyboard(view: PagedView) -> InlineKeyboardMarkup:
     mod = str(view.extra.get("mod", "ad"))
     screen_name = str(view.extra.get("screen", "antidpi_wl"))
-    buttons = [_btn(f"× {net}"[:32], navigation.guard_callback(mod, "wr", navigation.item_token(net))) for net in view.extra.get("items", [])]
-    rows: list[list[InlineKeyboardButton]] = [[_btn("Добавить", navigation.guard_callback(mod, "wa"))], *two_column_buttons(buttons)]
+    buttons = [_btn(f"🗑️ {net}"[:32], navigation.guard_callback(mod, "wr", navigation.item_token(net))) for net in view.extra.get("items", [])]
+    rows: list[list[InlineKeyboardButton]] = [[_btn("➕ Добавить", navigation.guard_callback(mod, "wa"))], *two_column_buttons(buttons)]
     rows.extend(navigation_rows(screen_name, page=view.page, pages=view.pages))
     return InlineKeyboardMarkup(rows)
 
@@ -462,7 +463,7 @@ def get_fail2ban_dashboard_text(
 ) -> str:
     st = app.protocols.status("fail2ban")
     if not st.running:
-        return f"<b>Fail2ban</b> · {_status_text(st)}"
+        return f"🧱 <b>Fail2ban</b> · {_status_text(st)}"
     jails, total_current, _ = _collect_fail2ban_jails(app)
     options = _fail2ban_jail_options(app)
     wl_count = len(_fail2ban_custom_whitelist(app))
@@ -483,18 +484,23 @@ def get_fail2ban_dashboard_text(
         for item in recent
     ]
     parts = [
-        f"<b>Fail2ban</b> · {_status_text(st)}",
-        f"Баны: <b>{total_current}</b> · Джейлы: <b>{len(jails)}</b> · Whitelist: <b>{wl_count}</b>",
+        f"🧱 <b>Fail2ban</b> · {_status_text(st)}",
+        "",
+        navigation.card(
+            [
+                f"🚫 Баны: <b>{total_current}</b> · 🧱 Джейлы: <b>{len(jails)}</b> · ✅ Whitelist: <b>{wl_count}</b>",
+            ],
+        ),
     ]
     if jail_rows:
-        parts.extend(["", "<b>Политики</b>", *jail_rows])
+        parts.extend(["", "⚙️ <b>Политики</b>", navigation.card(jail_rows)])
     if recent_rows:
-        parts.extend(["", "<b>Последние баны</b>", *recent_rows])
+        parts.extend(["", "🕒 <b>Последние баны</b>", navigation.card(recent_rows)])
     return "\n".join(parts)
 
 
 def fail2ban_bans_view(app: ApplicationService, page: int = 1, *, lookup_intel: LookupIntel | None = None) -> PagedView:
-    header = f"<b>{html.escape(navigation.breadcrumb('fail2ban_bans'))}</b>"
+    header = navigation.heading("fail2ban_bans")
     if not app.protocols.status("fail2ban").running:
         return PagedView(text=f"{header} · 0\n\n<i>Служба остановлена</i>", empty=True)
     jail_infos, _, available = _collect_fail2ban_jails(app)
@@ -518,7 +524,7 @@ def fail2ban_bans_view(app: ApplicationService, page: int = 1, *, lookup_intel: 
         f"{html.escape(str(intel.get(ip, {}).get('flag', '🌐')))} <code>{html.escape(ip)}</code> · <code>{html.escape(jail)}</code>"
         for ip, jail in rows
     ]
-    return PagedView(text=f"{header}\n\n" + "\n".join(lines), addresses=tuple(ip for ip, _ in rows), page=current, pages=pages)
+    return PagedView(text=f"{header}\n\n{navigation.card(lines)}", addresses=tuple(ip for ip, _ in rows), page=current, pages=pages)
 
 
 def _fail2ban_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
@@ -528,54 +534,54 @@ def _fail2ban_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
     return _back_keyboard(
         refresh="fail2ban",
         extra=[
-            [_btn("Остановить" if running else "Запустить", "ask:fail2ban_toggle"), _btn("Применить конфиг", navigation.guard_callback("f2", "app"))],
-            [_btn(f"Баны ({bans})", navigation.view_callback("fail2ban_bans")), _btn("Забанить IP", navigation.guard_callback("f2", "ban"))],
-            [_btn("Джейлы", navigation.view_callback("fail2ban_jails")), _btn(f"Whitelist ({wl})", navigation.view_callback("fail2ban_wl"))],
-            [_btn("Лог", navigation.view_callback("fail2ban_logs")), _btn("Очистить лог", navigation.guard_callback("f2", "ask_clr"))],
+            [_btn("⏹️ Остановить" if running else "▶️ Запустить", "ask:fail2ban_toggle"), _btn("⚙️ Применить конфиг", navigation.guard_callback("f2", "app"))],
+            [_btn(f"🚫 Баны ({bans})", navigation.view_callback("fail2ban_bans")), _btn("🔨 Забанить IP", navigation.guard_callback("f2", "ban"))],
+            [_btn("🧱 Джейлы", navigation.view_callback("fail2ban_jails")), _btn(f"✅ Whitelist ({wl})", navigation.view_callback("fail2ban_wl"))],
+            [_btn("📜 Лог", navigation.view_callback("fail2ban_logs")), _btn("🧹 Очистить лог", navigation.guard_callback("f2", "ask_clr"))],
         ],
     )
 
 
 def fail2ban_jails_view(app: ApplicationService) -> tuple[str, InlineKeyboardMarkup]:
     options = _fail2ban_jail_options(app)
-    lines = [f"<b>{html.escape(navigation.breadcrumb('fail2ban_jails'))}</b>"]
+    header = navigation.heading("fail2ban_jails")
     buttons = []
     if not options:
-        lines.extend(["", "<i>Пусто</i>"])
+        text = f"{header}\n\n<i>Пусто</i>"
     else:
-        lines.append("")
+        jail_lines = []
         for jail, cfg in sorted(options.items()):
             enabled = str(cfg.get("enabled", "true")).lower() == "true"
-            lines.append(
+            jail_lines.append(
                 f"• <code>{html.escape(jail)}</code> — "
                 f"{html.escape(str(cfg.get('maxretry', '—')))}/{_format_period(cfg.get('findtime'))} → {_format_period(cfg.get('bantime'))}",
             )
             buttons.append(_btn(f"{'✅' if enabled else '❌'} {jail}"[:30], navigation.guard_callback("f2", "j", jail)))
+        text = f"{header}\n\n{navigation.card(jail_lines)}"
     rows = two_column_buttons(buttons)
     if options:
-        rows.append([_btn("Сбросить настройки", navigation.guard_callback("f2", "ask_rst"))])
+        rows.append([_btn("🔄 Сбросить настройки", navigation.guard_callback("f2", "ask_rst"))])
     rows.extend(navigation_rows("fail2ban_jails"))
-    return "\n".join(lines), InlineKeyboardMarkup(rows)
+    return text, InlineKeyboardMarkup(rows)
 
 
 def fail2ban_jail_view(app: ApplicationService, jail: str) -> tuple[str, InlineKeyboardMarkup]:
     cfg = _fail2ban_jail_options(app).get(jail)
     if cfg is None:
-        return "<b>Джейл</b>\n\n<i>Не найден</i>", _back_keyboard(refresh="fail2ban_jails")
+        return "🧱 <b>Джейл</b>\n\n<i>Не найден</i>", _back_keyboard(refresh="fail2ban_jails")
     enabled = str(cfg.get("enabled", "true")).lower() == "true"
-    text = "\n".join(
+    card = navigation.card(
         [
-            f"<b>Fail2ban › {html.escape(jail)}</b> · {'вкл' if enabled else 'выкл'}",
-            "",
-            f"Попытки (maxretry): {html.escape(str(cfg.get('maxretry', '—')))}",
-            f"Окно (findtime): {_format_period(cfg.get('findtime'))} ({cfg.get('findtime', '—')}с)",
-            f"Бан (bantime): {_format_period(cfg.get('bantime'))} ({cfg.get('bantime', '—')}с)",
+            f"🔁 Попытки (maxretry): {html.escape(str(cfg.get('maxretry', '—')))}",
+            f"⏱ Окно (findtime): {_format_period(cfg.get('findtime'))} ({cfg.get('findtime', '—')}с)",
+            f"⏳ Бан (bantime): {_format_period(cfg.get('bantime'))} ({cfg.get('bantime', '—')}с)",
         ],
     )
+    text = f"🧱 <b>Fail2ban › {html.escape(jail)}</b> · {'🟢 вкл' if enabled else '🔴 выкл'}\n\n{card}"
     markup = InlineKeyboardMarkup(
         [
-            [_btn("Выключить" if enabled else "Включить", navigation.guard_callback("f2", "jt", jail)), _btn("Параметры", navigation.guard_callback("f2", "jo", jail))],
-            [_btn("‹ Джейлы", navigation.view_callback("fail2ban_jails")), _btn("Меню", navigation.view_callback(navigation.HOME.name))],
+            [_btn("⏹️ Выключить" if enabled else "▶️ Включить", navigation.guard_callback("f2", "jt", jail)), _btn("⚙️ Параметры", navigation.guard_callback("f2", "jo", jail))],
+            [_btn("⬅️ Джейлы", navigation.view_callback("fail2ban_jails")), _btn("🏠 Меню", navigation.view_callback(navigation.HOME.name))],
         ],
     )
     return text, markup
@@ -599,18 +605,17 @@ def get_honeypot_status_text(app: ApplicationService) -> str:
     wl = data.get("whitelist", [])
     wl_custom = [str(x) for x in wl if str(x) not in _SYSTEM_LOOPBACKS] if isinstance(wl, list) else []
     port = int(data.get("port", getattr(st, "port", 0) or 0))
-    return "\n".join(
+    card = navigation.card(
         [
-            f"<b>Honeypot</b> · {_status_text(st)}",
-            "",
-            f"Порт: <code>{port}/TCP</code>",
-            f"Баны: <b>{len(banned)}</b> · Whitelist: <b>{len(wl_custom)}</b>",
+            f"🔌 Порт: <code>{port}/TCP</code>",
+            f"🚫 Баны: <b>{len(banned)}</b> · ✅ Whitelist: <b>{len(wl_custom)}</b>",
         ],
     )
+    return f"🍯 <b>Honeypot</b> · {_status_text(st)}\n\n{card}"
 
 
 def honeypot_bans_view(app: ApplicationService, page: int = 1) -> PagedView:
-    header = f"<b>{html.escape(navigation.breadcrumb('honeypot_bans'))}</b>"
+    header = navigation.heading("honeypot_bans")
     data = _snapshot(app, "honeypot")
     if data is None:
         return PagedView(text=f"{header} · 0\n\n<i>Нет данных</i>", empty=True)
@@ -620,10 +625,10 @@ def honeypot_bans_view(app: ApplicationService, page: int = 1) -> PagedView:
     if not ordered:
         return PagedView(text=f"{header}\n\n<i>Пусто</i>", empty=True)
     lines = [
-        f"<code>{html.escape(str(addr))}</code> · {html.escape(_format_security_timestamp((meta or {}).get('banned_at', '')))}"
+        f"🔴 <code>{html.escape(str(addr))}</code> · {html.escape(_format_security_timestamp((meta or {}).get('banned_at', '')))}"
         for addr, meta in rows
     ]
-    return PagedView(text=f"{header}\n\n" + "\n".join(lines), addresses=tuple(str(addr) for addr, _ in rows), page=current, pages=pages)
+    return PagedView(text=f"{header}\n\n{navigation.card(lines)}", addresses=tuple(str(addr) for addr, _ in rows), page=current, pages=pages)
 
 
 def _honeypot_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
@@ -635,9 +640,9 @@ def _honeypot_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
     return _back_keyboard(
         refresh="honeypot",
         extra=[
-            [_btn("Остановить" if st.running else "Запустить", "ask:honeypot_toggle"), _btn("Сменить порт", navigation.guard_callback("hp", "port"))],
-            [_btn(f"Баны ({bans})", navigation.view_callback("honeypot_bans")), _btn(f"Whitelist ({wl_count})", navigation.view_callback("honeypot_wl"))],
-            [_btn("Лог", navigation.view_callback("honeypot_logs"))],
+            [_btn("⏹️ Остановить" if st.running else "▶️ Запустить", "ask:honeypot_toggle"), _btn("🔌 Сменить порт", navigation.guard_callback("hp", "port"))],
+            [_btn(f"🚫 Баны ({bans})", navigation.view_callback("honeypot_bans")), _btn(f"✅ Whitelist ({wl_count})", navigation.view_callback("honeypot_wl"))],
+            [_btn("📜 Лог", navigation.view_callback("honeypot_logs"))],
         ],
     )
 
@@ -659,32 +664,31 @@ def get_ipban_dashboard_text(app: ApplicationService) -> str:
     info = getattr(st, "info", {}) or {}
     entries = _ipban_entries(app)
     count = len(entries) if entries else int(info.get("entries", 0) or 0)
-    return "\n".join(
+    card = navigation.card(
         [
-            f"<b>IPBan</b> · {_status_text(st)}",
-            "",
-            f"Записей: <b>{count}</b>",
-            f"CIDR: {int(info.get('cidrs_v4', 0) or 0)} IPv4 / {int(info.get('cidrs_v6', 0) or 0)} IPv6",
+            f"📋 Записей: <b>{count}</b>",
+            f"🌐 CIDR: {int(info.get('cidrs_v4', 0) or 0)} IPv4 / {int(info.get('cidrs_v6', 0) or 0)} IPv6",
         ],
     )
+    return f"🚫 <b>IPBan</b> · {_status_text(st)}\n\n{card}"
 
 
 def ipban_bans_view(app: ApplicationService, page: int = 1) -> PagedView:
     entries = _ipban_entries(app)
     rows, current, pages = navigation.page_slice(entries, page)
-    header = f"<b>{html.escape(navigation.breadcrumb('ipban_bans'))}</b> · {len(entries)}"
+    header = f"{navigation.heading('ipban_bans')} · {len(entries)}"
     if not entries:
         return PagedView(text=f"{header}\n\n<i>Пусто</i>", empty=True, extra={"items": []})
     lines = [
-        f"<code>{html.escape(str(e.get('display', '')))}</code> — {html.escape(str(e.get('kind') or '—'))}"
+        f"• <code>{html.escape(str(e.get('display', '')))}</code> — {html.escape(str(e.get('kind') or '—'))}"
         + (f" · {html.escape(str(e.get('comment')).strip())}" if str(e.get("comment") or "").strip() else "")
         for e in rows
     ]
-    return PagedView(text=f"{header}\n\n" + "\n".join(lines), page=current, pages=pages, extra={"items": rows})
+    return PagedView(text=f"{header}\n\n{navigation.card(lines)}", page=current, pages=pages, extra={"items": rows})
 
 
 def ipban_bans_keyboard(view: PagedView) -> InlineKeyboardMarkup:
-    buttons = [_btn(f"× {row.get('display', '')}"[:32], navigation.guard_callback("ib", "rm", navigation.item_token(row.get("display", "")))) for row in view.extra.get("items", [])]
+    buttons = [_btn(f"🗑️ {row.get('display', '')}"[:32], navigation.guard_callback("ib", "rm", navigation.item_token(row.get("display", "")))) for row in view.extra.get("items", [])]
     rows = two_column_buttons(buttons)
     rows.extend(navigation_rows("ipban_bans", page=view.page, pages=view.pages))
     return InlineKeyboardMarkup(rows)
@@ -695,9 +699,9 @@ def ipban_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
     return _back_keyboard(
         refresh="ipban",
         extra=[
-            [_btn("Остановить" if st.running else "Запустить", "ask:ipban_toggle"), _btn("Восстановить", navigation.guard_callback("ib", "rst"))],
-            [_btn(f"Баны ({len(_ipban_entries(app))})", navigation.view_callback("ipban_bans")), _btn("Добавить бан", navigation.guard_callback("ib", "add"))],
-            [_btn("Сбросить всё", navigation.guard_callback("ib", "ask_clr"))],
+            [_btn("⏹️ Остановить" if st.running else "▶️ Запустить", "ask:ipban_toggle"), _btn("♻️ Восстановить", navigation.guard_callback("ib", "rst"))],
+            [_btn(f"🚫 Баны ({len(_ipban_entries(app))})", navigation.view_callback("ipban_bans")), _btn("➕ Добавить бан", navigation.guard_callback("ib", "add"))],
+            [_btn("🧹 Сбросить всё", navigation.guard_callback("ib", "ask_clr"))],
         ],
     )
 
@@ -706,7 +710,7 @@ def ipban_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
 
 
 def _logs_text(app: ApplicationService, plugin: str, screen_name: str, *, limit: int = 25) -> str:
-    header = f"<b>{html.escape(navigation.breadcrumb(screen_name))}</b>"
+    header = navigation.heading(screen_name)
     try:
         raw = app.plugin_query(plugin, "recent_logs", limit=limit)
     except Exception:
@@ -782,9 +786,9 @@ def address_card_text(app: ApplicationService, address: str, *, lookup_intel: Lo
     try:
         parsed = ipaddress.ip_address(str(address).strip("[]")).compressed
     except ValueError:
-        return "<b>Адрес</b>\n\n<i>Некорректный IP</i>"
+        return "🔎 <b>Адрес</b>\n\n<i>Некорректный IP</i>"
     intel = lookup_intel([parsed]).get(parsed, {}) if lookup_intel else {}
-    lines = [f"<b>{html.escape(parsed)}</b>"]
+    lines = [f"🔎 <b>{html.escape(parsed)}</b>"]
     if intel:
         owner = _network_label(intel)
         country = str(intel.get("country", "") or "").strip()
@@ -822,7 +826,19 @@ def address_card_text(app: ApplicationService, address: str, *, lookup_intel: Lo
 
     ib_match = _ipban_match(app, parsed)
     ib_line = f"IPBan: 🔴 бан (<code>{html.escape(ib_match)}</code>)" if ib_match else "IPBan: ⚪ нет"
-    lines.extend(["", ad_line, f2_line, hp_line, ib_line])
+    lines.extend(
+        [
+            "",
+            navigation.card(
+                [
+                    f"⚡ {ad_line}",
+                    f"🧱 {f2_line}",
+                    f"🍯 {hp_line}",
+                    f"🚫 {ib_line}",
+                ],
+            ),
+        ],
+    )
     return "\n".join(lines)
 
 
@@ -837,16 +853,16 @@ def address_keyboard(
     parent = navigation.screen(origin)
     action_row = []
     if not antidpi_banned:
-        action_row.append(_btn("Забанить AntiDPI", f"antidpi-ban:{safe}"))
+        action_row.append(_btn("🔨 Забанить AntiDPI", f"antidpi-ban:{safe}"))
     if antidpi_banned or any_banned:
-        action_row.append(_btn("Разбанить везде", f"ask-unban:{safe}"))
+        action_row.append(_btn("🔓 Разбанить везде", f"ask-unban:{safe}"))
     rows: list[list[InlineKeyboardButton]] = []
     if action_row:
         rows.append(action_row)
-    rows.append([_btn("В Whitelist", navigation.guard_callback("sc", "wl", safe))])
-    nav_row = [_btn("Обновить", navigation.address_callback(safe, origin)), _btn(f"‹ {parent.title}", navigation.view_callback(parent.name))]
+    rows.append([_btn("✅ В Whitelist", navigation.guard_callback("sc", "wl", safe))])
+    nav_row = [_btn("🔄 Обновить", navigation.address_callback(safe, origin)), _btn(f"⬅️ {parent.title}", navigation.view_callback(parent.name))]
     if parent.name != navigation.HOME.name:
-        nav_row.append(_btn("Меню", navigation.view_callback(navigation.HOME.name)))
+        nav_row.append(_btn("🏠 Меню", navigation.view_callback(navigation.HOME.name)))
     rows.append(nav_row)
     return InlineKeyboardMarkup(rows)
 

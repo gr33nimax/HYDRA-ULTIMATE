@@ -88,30 +88,32 @@ def _collect_host_metrics(app: ApplicationService) -> dict[str, Any]:
     load_str = "—"
     ram_str = "—"
     ram_pct_str = "—"
+    ram_pct_val: float | None = None
     disk_str = "—"
     disk_pct_str = "—"
+    disk_pct_val: float | None = None
     uptime_str = "—"
     if overview is not None:
         if getattr(overview, "load_averages", None):
             load_str = ", ".join(f"{value:.2f}" for value in overview.load_averages)
         if getattr(overview, "memory_total", 0) > 0:
-            ram_pct = (
+            ram_pct_val = float(
                 overview.memory_percent
                 if overview.memory_percent is not None
-                else overview.memory_used / overview.memory_total * 100
+                else overview.memory_used / overview.memory_total * 100,
             )
-            ram_pct_str = f"{ram_pct:.0f}%"
+            ram_pct_str = f"{ram_pct_val:.0f}%"
             ram_str = (
                 f"{overview.memory_used / 1024**3:.1f} / "
                 f"{overview.memory_total / 1024**3:.1f} ГБ ({ram_pct_str})"
             )
         if getattr(overview, "disk_total", 0) > 0:
-            disk_pct = (
+            disk_pct_val = float(
                 overview.disk_percent
                 if overview.disk_percent is not None
-                else overview.disk_used / overview.disk_total * 100
+                else overview.disk_used / overview.disk_total * 100,
             )
-            disk_pct_str = f"{disk_pct:.0f}%"
+            disk_pct_str = f"{disk_pct_val:.0f}%"
             disk_str = (
                 f"{overview.disk_used / 1024**3:.1f} / "
                 f"{overview.disk_total / 1024**3:.1f} ГБ ({disk_pct_str})"
@@ -146,8 +148,10 @@ def _collect_host_metrics(app: ApplicationService) -> dict[str, Any]:
         "load_str": load_str,
         "ram_str": ram_str,
         "ram_pct": ram_pct_str,
+        "ram_pct_val": ram_pct_val,
         "disk_str": disk_str,
         "disk_pct": disk_pct_str,
+        "disk_pct_val": disk_pct_val,
         "uptime_str": uptime_str,
         "services_line": services_line,
         "attention": attention,
@@ -162,7 +166,9 @@ def _dot(app: ApplicationService, plugin: str) -> str:
 
 
 def get_home_summary_text(app: ApplicationService) -> str:
-    """Render concise 4-line summary on Home without duplicating Server details."""
+    """Render concise graphical summary on Home without duplicating Server details."""
+    from hydra.services.telegram import navigation
+
     metrics = _collect_host_metrics(app)
     state = metrics["state"]
     all_users = list(getattr(state, "users", []) or [])
@@ -182,26 +188,53 @@ def get_home_summary_text(app: ApplicationService) -> str:
         if not getattr(user, "blocked", False):
             active_users += 1
 
+    ram_val = metrics["ram_pct_val"]
+    disk_val = metrics["disk_pct_val"]
+    ram_part = (
+        f"<code>{navigation.progress_bar(ram_val)}</code> {metrics['ram_pct']}"
+        if ram_val is not None
+        else metrics["ram_pct"]
+    )
+    disk_part = (
+        f"<code>{navigation.progress_bar(disk_val)}</code> {metrics['disk_pct']}"
+        if disk_val is not None
+        else metrics["disk_pct"]
+    )
+
     shield = (
-        f"AntiDPI {_dot(app, 'antidpi')} · "
-        f"Fail2ban {_dot(app, 'fail2ban')} · "
-        f"Honeypot {_dot(app, 'honeypot')} · "
-        f"IPBan {_dot(app, 'ipban')}"
+        f"{_dot(app, 'antidpi')} AntiDPI · "
+        f"{_dot(app, 'fail2ban')} Fail2ban · "
+        f"{_dot(app, 'honeypot')} Honeypot · "
+        f"{_dot(app, 'ipban')} IPBan"
+    )
+    host_card = navigation.card(
+        [
+            f"🌐 <code>{metrics['server_ip']}</code> · ⏱ {metrics['uptime_str']}",
+            f"📈 Load: {metrics['load_str']}",
+            f"🧠 RAM: {ram_part} · 💾 Диск: {disk_part}",
+        ],
+    )
+    summary_card = navigation.card(
+        [
+            f"👥 <b>Пользователи:</b> {active_users} / {len(all_users)} · {format_bytes(total_traffic)}",
+            f"🛡️ <b>Защита:</b> {shield}",
+        ],
     )
     return "\n".join(
         [
-            f"<b>HYDRA</b> · <code>{metrics['hostname']}</code>",
+            f"🐉 <b>HYDRA</b> · <code>{metrics['hostname']}</code>",
             "",
-            f"Сервер: <code>{metrics['server_ip']}</code> · аптайм {metrics['uptime_str']}",
-            f"Ресурсы: Load {metrics['load_str']} · RAM {metrics['ram_pct']} · Диск {metrics['disk_pct']}",
-            f"Пользователи: {active_users} из {len(all_users)} · {format_bytes(total_traffic)}",
-            f"Защита: {shield}",
+            host_card,
+            "",
+            summary_card,
         ],
     )
 
 
 def get_system_info_text(app: ApplicationService) -> str:
     """Render full Server resources, sing-box state, and service details."""
+    from hydra.services.telegram import navigation
+
     metrics = _collect_host_metrics(app)
     singbox_line = ""
     if hasattr(app.admin, "singbox_diagnostics"):
@@ -210,26 +243,48 @@ def get_system_info_text(app: ApplicationService) -> str:
             if getattr(sb, "installed", False):
                 label = "🟢 работает" if getattr(sb, "running", False) else "🔴 остановлен"
                 version = f" ({html.escape(str(sb.version))})" if getattr(sb, "version", "") else ""
-                singbox_line = f"Sing-Box: {label}{version}"
+                singbox_line = f"📦 <b>Sing-Box:</b> {label}{version}"
         except Exception:
             pass
 
-    lines = [
-        f"<b>Сервер</b> · <code>{metrics['hostname']}</code>",
-        "",
-        f"IP: <code>{metrics['server_ip']}</code>",
-        f"Аптайм: {metrics['uptime_str']}",
-        f"Load: {metrics['load_str']}",
-        f"RAM: {metrics['ram_str']}",
-        f"Диск: {metrics['disk_str']}",
-        "",
-        f"Сервисы: {metrics['services_line']}",
-    ]
+    ram_val = metrics["ram_pct_val"]
+    disk_val = metrics["disk_pct_val"]
+    ram_line = (
+        f"🧠 <b>RAM:</b> <code>{navigation.progress_bar(ram_val)}</code> {metrics['ram_str']}"
+        if ram_val is not None
+        else f"🧠 <b>RAM:</b> {metrics['ram_str']}"
+    )
+    disk_line = (
+        f"💾 <b>Диск:</b> <code>{navigation.progress_bar(disk_val)}</code> {metrics['disk_str']}"
+        if disk_val is not None
+        else f"💾 <b>Диск:</b> {metrics['disk_str']}"
+    )
+
+    host_card = navigation.card(
+        [
+            f"🌐 <b>IP:</b> <code>{metrics['server_ip']}</code>",
+            f"⏱ <b>Аптайм:</b> {metrics['uptime_str']}",
+            f"📈 <b>Load:</b> {metrics['load_str']}",
+            ram_line,
+            disk_line,
+        ],
+    )
+    service_lines = [f"⚙️ <b>Сервисы:</b> {metrics['services_line']}"]
     if singbox_line:
-        lines.append(singbox_line)
+        service_lines.append(singbox_line)
     if metrics["attention"]:
-        lines.append(f"Остановлены: <code>{', '.join(metrics['attention'][:6])}</code>")
-    return "\n".join(lines)
+        service_lines.append(
+            f"⚠️ <b>Остановлены:</b> <code>{', '.join(metrics['attention'][:6])}</code>",
+        )
+    return "\n".join(
+        [
+            f"🖥️ <b>Сервер</b> · <code>{metrics['hostname']}</code>",
+            "",
+            host_card,
+            "",
+            navigation.card(service_lines),
+        ],
+    )
 
 
 def get_fail2ban_dashboard_text(app: ApplicationService) -> str:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 from dataclasses import dataclass, field
 
 from hydra.contracts.coercion import as_int as _as_int
@@ -26,6 +27,7 @@ class Screen:
     title: str
     parent: str = ""
     paged: bool = False
+    icon: str = ""
 
 
 @dataclass(frozen=True)
@@ -43,29 +45,29 @@ class PagedView:
 SCREENS: dict[str, Screen] = {
     screen.name: screen
     for screen in (
-        Screen("home", "HYDRA"),
-        Screen("system", "Сервер", "home"),
-        Screen("users", "Пользователи", "home", paged=True),
-        Screen("security", "Защита", "home"),
-        Screen("security_bans", "Все баны", "security", paged=True),
-        Screen("antidpi", "AntiDPI", "security"),
-        Screen("antidpi_details", "Статистика", "antidpi"),
-        Screen("antidpi_bans", "Баны", "antidpi", paged=True),
-        Screen("antidpi_wl", "Whitelist", "antidpi", paged=True),
-        Screen("antidpi_logs", "Лог", "antidpi"),
-        Screen("fail2ban", "Fail2ban", "security"),
-        Screen("fail2ban_bans", "Баны", "fail2ban", paged=True),
-        Screen("fail2ban_jails", "Джейлы", "fail2ban"),
-        Screen("fail2ban_wl", "Whitelist", "fail2ban", paged=True),
-        Screen("fail2ban_logs", "Лог", "fail2ban"),
-        Screen("honeypot", "Honeypot", "security"),
-        Screen("honeypot_bans", "Баны", "honeypot", paged=True),
-        Screen("honeypot_wl", "Whitelist", "honeypot", paged=True),
-        Screen("honeypot_logs", "Лог", "honeypot"),
-        Screen("ipban", "IPBan", "security"),
-        Screen("ipban_bans", "Баны", "ipban", paged=True),
-        Screen("notifications", "Уведомления", "home"),
-        Screen("quiet", "Тихие часы", "notifications"),
+        Screen("home", "HYDRA", icon="🐉"),
+        Screen("system", "Сервер", "home", icon="🖥️"),
+        Screen("users", "Пользователи", "home", paged=True, icon="👥"),
+        Screen("security", "Защита", "home", icon="🛡️"),
+        Screen("security_bans", "Все баны", "security", paged=True, icon="📋"),
+        Screen("antidpi", "AntiDPI", "security", icon="⚡"),
+        Screen("antidpi_details", "Статистика", "antidpi", icon="⚡"),
+        Screen("antidpi_bans", "Баны", "antidpi", paged=True, icon="⚡"),
+        Screen("antidpi_wl", "Whitelist", "antidpi", paged=True, icon="⚡"),
+        Screen("antidpi_logs", "Лог", "antidpi", icon="⚡"),
+        Screen("fail2ban", "Fail2ban", "security", icon="🧱"),
+        Screen("fail2ban_bans", "Баны", "fail2ban", paged=True, icon="🧱"),
+        Screen("fail2ban_jails", "Джейлы", "fail2ban", icon="🧱"),
+        Screen("fail2ban_wl", "Whitelist", "fail2ban", paged=True, icon="🧱"),
+        Screen("fail2ban_logs", "Лог", "fail2ban", icon="🧱"),
+        Screen("honeypot", "Honeypot", "security", icon="🍯"),
+        Screen("honeypot_bans", "Баны", "honeypot", paged=True, icon="🍯"),
+        Screen("honeypot_wl", "Whitelist", "honeypot", paged=True, icon="🍯"),
+        Screen("honeypot_logs", "Лог", "honeypot", icon="🍯"),
+        Screen("ipban", "IPBan", "security", icon="🚫"),
+        Screen("ipban_bans", "Баны", "ipban", paged=True, icon="🚫"),
+        Screen("notifications", "Уведомления", "home", icon="🔔"),
+        Screen("quiet", "Тихие часы", "notifications", icon="🌙"),
     )
 }
 
@@ -94,6 +96,31 @@ def breadcrumb(name: object) -> str:
             break
         current = screen(current.parent)
     return " › ".join(reversed(trail))
+
+
+def heading(name: object) -> str:
+    """Render a styled screen header with icon and compact parent › child title."""
+    s = screen(name)
+    prefix = f"{s.icon} " if s.icon else ""
+    if s.parent in {"", HOME.name} or s.name in {"antidpi", "fail2ban", "honeypot", "ipban"}:
+        return f"{prefix}<b>{html.escape(s.title)}</b>"
+    parent_title = screen(s.parent).title
+    return f"{prefix}<b>{html.escape(parent_title)} › {html.escape(s.title)}</b>"
+
+
+def progress_bar(percent: float, width: int = 8) -> str:
+    """Render a compact graphical bar using filled/empty blocks."""
+    pct = max(0.0, min(100.0, float(percent)))
+    filled = round(pct / 100.0 * width)
+    return "▰" * filled + "▱" * (width - filled)
+
+
+def card(lines: list[str] | tuple[str, ...]) -> str:
+    """Wrap non-empty lines inside a Telegram HTML blockquote card."""
+    body = [line for line in lines if line != ""]
+    if not body:
+        return ""
+    return "<blockquote>" + "\n".join(body) + "</blockquote>"
 
 
 def view_callback(name: object, page: int = 1) -> str:
@@ -276,9 +303,9 @@ def paging_row(
     previous = page - 1 if page > 1 else pages
     following = page + 1 if page < pages else 1
     return [
-        InlineKeyboardButton("‹", callback_data=builder(name, previous)),
+        InlineKeyboardButton("◀️", callback_data=builder(name, previous)),
         InlineKeyboardButton(page_label(page, pages), callback_data=builder(name, page)),
-        InlineKeyboardButton("›", callback_data=builder(name, following)),
+        InlineKeyboardButton("▶️", callback_data=builder(name, following)),
     ]
 
 
@@ -294,21 +321,21 @@ def navigation_rows(
         rows.append(paging_row(name, page=page, pages=pages))
     parent = parent_name(name)
     controls = [
-        InlineKeyboardButton("Обновить", callback_data=view_callback(name, page)),
+        InlineKeyboardButton("🔄 Обновить", callback_data=view_callback(name, page)),
     ]
     if parent == HOME.name:
         controls.append(
-            InlineKeyboardButton("Меню", callback_data=view_callback(HOME.name)),
+            InlineKeyboardButton("🏠 Меню", callback_data=view_callback(HOME.name)),
         )
     elif parent:
         controls.append(
             InlineKeyboardButton(
-                f"‹ {screen(parent).title}",
+                f"⬅️ {screen(parent).title}",
                 callback_data=view_callback(parent),
             ),
         )
         controls.append(
-            InlineKeyboardButton("Меню", callback_data=view_callback(HOME.name)),
+            InlineKeyboardButton("🏠 Меню", callback_data=view_callback(HOME.name)),
         )
     rows.append(controls)
     return rows
@@ -334,7 +361,9 @@ __all__ = [
     "Screen",
     "address_callback",
     "breadcrumb",
+    "card",
     "guard_callback",
+    "heading",
     "item_token",
     "navigation_rows",
     "page_count",
@@ -348,6 +377,7 @@ __all__ = [
     "parse_user_action",
     "parse_user_set",
     "parse_view",
+    "progress_bar",
     "screen",
     "two_column_buttons",
     "user_action_callback",

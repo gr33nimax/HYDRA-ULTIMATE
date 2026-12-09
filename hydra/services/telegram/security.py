@@ -56,9 +56,9 @@ def _btn(text: str, data: str) -> InlineKeyboardButton:
 def _main_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
-            [_btn("Пользователи", "view:users"), _btn("Сервер", "view:system")],
-            [_btn("Защита", "view:security"), _btn("Уведомления", "view:notifications")],
-            [_btn("Обновить", "view:home")],
+            [_btn("👥 Пользователи", "view:users"), _btn("🖥️ Сервер", "view:system")],
+            [_btn("🛡️ Защита", "view:security"), _btn("🔔 Уведомления", "view:notifications")],
+            [_btn("🔄 Обновить", "view:home")],
         ],
     )
 
@@ -67,7 +67,7 @@ def _system_keyboard(app: ApplicationService) -> InlineKeyboardMarkup:
     del app
     return _back_keyboard(
         refresh="system",
-        extra=[[_btn("Перезапустить sing-box", "ask:singbox_restart")]],
+        extra=[[_btn("🔄 Перезапустить sing-box", "ask:singbox_restart")]],
     )
 
 
@@ -78,7 +78,7 @@ def _notification_keyboard(telegram: object | None = None) -> InlineKeyboardMark
             [_btn(f"{_flag(getattr(cfg, 'notifications_enabled', True))} Все", "notify:notifications_enabled"), _btn(f"{_flag(getattr(cfg, 'notify_antidpi', True))} AntiDPI", "notify:notify_antidpi")],
             [_btn(f"{_flag(getattr(cfg, 'notify_fail2ban', True))} Fail2ban", "notify:notify_fail2ban"), _btn(f"{_flag(getattr(cfg, 'notify_honeypot', True))} Honeypot", "notify:notify_honeypot")],
             [_btn(f"{_flag(getattr(cfg, 'notify_unbans', False))} Разбаны", "notify:notify_unbans"), _btn(f"{_flag(getattr(cfg, 'notify_system', True))} Система", "notify:notify_system")],
-            [_btn("Тихие часы", navigation.view_callback("quiet")), _btn(f"{_flag(getattr(cfg, 'notify_only_blocks', False))} Только баны", "notify:notify_only_blocks")],
+            [_btn("🌙 Тихие часы", navigation.view_callback("quiet")), _btn(f"{_flag(getattr(cfg, 'notify_only_blocks', False))} Только баны", "notify:notify_only_blocks")],
             *navigation_rows("notifications"),
         ],
     )
@@ -91,8 +91,8 @@ def quiet_hours_keyboard(name: str = "quiet", telegram: object | None = None) ->
     only_blocks = bool(getattr(cfg, "notify_only_blocks", False))
     rows = [
         [_btn(f"{_flag(enabled)} Тихие часы", "notify:quiet_hours_enabled"), _btn(f"{_flag(only_blocks)} Только баны", "notify:notify_only_blocks")],
-        [_btn("Начало −1ч", "quiet:quiet_hours_start:-1"), _btn("Начало +1ч", "quiet:quiet_hours_start:1")],
-        [_btn("Конец −1ч", "quiet:quiet_hours_end:-1"), _btn("Конец +1ч", "quiet:quiet_hours_end:1")],
+        [_btn("⏪ Начало −1ч", "quiet:quiet_hours_start:-1"), _btn("⏩ Начало +1ч", "quiet:quiet_hours_start:1")],
+        [_btn("⏪ Конец −1ч", "quiet:quiet_hours_end:-1"), _btn("⏩ Конец +1ч", "quiet:quiet_hours_end:1")],
         *navigation_rows(name),
     ]
     return InlineKeyboardMarkup(rows)
@@ -167,7 +167,7 @@ def unban_ip_everywhere(ip: str, app: ApplicationService) -> str:
     try:
         safe_ip = ipaddress.ip_address(raw).compressed
     except ValueError:
-        return "<b>Ошибка</b>\n\nНекорректный IP-адрес"
+        return "❌ <b>Ошибка</b>\n\n<i>Некорректный IP-адрес</i>"
 
     results = []
     for key, label in (("antidpi", "AntiDPI"), ("honeypot", "Honeypot")):
@@ -194,7 +194,7 @@ def unban_ip_everywhere(ip: str, app: ApplicationService) -> str:
         except Exception as exc:
             results.append(f"• IPBan: ❌ {html.escape(str(exc))}")
 
-    return f"<b>Разблокировка <code>{safe_ip}</code></b>\n\n" + "\n".join(results)
+    return f"🔓 <b>Разблокировка <code>{safe_ip}</code></b>\n\n{navigation.card(results)}"
 
 
 def _normalize_network(raw: str) -> str:
@@ -344,21 +344,21 @@ def _notification_settings_text() -> str:
     end = int(getattr(telegram, "quiet_hours_end", 8)) % 24
     quiet_state = "вкл" if getattr(telegram, "quiet_hours_enabled", False) else "выкл"
     filter_mode = "только блокировки" if getattr(telegram, "notify_only_blocks", False) else "все события"
-    return (
-        "<b>Уведомления</b>\n\n"
-        f"Тихие часы: <code>{start:02d}:00–{end:02d}:00</code> ({quiet_state})\n"
-        f"Фильтр: {filter_mode}"
+    card = navigation.card(
+        [
+            f"🌙 Тихие часы: <code>{start:02d}:00–{end:02d}:00</code> ({quiet_state})",
+            f"🎯 Фильтр: {filter_mode}",
+        ],
     )
+    return f"🔔 <b>Уведомления</b>\n\n{card}"
 
 
 def quiet_hours_text() -> str:
     telegram = load_state().telegram
     start = int(getattr(telegram, "quiet_hours_start", 23)) % 24
     end = int(getattr(telegram, "quiet_hours_end", 8)) % 24
-    return (
-        "<b>Уведомления › Тихие часы</b>\n\n"
-        f"Окно: <code>{start:02d}:00–{end:02d}:00</code> (время сервера)"
-    )
+    card = navigation.card([f"⏰ Окно: <code>{start:02d}:00–{end:02d}:00</code> (время сервера)"])
+    return f"🌙 <b>Уведомления › Тихие часы</b>\n\n{card}"
 
 
 def shift_quiet_hour(field: str, delta: int) -> int:
@@ -401,9 +401,9 @@ def _toggle_notification(field: str) -> bool:
 
 
 def _alert_reply_markup(address: str, origin: str, *, include_unban: bool = True) -> dict:
-    row = [{"text": "Карточка", "callback_data": navigation.address_callback(address, origin)}]
+    row = [{"text": "🔎 Карточка", "callback_data": navigation.address_callback(address, origin)}]
     if include_unban:
-        row.append({"text": "Разбанить", "callback_data": f"ask-unban:{address}"})
+        row.append({"text": "🔓 Разбанить", "callback_data": f"ask-unban:{address}"})
     return {"inline_keyboard": [row]}
 
 

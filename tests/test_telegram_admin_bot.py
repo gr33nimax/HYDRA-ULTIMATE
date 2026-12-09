@@ -821,7 +821,7 @@ def test_notification_keyboards_and_log_alerts_include_state_and_actions(applica
     notify_labels = [btn.text for row in notify_kb.inline_keyboard for btn in row]
     assert "✅ Все" in notify_labels
     assert "❌ AntiDPI" in notify_labels
-    assert "Тихие часы" in notify_labels
+    assert "🌙 Тихие часы" in notify_labels
     assert "✅ Только баны" in notify_labels
 
     quiet_kb = quiet_hours_keyboard("quiet", cfg)
@@ -1182,3 +1182,60 @@ def test_full_guard_modules_hub_bans_ipban_and_quiet_stay(application):
             for btn in row:
                 if btn.callback_data:
                     assert len(btn.callback_data.encode("utf-8")) <= 64
+
+
+def test_graphical_cards_blockquote_balance_and_progress_bars(application):
+    from hydra.core.state_models import User
+    from hydra.services.telegram import guards
+
+    alice = User(
+        email="alice",
+        uuid="uuid-alice-1",
+        traffic_limit_gb=10,
+        traffic_used_bytes=2 * 1024**3,
+        expiry_date="2027-01-15",
+    )
+    state = AppState(users=[alice])
+    application.admin.load_state.return_value = state
+    application.admin.system_overview.return_value = SystemOverview(
+        hostname="hydra-node",
+        public_ip="203.0.113.10",
+        load_averages=(0.25, 0.30, 0.35),
+        memory_total=4 * 1024**3,
+        memory_used=2 * 1024**3,
+        disk_total=20 * 1024**3,
+        disk_used=10 * 1024**3,
+        uptime_seconds=3600,
+    )
+    application.protocols.status.side_effect = None
+    application.protocols.status.return_value = PluginStatus(
+        installed=True,
+        enabled=True,
+        running=True,
+        port=9999,
+    )
+    application.plugin_query.side_effect = None
+    application.plugin_query.return_value = {
+        "now": 1_800_000_000.0,
+        "ban_rows": [],
+        "whitelist": [],
+        "banned": {},
+        "port": 9999,
+        "events": 0,
+        "counters": {"signals": [], "sources": []},
+    }
+
+    home_text = get_home_summary_text(application)
+    sys_text = get_system_info_text(application)
+    hub_text = guards.security_hub_text(application)
+    u_card = user_card_text(application, "uuid-alice-1")
+    with patch("hydra.services.telegram.dashboards._lookup_security_intel", return_value={}):
+        addr_card = guards.address_card_text(application, "198.51.100.10")
+
+    for rendered in (home_text, sys_text, hub_text, u_card, addr_card):
+        assert rendered.count("<blockquote>") >= 1
+        assert rendered.count("<blockquote>") == rendered.count("</blockquote>")
+        assert rendered.count("<b>") == rendered.count("</b>")
+
+    for with_bars in (home_text, sys_text, u_card):
+        assert "▰" in with_bars and "▱" in with_bars
