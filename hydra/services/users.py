@@ -32,6 +32,12 @@ class UserOperations(Protocol):
         *,
         reset: bool = False,
     ) -> None: ...
+    def remove_user_device(
+        self,
+        state: AppState,
+        email: str,
+        device_id: str,
+    ) -> str: ...
     def rotate_user_hydrabox_key(self, state: AppState, email: str) -> None: ...
     def set_user_protocol_enabled(
         self,
@@ -110,6 +116,14 @@ class UserService:
         if user is None:
             raise RuntimeError("user was not found")
         return user
+
+    def remove_device(
+        self,
+        state: AppState,
+        email: str,
+        device_id: str,
+    ) -> str:
+        return self.operations.remove_user_device(state, email, device_id)
 
     def set_protocol_enabled(
         self,

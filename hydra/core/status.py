@@ -22,7 +22,16 @@ def public_user(user: User) -> dict:
         hydrabox_jwe_kid(private_key) if private_key else ""
     )
     devices = payload.pop("devices", {}) or {}
-    payload["devices_registered"] = len(devices)
+    hwid_entries = [
+        (device_id, record)
+        for device_id, record in sorted(
+            devices.items(),
+            key=lambda item: str(item[1].get("last_seen", "")) if isinstance(item[1], dict) else "",
+            reverse=True,
+        )
+        if isinstance(record, dict) and str(record.get("source", "")) != "network-client"
+    ]
+    payload["devices_registered"] = len(hwid_entries)
     # The identifier is a salted hash of what the client reported; a short
     # prefix is enough to recognise a device without publishing the full id.
     payload["devices"] = [
@@ -30,16 +39,14 @@ def public_user(user: User) -> dict:
             "id": str(device_id)[:12],
             "source": str(record.get("source", "")),
             "client": str(record.get("user_agent", "")),
+            "device_os": str(record.get("device_os", "")),
+            "ver_os": str(record.get("ver_os", "")),
+            "device_model": str(record.get("device_model", "")),
             "address": str(record.get("address", "")),
             "first_seen": str(record.get("first_seen", "")),
             "last_seen": str(record.get("last_seen", "")),
         }
-        for device_id, record in sorted(
-            devices.items(),
-            key=lambda item: str(item[1].get("last_seen", "")),
-            reverse=True,
-        )
-        if isinstance(record, dict)
+        for device_id, record in hwid_entries
     ]
     payload["protocols"] = sorted(user.credentials)
     return payload

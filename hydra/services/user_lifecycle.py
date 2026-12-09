@@ -372,6 +372,36 @@ class UserLifecycleOperations:
             restore_state_in_place(state, snapshot)
             raise
 
+    def remove_device(self, state: AppState, email: str, device_id: str) -> str:
+        """Remove one registered HWID device by full ID or unique prefix."""
+        user = find_user(state, email)
+        if not user:
+            raise ValueError(f"User {email} not found")
+        target = str(device_id or "").strip()
+        if not target:
+            raise ValueError("Device ID is required")
+        if target in user.devices:
+            matched_id = target
+        else:
+            matches = [known for known in user.devices if known.startswith(target)]
+            if not matches:
+                raise ValueError(f"Device {target} not found for {email}")
+            if len(matches) > 1:
+                raise ValueError(f"Device prefix {target} matches multiple devices")
+            matched_id = matches[0]
+
+        snapshot = copy.deepcopy(state)
+        user.devices.pop(matched_id, None)
+        state.install.setdefault("_device_binding_removals", {}).setdefault(
+            user.uuid, []
+        ).append(matched_id)
+        try:
+            self.save_state(state)
+        except Exception:
+            restore_state_in_place(state, snapshot)
+            raise
+        return matched_id
+
     def rotate_hydrabox_key(self, state: AppState, email: str) -> None:
         """Atomically replace the private key, invalidating every old link."""
         user = find_user(state, email)

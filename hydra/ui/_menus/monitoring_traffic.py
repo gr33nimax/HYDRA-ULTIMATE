@@ -11,11 +11,11 @@ from hydra.services.active_connections import (
     traffic_daemon_fresh,
 )
 from hydra.services.application import ApplicationService
-from hydra.services.device_sessions import user_sessions
 from hydra.services.managed_nodes.accounting import (
     local_traffic_for_user_readonly,
     total_remote_traffic,
 )
+from hydra.services.subscriptions.devices import device_title, user_hwid_devices
 from hydra.services.traffic_history import query_period_traffic
 from hydra.services.user_access import access_status
 from hydra.ui._menus.device_formatting import address_label
@@ -33,6 +33,7 @@ from hydra.ui._menus.monitoring_support import (
     _status_text,
 )
 from hydra.ui._menus.users import _select_user, _show_user_detail
+from hydra.ui._menus.users_links import open_device_menu
 from hydra.ui.protocol_ui import protocol_label
 from hydra.ui.tui import (
     BOLD,
@@ -58,76 +59,78 @@ from hydra.ui.tui import (
 
 @dataclass(frozen=True)
 class DeviceSummary:
-    """Aggregated device counters across every user."""
+    """Aggregated HWID device counters across every user."""
 
-    online_devices: int = 0
-    online_users: int = 0
-    over_limit_users: int = 0
-    registered_devices: int = 0
+    bound_devices: int = 0
+    users_with_devices: int = 0
+    limited_users: int = 0
+    at_limit_users: int = 0
 
     @property
     def headline(self) -> str:
         """Return the one-line summary shown on the monitoring overview."""
-        if not self.online_devices:
-            return f"{DIM}никто не подключён{NC}"
+        if not self.bound_devices and not self.limited_users:
+            return f"{DIM}привязок пока нет{NC}"
         text = (
-            f"{CYAN}{self.online_devices}{NC} у "
-            f"{self.online_users} польз."
+            f"{CYAN}{self.bound_devices}{NC} привяз. у "
+            f"{self.users_with_devices} польз."
         )
-        if self.over_limit_users:
-            text += f"  │  {RED}{self.over_limit_users} сверх лимита{NC}"
+        if self.at_limit_users:
+            text += f"  │  {YELLOW}{self.at_limit_users} у лимита{NC}"
         return text
 
 
 def summarize(state: AppState) -> DeviceSummary:
-    """Count online devices, users behind them and limit violations."""
-    online = 0
-    users_online = 0
-    over_limit = 0
+    """Count HWID-bound devices, users with bindings, and users at limit."""
+    bound = 0
+    users_with = 0
+    limited = 0
+    at_limit = 0
     for user in state.users:
-        sessions = [
-            session
-            for session in user_sessions(state, user.email)
-            if session.connections
-        ]
-        if not sessions:
-            continue
-        users_online += 1
-        online += len(sessions)
-        if any(not session.allowed for session in sessions):
-            over_limit += 1
+        devices = user_hwid_devices(user)
+        limit = int(getattr(user, "device_limit", 0) or 0)
+        if limit > 0:
+            limited += 1
+        if devices:
+            users_with += 1
+            bound += len(devices)
+        if limit > 0 and len(devices) >= limit:
+            at_limit += 1
     return DeviceSummary(
-        online_devices=online,
-        online_users=users_online,
-        over_limit_users=over_limit,
-        registered_devices=sum(len(user.devices) for user in state.users),
+        bound_devices=bound,
+        users_with_devices=users_with,
+        limited_users=limited,
+        at_limit_users=at_limit,
     )
 
 
 def _user_lines(state: AppState, user) -> list[str]:
-    sessions = user_sessions(state, user.email)
-    active = [session for session in sessions if session.connections]
-    if not active and not user.devices:
+    del state
+    devices = user_hwid_devices(user)
+    limit = int(getattr(user, "device_limit", 0) or 0)
+    if not devices and not limit:
         return []
-    limit = (
-        f"{user.device_limit} одновр."
-        if user.device_limit
-        else "без лимита"
-    )
-    marker = f"{GREEN}●{NC}" if active else f"{DIM}○{NC}"
+    limit_text = f"{len(devices)} / {limit} HWID" if limit else f"{len(devices)} / без лимита"
+    at_limit = limit > 0 and len(devices) >= limit
+    marker = f"{YELLOW}●{NC}" if at_limit else (f"{GREEN}●{NC}" if devices else f"{DIM}○{NC}")
+    badge = f"  {YELLOW}лимит достигнут{NC}" if at_limit else ""
     lines = [
-        f"  {marker} {BOLD}{user.email[:28]:<28}{NC} "
-        f"{len(active)} онлайн · {len(user.devices)} известно · {limit}",
+        f"  {marker} {BOLD}{user.email[:28]:<28}{NC} {limit_text}{badge}",
     ]
-    for session in active[:4]:
-        flag = "" if session.allowed else f"  {RED}сверх лимита{NC}"
+    ordered = sorted(
+        devices.items(),
+        key=lambda item: str(item[1].get("last_seen", "")),
+        reverse=True,
+    )
+    for device_id, record in ordered[:4]:
+        name = device_title(record)[:26]
+        seen = str(record.get("last_seen", ""))[:10] or "—"
+        addr = address_label(str(record.get("address", "")))
         lines.append(
-            f"      {address_label(session.address):<30} "
-            f"{session.connections} соед.  "
-            f"{_bytes_auto(session.bytes_total)}{flag}",
+            f"      {CYAN}{device_id[:10]}{NC}  {name:<26}  {DIM}{seen}  {addr[:18]}{NC}",
         )
-    if len(active) > 4:
-        lines.append(f"      {DIM}… ещё {len(active) - 4}{NC}")
+    if len(ordered) > 4:
+        lines.append(f"      {DIM}… ещё {len(ordered) - 4}{NC}")
     return lines
 
 
@@ -135,44 +138,53 @@ def _show_devices(
     state: AppState,
     app: ApplicationService | None = None,
 ) -> None:
-    """Show which devices are connected right now, user by user."""
+    """Show HWID device bindings across users and allow jumping into management."""
     app = _application(app)
-    clear()
-    state = app.admin.load_state()
-    summary = summarize(state)
-    lines = [
-        f"  📱 {BOLD}Онлайн-устройств:{NC} {summary.headline}",
-        f"  🗂  {BOLD}Известно устройств:{NC} {summary.registered_devices} "
-        f"{DIM}(по запросам подписки){NC}",
-        "",
-        f"{BOLD}{WHITE}Пользователи:{NC}",
-    ]
-    reported = [
-        line
-        for user in sorted(state.users, key=lambda item: item.email)
-        for line in _user_lines(state, user)
-    ]
-    lines.extend(reported or [f"  {DIM}нет данных об устройствах{NC}"])
-    if summary.over_limit_users:
+    while True:
+        clear()
+        state = app.admin.load_state()
+        summary = summarize(state)
+        lines = [
+            f"  📱 {BOLD}HWID-устройства:{NC} {summary.headline}",
+            f"  🔒 {BOLD}Пользователей с лимитом:{NC} {summary.limited_users} "
+            f"{DIM}(проверка X-HWID при подписке){NC}",
+            "",
+            f"{BOLD}{WHITE}Пользователи:{NC}",
+        ]
+        reported = [
+            line
+            for user in sorted(state.users, key=lambda item: item.email)
+            for line in _user_lines(state, user)
+        ]
+        lines.extend(reported or [f"  {DIM}нет привязанных HWID-устройств{NC}"])
         lines.extend(
             [
                 "",
-                f"  {YELLOW}Устройство сверх лимита отключается автоматически;{NC}",
-                f"  {YELLOW}приоритет у тех, кто подключился раньше.{NC}",
+                f"  {DIM}Привязка работает по заголовкам X-HWID / X-Hydra-HWID при{NC}",
+                f"  {DIM}получении подписки (Happ, v2RayTun, Streisand, HydraBox).{NC}",
             ],
         )
-    lines.extend(
-        [
-            "",
-            f"  {DIM}Устройство на канале данных — это адрес источника."
-            f" HWID известен{NC}",
-            f"  {DIM}только по запросам подписки и виден в карточке"
-            f" пользователя.{NC}",
-        ],
-    )
-    panel("📱  УСТРОЙСТВА И СЕССИИ", lines)
-    print()
-    prompt("Нажмите Enter")
+        panel("📱  УСТРОЙСТВА (HWID)", lines)
+        print()
+        choice = menu(
+            [
+                ("U", "🔧 Управление у пользователя", "Лимит и отвязка HWID-устройств"),
+                ("R", "🔄 Обновить", ""),
+                ("0", "↩ Назад", ""),
+            ],
+            "УСТРОЙСТВА (HWID)",
+        )
+        upper = choice.upper()
+        if upper == "0":
+            return
+        if upper == "U":
+            selected = _select_user(
+                state,
+                "Выберите пользователя для управления HWID",
+                app,
+            )
+            if selected is not None:
+                open_device_menu(state, selected, app)
 
 
 def _collect_connections(

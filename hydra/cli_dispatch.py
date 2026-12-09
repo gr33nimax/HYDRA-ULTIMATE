@@ -199,6 +199,18 @@ def _user_command(
             reset=args.reset,
         )
         return {"ok": True, "user": public_user(user)}
+    if action == "remove-device":
+        removed_id = app.remove_user_device(
+            state,
+            args.email,
+            args.device_id,
+        )
+        user = app.users.get(state, args.email)
+        return {
+            "ok": True,
+            "removed_device": removed_id[:12],
+            "user": public_user(user) if user else {"email": args.email},
+        }
     if action == "rotate-hydrabox-key":
         user = app.rotate_user_hydrabox_key(state, args.email)
         return {"ok": True, "user": public_user(user)}

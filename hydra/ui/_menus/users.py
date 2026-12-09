@@ -19,6 +19,7 @@ from hydra.services.managed_nodes.accounting import (
     local_traffic_for_user_readonly,
     remote_traffic_for_user,
 )
+from hydra.services.subscriptions.devices import user_hwid_devices
 from hydra.services.user_access import (
     access_status as get_user_access_status,
     entitlement_status as get_user_entitlement_status,
@@ -130,8 +131,8 @@ def detail_menu_choices(
         ),
         (
             "8",
-            "📱 Устройства",
-            "Кто подключался, лимит одновременных устройств",
+            "📱 Устройства (HWID)",
+            "Привязанные HWID-устройства и лимит по подписке",
         ),
         (
             "9",
@@ -630,9 +631,12 @@ def _user_detail_menu(
                 kv("Действует до:", expiry),
                 kv("Создан:", user.created_at[:10] if user.created_at else "—"),
                 kv(
-                    "Устройства:",
-                    f"{len(user.devices)} зарегистрировано / "
-                    + (f"{user.device_limit} одновременно" if user.device_limit else "без ограничения"),
+                    "HWID-устройства:",
+                    (
+                        f"{len(user_hwid_devices(user))} / {user.device_limit}"
+                        if user.device_limit
+                        else f"{len(user_hwid_devices(user))} (без лимита)"
+                    ),
                 ),
             ],
         )

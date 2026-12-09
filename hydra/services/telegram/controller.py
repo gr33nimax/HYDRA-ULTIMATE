@@ -853,6 +853,16 @@ class AdminBot:
             ok, msg = await asyncio.to_thread(users.toggle_user_protocol, self.application, key, val)
             await self._render(update, users.render_user_protocols, self.application, key, page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
             return
+        if kind == "dr":
+            await self._ack_callback(update)
+            ok, msg = await asyncio.to_thread(users.remove_user_device, self.application, key, val)
+            await self._render(update, users.render_user_devices, self.application, key, page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
+            return
+        if kind == "dx":
+            await self._ack_callback(update)
+            ok, msg = await asyncio.to_thread(users.reset_user_devices, self.application, key)
+            await self._render(update, users.render_user_devices, self.application, key, page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
+            return
         fn_map = {
             "l": users.set_user_limit,
             "e": users.set_user_expiry,

@@ -334,6 +334,14 @@ class OrchestrationService:
             reset=reset,
         )
 
+    def remove_user_device(
+        self,
+        state: AppState,
+        email: str,
+        device_id: str,
+    ) -> str:
+        return self._user_lifecycle().remove_device(state, email, device_id)
+
     def rotate_user_hydrabox_key(
         self,
         state: AppState,

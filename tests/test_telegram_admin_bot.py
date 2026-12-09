@@ -1004,10 +1004,16 @@ def test_full_user_lifecycle_crud_settings_and_search(application):
     asyncio.run(bot.handle_message(_msg_update("2028-05-01"), ctx))
     assert alice.expiry_date == "2028-05-01T23:59:59Z"
 
-    # Devices pending input
+    # Devices view, pending input, single device deletion, and reset
+    alice.devices = {"aabbccddeeff1122": {"source": "x-hwid", "device_model": "iPhone 15"}}
     asyncio.run(bot.handle_callback(_cb_update("uact:devs:1:uuid-alice-1234"), ctx))
+    assert "привязано: <b>1</b>" in bot._show.await_args.args[1]
     asyncio.run(bot.handle_message(_msg_update("3"), ctx))
     assert call("set_device_limit", state, "alice", limit=3) in application.user_result.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("us:dr:aabbccddeeff:1:uuid-alice-1234"), ctx))
+    assert call("remove_device", state, "alice", device_id="aabbccddeeff") in application.user_result.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("us:dx:all:1:uuid-alice-1234"), ctx))
+    assert call("set_device_limit", state, "alice", limit=alice.device_limit, reset=True) in application.user_result.call_args_list
 
     # Protocol toggle
     asyncio.run(bot.handle_callback(_cb_update("us:p:naive:1:uuid-alice-1234"), ctx))

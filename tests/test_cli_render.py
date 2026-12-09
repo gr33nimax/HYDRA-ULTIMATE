@@ -28,6 +28,7 @@ PUBLIC_COMMAND_IDS = {
     "user.ensure-default",
     "user.rename",
     "user.set-device-limit",
+    "user.remove-device",
     "user.rotate-hydrabox-key",
     "user.block",
     "user.unblock",

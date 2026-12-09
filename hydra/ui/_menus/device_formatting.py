@@ -1,11 +1,20 @@
-"""Shared presentation helpers for registered and live devices."""
+"""Shared presentation helpers for registered HWID devices."""
 from __future__ import annotations
 
-from hydra.services.subscriptions.devices import NETWORK_SOURCE
+from hydra.services.subscriptions.devices import NETWORK_SOURCE, device_title
 
 
 ADDRESS_WIDTH = 30
 _LOOPBACK = frozenset(("127.0.0.1", "::1", "::ffff:127.0.0.1"))
+_SOURCE_LABELS = {
+    "x-hydra-hwid": "HydraBox HWID",
+    "x-hwid": "X-HWID",
+    "x-device-id": "X-Device-ID",
+    "x-client-id": "X-Client-ID",
+    "x-installation-id": "X-Installation-ID",
+    "hwid": "HWID (query)",
+    "device_id": "device_id (query)",
+}
 
 
 def address_label(address: str) -> str:
@@ -20,16 +29,15 @@ def address_label(address: str) -> str:
 
 
 def source_label(source: str, user_agent: str = "") -> str:
-    """Describe the quality of a subscription device identifier."""
-    if not source:
+    """Describe the HWID source of a registered device."""
+    del user_agent
+    normalized = str(source or "").strip().lower()
+    if not normalized:
         return "неизвестно"
-    if source == NETWORK_SOURCE:
-        return (
-            "по клиенту (без HWID)"
-            if user_agent.strip()
-            else "по адресу (без HWID)"
-        )
-    return source
+    if normalized == NETWORK_SOURCE:
+        return "устаревшая (без HWID)"
+    return _SOURCE_LABELS.get(normalized, source)
 
 
-__all__ = ["address_label", "source_label"]
+__all__ = ["address_label", "device_title", "source_label"]
+

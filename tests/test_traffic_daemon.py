@@ -680,7 +680,6 @@ def test_run_daemon_throttles_idle_state_writes():
          patch("hydra.services.traffic_daemon._fetch_connections", return_value=[]), \
          patch("hydra.services.traffic_daemon.collect_traffic_evidence", return_value=TrafficEvidence()), \
          patch("hydra.services.traffic_daemon.apply_connection_snapshot", return_value=False), \
-         patch("hydra.services.traffic_daemon._enforce_device_limits"), \
          patch("hydra.services.traffic_daemon._log_summary"), \
          patch.object(traffic_daemon.time, "monotonic", side_effect=lambda: next(mono_times, 200.0)), \
          patch.object(traffic_daemon.time, "sleep", side_effect=fake_sleep):

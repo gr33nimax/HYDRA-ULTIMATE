@@ -13,6 +13,7 @@ import json
 import os
 import shutil
 import threading
+from collections.abc import Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
@@ -230,6 +231,7 @@ def merge_runtime_state(
     state: AppState,
     latest: AppState,
     device_resets: set[str],
+    device_removals: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Keep runtime accounting owned by background writers.
 
@@ -263,7 +265,11 @@ def merge_runtime_state(
         # TUI process still holds an older copy of AppState. Never erase
         # those bindings during an unrelated settings save.
         if user.uuid not in device_resets:
-            user.devices = {**current.devices, **user.devices}
+            removed_ids = set((device_removals or {}).get(user.uuid, ()))
+            merged_devices = {**current.devices, **user.devices}
+            for dev_id in removed_ids:
+                merged_devices.pop(dev_id, None)
+            user.devices = merged_devices
         protocols = set(user.credentials) | set(current.credentials)
         for protocol in protocols:
             current_stats = current.credentials.get(protocol, {})
@@ -559,10 +565,12 @@ def save_state(state: AppState) -> None:
     """Сохраняет состояние в state.json (атомарно через temp-файл)."""
     with _state_lock():
         device_resets = set(state.install.pop("_device_binding_resets", []))
+        raw_removals = state.install.pop("_device_binding_removals", {})
+        device_removals = raw_removals if isinstance(raw_removals, Mapping) else {}
         latest = None
         if STATE_FILE.exists():
             latest = _load_state_unlocked()
-            _merge_runtime_state(state, latest, device_resets)
+            _merge_runtime_state(state, latest, device_resets, device_removals)
         _save_state_unlocked(state, current=latest)
 
 
@@ -576,9 +584,11 @@ def restore_desired_state(snapshot: AppState) -> AppState:
     with _state_lock():
         restored = copy.deepcopy(snapshot)
         device_resets = set(restored.install.pop("_device_binding_resets", []))
+        raw_removals = restored.install.pop("_device_binding_removals", {})
+        device_removals = raw_removals if isinstance(raw_removals, Mapping) else {}
         latest = _load_state_unlocked() if STATE_FILE.exists() else None
         if latest is not None:
-            _merge_runtime_state(restored, latest, device_resets)
+            _merge_runtime_state(restored, latest, device_resets, device_removals)
             restored.revision = latest.revision
         _save_state_unlocked(restored, current=latest)
         return restored

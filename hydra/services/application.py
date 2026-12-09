@@ -427,6 +427,9 @@ class ApplicationService:
     def set_user_device_limit(self, state: AppState, email: str, limit: int, *, reset: bool = False) -> User:
         return self.users.set_device_limit(state, email, limit, reset=reset)
 
+    def remove_user_device(self, state: AppState, email: str, device_id: str) -> str:
+        return self.users.remove_device(state, email, device_id)
+
     def rotate_user_hydrabox_key(self, state: AppState, email: str) -> User:
         return self.users.rotate_hydrabox_key(state, email)
 
@@ -440,6 +443,7 @@ class ApplicationService:
         new_email: str | None = None,
         limit: int | None = None,
         reset: bool = False,
+        device_id: str | None = None,
         protocol: str | None = None,
         enabled: bool | None = None,
     ) -> ServiceResult:
@@ -457,6 +461,10 @@ class ApplicationService:
                 if limit is None:
                     raise ValueError("limit is required")
                 return ServiceResult(True, value=self.set_user_device_limit(state, email, limit, reset=reset))
+            if operation == "remove_device":
+                if device_id is None:
+                    raise ValueError("device_id is required")
+                return ServiceResult(True, value=self.remove_user_device(state, email, device_id))
             if operation == "rotate_hydrabox_key":
                 return ServiceResult(True, value=self.rotate_user_hydrabox_key(state, email))
             if operation == "set_protocol_enabled":

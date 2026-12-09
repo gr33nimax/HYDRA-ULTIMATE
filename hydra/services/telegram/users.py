@@ -15,6 +15,7 @@ from hydra.core.state_models import (
     supports_personal_protocol_access,
 )
 from hydra.services.application import ApplicationService
+from hydra.services.subscriptions.devices import device_title, user_hwid_devices
 from hydra.services.subscriptions.metadata import (
     get_subscription_url,
     get_subscription_urls,
@@ -247,13 +248,13 @@ def user_card_text(app: ApplicationService, key: str) -> str:
     else:
         traffic_line = f"{format_bytes(used_bytes)} / безлимит"
 
-    devices = getattr(user, "devices", {}) or {}
+    devices = user_hwid_devices(user)
     dev_limit = int(getattr(user, "device_limit", 0) or 0)
     dev_str = f"{len(devices)} / {dev_limit}" if dev_limit > 0 else f"{len(devices)} / безлимит"
     card_lines = [
         f"📊 <b>Трафик:</b> {traffic_line}",
         f"📅 <b>Срок:</b> {_format_expiry(getattr(user, 'expiry_date', ''))}",
-        f"📱 <b>Устройства:</b> {dev_str}",
+        f"📱 <b>HWID-устройства:</b> {dev_str}",
     ]
     disabled = list(getattr(user, "disabled_protocols", []) or [])
     if disabled:
@@ -459,32 +460,45 @@ def render_user_expiry(app: ApplicationService, key: str, page: int = 1) -> tupl
 def render_user_devices(app: ApplicationService, key: str, page: int = 1) -> tuple[str, InlineKeyboardMarkup]:
     _, user = find_user_by_key(app, key)
     if user is None:
-        return "📱 <b>Устройства</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
-    devices = getattr(user, "devices", {}) or {}
+        return "📱 <b>HWID-устройства</b>\n\n<i>Не найден</i>", InlineKeyboardMarkup(navigation_rows("users"))
+    devices = user_hwid_devices(user)
+    ordered = sorted(
+        devices.items(),
+        key=lambda item: str(item[1].get("last_seen", "")),
+        reverse=True,
+    )
     limit = int(getattr(user, "device_limit", 0) or 0)
     limit_str = str(limit) if limit > 0 else "безлимит"
-    card_lines = [f"Лимит: <b>{limit_str}</b> · подключено: <b>{len(devices)}</b>"]
-    if devices:
-        for dev_id, meta in list(devices.items())[:8]:
-            info = meta if isinstance(meta, dict) else {}
-            addr = str(info.get("address") or dev_id)[:32]
-            ua = str(info.get("user_agent") or info.get("source") or "—")[:24]
-            card_lines.append(f"• <code>{html.escape(addr)}</code> ({html.escape(ua)})")
+    card_lines = [f"Лимит HWID: <b>{limit_str}</b> · привязано: <b>{len(ordered)}</b>"]
+    remove_buttons: list[InlineKeyboardButton] = []
+    for idx, (dev_id, meta) in enumerate(ordered[:8], 1):
+        name = device_title(meta)[:28]
+        seen = str(meta.get("last_seen", ""))[:10] or "—"
+        card_lines.append(f"{idx}. <code>{html.escape(dev_id[:8])}</code> · {html.escape(name)} ({html.escape(seen)})")
+        if idx <= 6:
+            remove_buttons.append(
+                InlineKeyboardButton(
+                    f"🗑 {idx}. {name[:14]}",
+                    callback_data=navigation.user_set_callback("dr", dev_id[:12], key, page),
+                ),
+            )
     card_lines.append("Отправьте лимит числом (0 — безлимит) или выберите вариант.")
-    text = f"📱 <b>{html.escape(str(user.email))} › Устройства</b>\n\n{navigation.card(card_lines)}"
+    text = f"📱 <b>{html.escape(str(user.email))} › HWID-устройства</b>\n\n{navigation.card(card_lines)}"
     presets = [
         InlineKeyboardButton("♾️ Безлимит", callback_data=navigation.user_set_callback("d", "0", key, page)),
         InlineKeyboardButton("📱 1", callback_data=navigation.user_set_callback("d", "1", key, page)),
         InlineKeyboardButton("📱 3", callback_data=navigation.user_set_callback("d", "3", key, page)),
         InlineKeyboardButton("📱 5", callback_data=navigation.user_set_callback("d", "5", key, page)),
     ]
-    markup = InlineKeyboardMarkup(
-        [
-            *two_column_buttons(presets),
-            [InlineKeyboardButton("✖️ Отмена", callback_data=navigation.user_callback(key, page))],
-        ],
-    )
-    return text, markup
+    rows = [*two_column_buttons(presets)]
+    if remove_buttons:
+        rows.extend(two_column_buttons(remove_buttons))
+    if ordered:
+        rows.append([
+            InlineKeyboardButton("♻️ Сбросить все", callback_data=navigation.user_set_callback("dx", "all", key, page)),
+        ])
+    rows.append([InlineKeyboardButton("✖️ Отмена", callback_data=navigation.user_callback(key, page))])
+    return text, InlineKeyboardMarkup(rows)
 
 
 def render_user_protocols(app: ApplicationService, key: str, page: int = 1) -> tuple[str, InlineKeyboardMarkup]:
@@ -688,7 +702,28 @@ def set_user_device_limit(app: ApplicationService, key: str, raw_value: str) -> 
     if not getattr(result, "ok", False):
         return False, "Не удалось обновить лимит устройств"
     label = str(limit) if limit > 0 else "безлимит"
-    return True, f"Устройства: {label}"
+    return True, f"HWID-лимит: {label}"
+
+
+def remove_user_device(app: ApplicationService, key: str, device_id: str) -> tuple[bool, str]:
+    state, user = find_user_by_key(app, key)
+    if user is None:
+        return False, "Не найден"
+    result = app.user_result("remove_device", state, user.email, device_id=device_id)
+    if not getattr(result, "ok", False):
+        return False, "Не удалось удалить устройство"
+    return True, f"Устройство {str(device_id)[:8]} отвязано"
+
+
+def reset_user_devices(app: ApplicationService, key: str) -> tuple[bool, str]:
+    state, user = find_user_by_key(app, key)
+    if user is None:
+        return False, "Не найден"
+    limit = int(getattr(user, "device_limit", 0) or 0)
+    result = app.user_result("set_device_limit", state, user.email, limit=limit, reset=True)
+    if not getattr(result, "ok", False):
+        return False, "Не удалось сбросить устройства"
+    return True, "Все HWID-привязки сброшены"
 
 
 def toggle_user_protocol(
@@ -728,11 +763,13 @@ __all__ = [
     "delete_user",
     "find_user_by_key",
     "find_users_by_query",
+    "remove_user_device",
     "rename_user",
     "render_user_devices",
     "render_user_expiry",
     "render_user_limit",
     "render_user_protocols",
+    "reset_user_devices",
     "reset_user_traffic",
     "rotate_user_jwe",
     "set_user_device_limit",

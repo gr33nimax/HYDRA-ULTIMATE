@@ -3,17 +3,17 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 
-from hydra.core.state_models import AppState, User
+from hydra.core.state_models import AppState, User, find_user
 from hydra.plugins.base import PluginCategory
 from hydra.services.application import ApplicationService
-from hydra.services.device_sessions import user_sessions
+from hydra.services.subscriptions.devices import user_hwid_devices
 from hydra.services.subscriptions.links import tag_client_link
 from hydra.services.subscriptions.metadata import get_subscription_urls
 from hydra.services.subscriptions.node_exports import node_profiles_for_user
 from hydra.services.user_access import access_status as get_user_access_status
-from hydra.ui._menus.device_formatting import address_label, source_label
+from hydra.ui._menus.device_formatting import address_label, device_title, source_label
 from hydra.ui.protocol_ui import protocol_label
 from hydra.ui.tui import (
     BOLD,
@@ -24,8 +24,6 @@ from hydra.ui.tui import (
     PANEL_W,
     RED,
     WHITE,
-    YELLOW,
-    _bytes_auto,
     clear,
     confirm,
     error,
@@ -338,21 +336,6 @@ def _user_configs(
     _clear_artifact_history()
 
 
-def _ago(moment: float) -> str:
-    """Render how long ago something happened, in words."""
-    if moment <= 0:
-        return "—"
-    seconds = max(0, int(datetime.now(timezone.utc).timestamp() - moment))
-    if seconds < 60:
-        return "только что"
-    if seconds < 3600:
-        return f"{seconds // 60} мин. назад"
-    if seconds < 86400:
-        return f"{seconds // 3600} ч. назад"
-    days = seconds // 86400
-    return f"{days} дн. назад" if days < 100 else "давно"
-
-
 def _timestamp(value: str) -> str:
     """Render a stored ISO timestamp compactly, leaving junk untouched."""
     try:
@@ -361,60 +344,58 @@ def _timestamp(value: str) -> str:
         return value[:16] if value else "—"
 
 
-def device_lines(state: AppState, user: User) -> list[str]:
-    """Build the device report shown in the user's device screen."""
-    limit = user.device_limit
-    lines = [
-        f"  {DIM}Лимит:{NC} "
-        + (
-            f"{BOLD}{limit}{NC} одновременно подключённых устройств"
-            if limit
-            else f"{BOLD}без ограничения{NC}"
-        ),
-        "",
-        f"{BOLD}{WHITE}Зарегистрированные (по запросам подписки):{NC}",
-    ]
-    if not user.devices:
-        lines.append(f"  {DIM}подписку ещё не запрашивали{NC}")
-    for device_id, record in sorted(
-        user.devices.items(),
+def _sorted_hwid_devices(user: User) -> list[tuple[str, dict]]:
+    return sorted(
+        user_hwid_devices(user).items(),
         key=lambda item: str(item[1].get("last_seen", "")),
         reverse=True,
-    ):
-        client = str(record.get("user_agent", "")).strip() or "клиент не назвался"
-        lines.append(
-            f"  {CYAN}{device_id[:12]}{NC}  {client[:24]:<24} "
-            f"{_timestamp(str(record.get('last_seen', '')))}",
-        )
-        lines.append(
-            f"  {DIM}    {source_label(str(record.get('source', '')), client)[:22]} · "
-            f"{address_label(str(record.get('address', '')))} · с "
-            f"{_timestamp(str(record.get('first_seen', '')))}{NC}",
-        )
+    )
 
-    sessions = user_sessions(state, user.email)
-    lines.extend(["", f"{BOLD}{WHITE}Подключены сейчас:{NC}"])
-    if not sessions:
-        lines.append(f"  {DIM}активных подключений нет{NC}")
-    for session in sessions:
-        marker = f"{GREEN}●{NC}" if session.connections else f"{DIM}○{NC}"
-        state_text = (
-            f"{RED}сверх лимита{NC}"
-            if not session.allowed
-            else f"{session.connections} соед."
-        )
+
+def device_lines(state: AppState, user: User) -> list[str]:
+    """Build the HWID device report shown in the user's device screen."""
+    del state
+    limit = int(getattr(user, "device_limit", 0) or 0)
+    entries = _sorted_hwid_devices(user)
+    lines = [
+        f"  {DIM}Лимит HWID:{NC} "
+        + (
+            f"{BOLD}{len(entries)} / {limit}{NC} устр. (по подписке)"
+            if limit
+            else f"{BOLD}выключен{NC} (привязано: {len(entries)})"
+        ),
+    ]
+    if limit:
         lines.append(
-            f"  {marker} {address_label(session.address)[:24]:<24} {state_text:<18} "
-            f"{_bytes_auto(session.bytes_total):>9}  {_ago(session.last_seen)}",
+            f"  {DIM}Клиенты без заголовка X-HWID при обновлении подписки отклоняются.{NC}",
         )
-    if any(not session.allowed for session in sessions):
-        lines.extend(
-            [
-                "",
-                f"  {YELLOW}Подключения сверх лимита закрываются автоматически;{NC}",
-                f"  {YELLOW}первыми остаются устройства, подключившиеся раньше.{NC}",
-            ],
+    lines.extend(["", f"{BOLD}{WHITE}Привязанные устройства:{NC}"])
+    if not entries:
+        lines.append(f"  {DIM}HWID-устройств пока нет{NC}")
+    name_width = min(34, max(16, PANEL_W - 36))
+    meta_budget = max(24, PANEL_W - 26)
+    for index, (device_id, record) in enumerate(entries, 1):
+        name = device_title(record)
+        if len(name) > name_width:
+            name = name[: name_width - 1] + "…"
+        lines.append(
+            f"  {DIM}{index:>2}.{NC} {BOLD}{name:<{name_width}}{NC}  "
+            f"{CYAN}{device_id[:12]}{NC}  {_timestamp(str(record.get('last_seen', '')))}",
         )
+        client = str(record.get("user_agent", "")).strip()
+        src = source_label(str(record.get("source", "")), client)
+        addr = address_label(str(record.get("address", "")))
+        first = _timestamp(str(record.get("first_seen", "")))
+        parts = [src]
+        if client and client != name:
+            parts.append(client[:14])
+        parts.append(addr)
+        meta_line = " · ".join(parts)
+        if len(meta_line) > meta_budget and len(parts) == 3:
+            meta_line = f"{src} · {addr}"
+        if len(meta_line) > meta_budget:
+            meta_line = meta_line[: meta_budget - 1] + "…"
+        lines.append(f"      {DIM}{meta_line} · с {first}{NC}")
     return lines
 
 
@@ -424,7 +405,7 @@ def _change_limit(
     app: ApplicationService,
 ) -> None:
     raw_limit = prompt(
-        "Максимум одновременных устройств (0 = без ограничений)",
+        "Лимит HWID-устройств по подписке (0 = выключить)",
         default=str(user.device_limit),
     )
     try:
@@ -439,11 +420,47 @@ def _change_limit(
         app.set_user_device_limit(state, user.email, limit, reset=False)
         user.device_limit = limit
         success(
-            "Лимит устройств: "
-            + (str(limit) if limit else "без ограничений"),
+            "Лимит HWID-устройств: "
+            + (str(limit) if limit else "выключен (без лимита)"),
         )
     except Exception as exc:
         error(f"Не удалось обновить лимит устройств: {exc}")
+    prompt("Нажмите Enter")
+
+
+def _remove_one_device(
+    state: AppState,
+    user: User,
+    app: ApplicationService,
+) -> None:
+    entries = _sorted_hwid_devices(user)
+    if not entries:
+        warn("У пользователя нет привязанных HWID-устройств.")
+        prompt("Нажмите Enter")
+        return
+    raw_index = prompt(
+        f"Номер устройства для удаления (1-{len(entries)})",
+    ).strip()
+    if not raw_index:
+        return
+    try:
+        index = int(raw_index)
+        if not 1 <= index <= len(entries):
+            raise ValueError
+    except ValueError:
+        error("Введите корректный номер устройства из списка.")
+        prompt("Нажмите Enter")
+        return
+    device_id, record = entries[index - 1]
+    label = f"{device_title(record)} [{device_id[:12]}]"
+    if not confirm(f"Удалить устройство {label}?", default=False):
+        return
+    try:
+        app.remove_user_device(state, user.email, device_id)
+        user.devices.pop(device_id, None)
+        success(f"Устройство {device_id[:12]} отвязано; слот освобождён.")
+    except Exception as exc:
+        error(f"Не удалось удалить устройство: {exc}")
     prompt("Нажмите Enter")
 
 
@@ -452,7 +469,7 @@ def _reset_devices(
     user: User,
     app: ApplicationService,
 ) -> None:
-    if not confirm("Сбросить зарегистрированные устройства?", default=False):
+    if not confirm("Отвязать все HWID-устройства пользователя?", default=False):
         return
     try:
         app.set_user_device_limit(
@@ -462,7 +479,7 @@ def _reset_devices(
             reset=True,
         )
         user.devices.clear()
-        success("Привязки сброшены; следующие запросы подписки создадут их заново")
+        success("Все привязки HWID сброшены; слоты свободны.")
     except Exception as exc:
         error(f"Не удалось сбросить привязки устройств: {exc}")
     prompt("Нажмите Enter")
@@ -473,15 +490,27 @@ def open_device_menu(
     user: User,
     app: ApplicationService,
 ) -> None:
-    """Show what connected and let the operator change the device limit."""
+    """Show bound HWID devices and let the operator manage limits and slots."""
     while True:
+        try:
+            loaded = app.admin.load_state()
+        except Exception:
+            loaded = None
+        if isinstance(loaded, AppState):
+            state = loaded
+            refreshed = find_user(state, user.email)
+            if refreshed is not None:
+                user = refreshed
+
         clear()
-        panel(f"📱  УСТРОЙСТВА: {user.email}", device_lines(state, user))
+        panel(f"📱  HWID-УСТРОЙСТВА: {user.email}", device_lines(state, user))
         print()
         choice = menu(
             [
-                ("1", "Изменить лимит", "Сколько устройств может быть онлайн"),
-                ("2", "Сбросить привязки", "Забыть зарегистрированные устройства"),
+                ("1", "Изменить лимит HWID", "Сколько устройств могут получать подписку (0 = без лимита)"),
+                ("2", "Удалить устройство", "Освободить один слот по номеру"),
+                ("3", "Сбросить все привязки", "Отвязать все устройства пользователя"),
+                ("R", "🔄 Обновить", ""),
                 ("0", "↩ Назад", ""),
             ],
             f"УСТРОЙСТВА {user.email}",
@@ -491,6 +520,8 @@ def open_device_menu(
         if choice == "1":
             _change_limit(state, user, app)
         elif choice == "2":
+            _remove_one_device(state, user, app)
+        elif choice == "3":
             _reset_devices(state, user, app)
 
 

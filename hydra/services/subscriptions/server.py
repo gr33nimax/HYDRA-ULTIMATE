@@ -22,6 +22,7 @@ from hydra.services.subscriptions.client_configs import (
 from hydra.services.subscriptions.listener import _ProxyTLSHTTPServer
 from hydra.services.subscriptions.devices import (
     HWID_HEADERS,
+    HWID_META_HEADERS,
     hydrabox_client_fingerprint,
     register_subscription_device,
     subscription_fingerprint,
@@ -53,8 +54,12 @@ class HeaderReader(Protocol):
 
 
 def _fingerprint_headers(headers: HeaderReader) -> dict[str, str]:
-    """Project only identity headers into the transport-neutral contract."""
-    return {name: str(headers.get(name) or "") for name in ("User-Agent", *HWID_HEADERS)}
+    """Project User-Agent, HWID, and OS/model headers case-insensitively."""
+    wanted = ("User-Agent", *HWID_HEADERS, *HWID_META_HEADERS)
+    if hasattr(headers, "items"):
+        lower_map = {str(key).lower(): str(val or "") for key, val in headers.items()}
+        return {name: lower_map.get(name.lower(), "") for name in wanted}
+    return {name: str(headers.get(name) or "") for name in wanted}
 
 
 class SubscriptionHandler(BaseHTTPRequestHandler):
@@ -80,6 +85,11 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
     def _send_error(self, code: int, message: str) -> None:
         self.send_response(code)
         self.send_header("Content-Type", "text/plain; charset=utf-8")
+        extra = getattr(self, "_pending_error_headers", None)
+        if extra:
+            self._pending_error_headers = None
+            for name, value in extra.items():
+                self.send_header(name, value)
         self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(message.encode())
@@ -228,18 +238,36 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._send_error(400, str(exc))
             return
-        state, _, device_status = register_subscription_device(
+        self._pending_error_headers = None
+        state, registered_user, device_status = register_subscription_device(
             token,
             fingerprint,
         )
+        if device_status == "hwid_required":
+            self._pending_error_headers = {
+                "X-Hwid-Active": "true",
+                "X-Hwid-Not-Supported": "true",
+            }
+            self._send_error(403, "HWID header is required")
+            return
         if device_status == "limit":
+            self._pending_error_headers = {
+                "X-Hwid-Active": "true",
+                "X-Hwid-Max-Devices-Reached": "true",
+                "X-Hwid-Limit": "true",
+            }
             self._send_error(403, "Device limit reached")
+            return
+        if device_status in ("missing", "invalid"):
+            self._send_error(403, "Invalid, expired or blocked token")
             return
 
         user = next(
             (candidate for candidate in state.users if candidate.uuid == token and is_user_valid(candidate, state)),
             None,
         )
+        if user is None and registered_user is not None and is_user_valid(registered_user, state):
+            user = registered_user
         if user is None:
             self._send_error(403, "Invalid, expired or blocked token")
             return
@@ -260,6 +288,8 @@ class SubscriptionHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         if response_format == "hydrabox":
             self.send_header("Cache-Control", "private, no-store")
+        if int(getattr(user, "device_limit", 0) or 0) > 0:
+            self.send_header("X-Hwid-Active", "true")
         self.send_header(
             "Content-Disposition",
             f'attachment; filename="hydra-{safe_email}-{suffix}"',
