@@ -407,9 +407,19 @@ class AdminBot:
             await update.effective_message.reply_text("Доступ запрещён.")
         return False
 
+    @staticmethod
+    async def _ack_callback(update: Update) -> None:
+        query = getattr(update, "callback_query", None)
+        if query is None:
+            return
+        try:
+            await query.answer()
+        except Exception:
+            pass
+
     async def _show(self, update: Update, text: str, keyboard=None) -> None:
         if update.callback_query:
-            await update.callback_query.answer()
+            await self._ack_callback(update)
             try:
                 await update.callback_query.edit_message_text(
                     text,
@@ -802,6 +812,7 @@ class AdminBot:
             await self._show(update, f"{'✅' if ok else '❌'} {html.escape(msg)}\n\n{text}", users.user_links_keyboard(key, page=page))
             return
         if action == "toggle":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security._toggle_user_blocked, self.application, key)
             await self.cmd_user(update, context, key=key, page=page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
             return
@@ -811,6 +822,7 @@ class AdminBot:
             await self._confirm_toggle(update, f"Сбросить трафик <code>{email}</code>?", navigation.user_action_callback("reset", key, page), navigation.user_callback(key, page), yes_label="Сбросить")
             return
         if action == "reset":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security._reset_user_traffic, self.application, key)
             await self.cmd_user(update, context, key=key, page=page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
             return
@@ -820,6 +832,7 @@ class AdminBot:
             await self._confirm_toggle(update, f"Удалить пользователя <code>{email}</code>?", navigation.user_action_callback("del", key, page), navigation.user_callback(key, page), yes_label="Удалить")
             return
         if action == "del":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(users.delete_user, self.application, key)
             await self.cmd_screen(update, context, name="users", page=page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
             return

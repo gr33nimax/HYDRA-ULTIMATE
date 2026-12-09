@@ -1239,3 +1239,45 @@ def test_graphical_cards_blockquote_balance_and_progress_bars(application):
 
     for with_bars in (home_text, sys_text, u_card):
         assert "▰" in with_bars and "▱" in with_bars
+
+
+def test_delete_user_updates_message_even_if_callback_answer_expires(application):
+    from hydra.core.state_models import User
+
+    alice = User(email="alice", uuid="uuid-alice-1")
+    state = AppState(users=[alice])
+    application.admin.load_state.return_value = state
+    application.users = SimpleNamespace(
+        list=lambda st: list(st.users),
+        access_status=lambda _u: (True, "активен"),
+    )
+
+    def _remove(_op, st, email):
+        st.users = [u for u in st.users if u.email != email]
+        return SimpleNamespace(ok=True)
+
+    application.user_result = MagicMock(side_effect=_remove)
+
+    bot = AdminBot.__new__(AdminBot)
+    bot.admin_chat_id = "999888"
+    bot.application = application
+    query = SimpleNamespace(
+        data="uact:del:1:uuid-alice-1",
+        answer=AsyncMock(side_effect=RuntimeError("Query is too old and response timeout expired")),
+        edit_message_text=AsyncMock(),
+        message=SimpleNamespace(text="⚠️ Подтверждение", text_html="⚠️ Подтверждение"),
+    )
+    update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=999888),
+        effective_chat=SimpleNamespace(id=999888),
+        effective_message=query.message,
+        callback_query=query,
+    )
+
+    asyncio.run(bot.handle_callback(update, MagicMock()))
+
+    assert state.users == []
+    query.edit_message_text.assert_awaited_once()
+    edited_text = query.edit_message_text.await_args.args[0]
+    assert "✅ Удалён: alice" in edited_text
+    assert "Пользователи" in edited_text
