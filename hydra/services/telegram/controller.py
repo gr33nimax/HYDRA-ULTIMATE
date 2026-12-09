@@ -849,6 +849,7 @@ class AdminBot:
     ) -> None:
         self._clear_pending(update)
         if kind == "p":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(users.toggle_user_protocol, self.application, key, val)
             await self._render(update, users.render_user_protocols, self.application, key, page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
             return
@@ -861,6 +862,7 @@ class AdminBot:
         if fn is None:
             await update.callback_query.answer("Неизвестная настройка", show_alert=True)
             return
+        await self._ack_callback(update)
         arg = f"+{val}d" if kind == "e" and val != "0" else val
         ok, msg = await asyncio.to_thread(fn, self.application, key, arg)
         await self.cmd_user(update, context, key=key, page=page, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
@@ -878,11 +880,13 @@ class AdminBot:
             await self._prompt_input(update, "Проверить IP", "Отправьте IPv4 или IPv6 адрес.", "view:security", "guard_check")
             return
         if mod == "sc" and act == "wl":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.whitelist_ip_everywhere, self.application, arg)
             await self.cmd_address(update, context, address=arg, origin="security", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
             return
         if mod == "ad":
             if act == "sync":
+                await self._ack_callback(update)
                 ok, msg = await asyncio.to_thread(security.sync_antidpi, self.application)
                 await self.cmd_screen(update, context, name="antidpi", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
                 return
@@ -893,6 +897,7 @@ class AdminBot:
                 await self._prompt_input(update, "AntiDPI › Whitelist", "Отправьте IP или CIDR.", "view:antidpi_wl", "wl_add", plugin="antidpi", back="antidpi_wl")
                 return
             if act == "wr":
+                await self._ack_callback(update)
                 ok, msg = await asyncio.to_thread(security.remove_whitelist_by_token, self.application, "antidpi", arg)
                 await self.cmd_screen(update, context, name="antidpi_wl", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
                 return
@@ -907,6 +912,7 @@ class AdminBot:
                 await self._prompt_input(update, "Honeypot › Whitelist", "Отправьте IP или CIDR.", "view:honeypot_wl", "wl_add", plugin="honeypot", back="honeypot_wl")
                 return
             if act == "wr":
+                await self._ack_callback(update)
                 ok, msg = await asyncio.to_thread(security.remove_whitelist_by_token, self.application, "honeypot", arg)
                 await self.cmd_screen(update, context, name="honeypot_wl", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
                 return
@@ -923,6 +929,7 @@ class AdminBot:
         arg: str,
     ) -> None:
         if act == "app":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.apply_fail2ban, self.application)
             await self.cmd_screen(update, context, name="fail2ban", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
         elif act == "ban":
@@ -930,11 +937,13 @@ class AdminBot:
         elif act == "wa":
             await self._prompt_input(update, "Fail2ban › Whitelist", "Отправьте IP или CIDR.", "view:fail2ban_wl", "wl_add", plugin="fail2ban", back="fail2ban_wl")
         elif act == "wr":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.remove_whitelist_by_token, self.application, "fail2ban", arg)
             await self.cmd_screen(update, context, name="fail2ban_wl", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
         elif act == "j":
             await self._render(update, guards.fail2ban_jail_view, self.application, arg)
         elif act == "jt":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.toggle_fail2ban_jail, self.application, arg)
             await self._render(update, guards.fail2ban_jail_view, self.application, arg, banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
         elif act == "jo":
@@ -949,11 +958,13 @@ class AdminBot:
         elif act == "ask_rst":
             await self._confirm_toggle(update, "Сбросить настройки всех джейлов Fail2ban?", navigation.guard_callback("f2", "rst"), "view:fail2ban_jails", yes_label="Сбросить")
         elif act == "rst":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.reset_fail2ban_jails, self.application)
             await self.cmd_screen(update, context, name="fail2ban_jails", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
         elif act == "ask_clr":
             await self._confirm_toggle(update, "Очистить лог Fail2ban?", navigation.guard_callback("f2", "clr"), "view:fail2ban", yes_label="Очистить")
         elif act == "clr":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.clear_fail2ban_logs, self.application)
             await self.cmd_screen(update, context, name="fail2ban", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
 
@@ -967,14 +978,17 @@ class AdminBot:
         if act == "add":
             await self._prompt_input(update, "IPBan › Добавить бан", "Формат: <code>IP|CIDR|диапазон|AS12345 [комментарий]</code>", "view:ipban", "ipban_add")
         elif act == "rm":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.remove_ipban_by_token, self.application, arg)
             await self.cmd_screen(update, context, name="ipban_bans", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
         elif act == "rst":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.restore_ipban, self.application)
             await self.cmd_screen(update, context, name="ipban", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
         elif act == "ask_clr":
             await self._confirm_toggle(update, "Удалить все записи IPBan?", navigation.guard_callback("ib", "clr"), "view:ipban", yes_label="Сбросить")
         elif act == "clr":
+            await self._ack_callback(update)
             ok, msg = await asyncio.to_thread(security.reset_ipban, self.application)
             await self.cmd_screen(update, context, name="ipban", banner=f"{'✅' if ok else '❌'} {html.escape(msg)}")
 
@@ -1004,6 +1018,7 @@ class AdminBot:
             await update.callback_query.answer("Неизвестная настройка", show_alert=True)
 
     async def _restart_singbox(self, update: Update) -> None:
+        await self._ack_callback(update)
         try:
             ok, action = await asyncio.to_thread(security._restart_singbox, self.application)
             banner = f"{'✅' if ok else '❌'} sing-box {action}"
@@ -1044,6 +1059,7 @@ class AdminBot:
         )
 
     async def _toggle_security_component(self, update: Update, name: str) -> None:
+        await self._ack_callback(update)
         toggle = {
             "antidpi": security._toggle_antidpi,
             "honeypot": security._toggle_honeypot,
@@ -1074,6 +1090,7 @@ class AdminBot:
         await self._show(update, message, markup)
 
     async def _unban_everywhere(self, update: Update, data: str) -> None:
+        await self._ack_callback(update)
         address = data.split(":", 1)[1]
         message = await asyncio.to_thread(security.unban_ip_everywhere, address, self.application)
         keyboard = InlineKeyboardMarkup(
