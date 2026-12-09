@@ -1,345 +1,529 @@
-"""Network and CPU performance benchmarks for diagnostics."""
+"""Network speed (itdoginfo RU iperf3 + multi-stream global CDN) and VPS resource benchmarks."""
 from __future__ import annotations
 
-import concurrent.futures
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 import json
 import re
-import sys
+from typing import Any
 
 from hydra.services.application import ApplicationService
 from hydra.services.diagnostic_compatibility import (
     current_diagnostic_operations,
     operations_from_application,
 )
+from hydra.services.diagnostics import DiagnosticOperations, DiskBenchResult, VpsSystemSnapshot
 from hydra.ui._diagnostics.system_checks import (
     ensure_packages,
+    format_row,
     run_function_with_spinner,
     run_with_spinner,
 )
 from hydra.ui.tui import (
-    BOLD,
     CYAN,
     DIM,
     GREEN,
     NC,
     RED,
     YELLOW,
+    _bytes_auto,
     clear,
     error,
     kv,
     menu,
     panel,
     prompt,
-    title,
+    warn,
 )
 
 
-def test_iperf3_ru(app: ApplicationService):
-    """Тест 4. Тест скорости до российских серверов через iPerf3"""
-    clear()
-    title("Тест скорости iPerf3 до серверов в РФ")
-    print()
+ITDOG_LIST_URL = "https://raw.githubusercontent.com/itdoginfo/russian-iperf3-servers/main/list.yml"
 
-    if not ensure_packages(["iperf3", "iputils-ping"], app):
-        return
 
-    SERVERS = {
-        "Москва": {"host": "spd-rudp.hostkey.ru", "fallback": "st.tver.ertelecom.ru"},
-        "Санкт-Петербург": {"host": "st.spb.ertelecom.ru", "fallback": "st.yar.ertelecom.ru"},
-        "Нижний Новгород": {"host": "st.nn.ertelecom.ru", "fallback": "speed-nn.vtt.net"},
-        "Челябинск": {"host": "st.chel.ertelecom.ru", "fallback": "st.mgn.ertelecom.ru"},
-        "Тюмень": {"host": "st.tmn.ertelecom.ru", "fallback": "st.krsk.ertelecom.ru"},
-    }
+@dataclass(frozen=True)
+class RuIperfNode:
+    city: str
+    provider: str
+    host: str
+    ports: tuple[int, ...] = (5201, 5202, 5203, 5204, 5205, 5206, 5207, 5208, 5209)
+    fallback_host: str = ""
+    fallback_ports: tuple[int, ...] = ()
 
-    ports = [5201, 5202, 5203, 5204, 5205, 5206, 5207, 5208, 5209]
 
-    operations = operations_from_application(app)
+@dataclass(frozen=True)
+class RuIperfResult:
+    label: str
+    port: int
+    ping_ms: float | None
+    down_mbps: float
+    up_mbps: float
+    error: str = ""
+    used_fallback: bool = False
 
-    def check_port(host, port):
-        return port if operations.tcp_connect(host, port, 0.4) else None
 
-    def find_active_port(host):
-        with concurrent.futures.ThreadPoolExecutor(max_workers=9) as executor:
-            futures = [executor.submit(check_port, host, p) for p in ports]
-            for future in concurrent.futures.as_completed(futures):
-                res = future.result()
-                if res is not None:
-                    return res
-        return None
+@dataclass(frozen=True)
+class GlobalSpeedResult:
+    label: str
+    ping_ms: float | None
+    down_mbps: float
 
-    def run_speed(host, port, reverse=False):
-        cmd = ["iperf3", "-c", host, "-p", str(port), "-t", "4", "-P", "4", "-J"]
-        if reverse:
-            cmd.append("-R")
+
+DEFAULT_RU_NODES: tuple[RuIperfNode, ...] = (
+    RuIperfNode("Москва", "Hostkey", "spd-rudp.hostkey.ru", (5204, 5205, 5206, 5207, 5208, 5209)),
+    RuIperfNode("Санкт-Петербург", "ЭР-Телеком", "st.spb.ertelecom.ru", (5201, 5202, 5203, 5204, 5205, 5207, 5209)),
+    RuIperfNode("Казань", "МТС / ЭР-Т", "kazst.st.mtsws.net", (3333,), "st.kzn.ertelecom.ru", (5202, 5204, 5205, 5206, 5207)),
+    RuIperfNode("Екатеринбург", "ЭР-Телеком", "st.ekat.ertelecom.ru", (5201, 5203, 5204, 5205, 5206, 5207)),
+    RuIperfNode("Нижний Новгород", "ТТК / ЭР-Т", "speed-nn.vtt.net", (5201,), "st.nn.ertelecom.ru", (5202, 5203, 5204, 5205)),
+    RuIperfNode("Самара", "ЭР-Телеком", "st.samara.ertelecom.ru", (5201, 5202, 5203, 5204, 5205)),
+    RuIperfNode("Ростов-на-Дону", "ЭР-Телеком", "st.rostov.ertelecom.ru", (5201, 5202, 5203, 5204, 5205)),
+    RuIperfNode("Волгоград", "ТТК / ЭР-Т", "speed-vgd.vtt.net", (5201,), "st.volgograd.ertelecom.ru", (5202, 5205, 5206)),
+)
+
+GLOBAL_CDN_NODES: tuple[tuple[str, str], ...] = (
+    ("Cloudflare (ближайший)", "https://speed.cloudflare.com/__down?bytes=100000000"),
+    ("Финляндия · Hetzner HEL", "https://hel1-speed.hetzner.com/100MB.bin"),
+    ("Германия · Hetzner FSN", "https://fsn1-speed.hetzner.com/100MB.bin"),
+    ("Франция · OVH Europe", "https://proof.ovh.net/files/100Mb.dat"),
+    ("США · Hetzner Ashburn", "https://ash-speed.hetzner.com/100MB.bin"),
+)
+
+
+def _ops(operations: DiagnosticOperations | None = None) -> DiagnosticOperations:
+    return operations or current_diagnostic_operations()
+
+
+def _parse_port_spec(raw: str) -> tuple[int, ...]:
+    ports: list[int] = []
+    for token in re.findall(r"\d+(?:-\d+)?", raw):
+        if "-" in token:
+            a_s, b_s = token.split("-", 1)
+            a, b = int(a_s), int(b_s)
+            if 1 <= a <= b <= 65535 and (b - a) <= 32:
+                ports.extend(range(a, b + 1))
+        else:
+            p = int(token)
+            if 1 <= p <= 65535:
+                ports.append(p)
+    return tuple(dict.fromkeys(ports)) or (5201,)
+
+
+def parse_itdog_list_yml(raw_yml: str) -> tuple[RuIperfNode, ...]:
+    """Parse itdoginfo/russian-iperf3-servers list.yml with zero PyYAML dependency."""
+    entries: list[dict[str, str]] = []
+    current: dict[str, str] | None = None
+    for raw_line in raw_yml.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("- "):
+            if current:
+                entries.append(current)
+            current = {}
+            line = line[2:].strip()
+        if current is None:
+            continue
+        if ":" in line:
+            k, v = line.split(":", 1)
+            current[k.strip().lower()] = v.strip().strip("'\"")
+    if current:
+        entries.append(current)
+
+    nodes: list[RuIperfNode] = []
+    for item in entries:
+        host = item.get("address") or item.get("host") or ""
+        if not host:
+            continue
+        city = item.get("city") or item.get("name") or host
+        provider = item.get("name") or "Server"
+        ports = _parse_port_spec(item.get("ports") or item.get("port") or "5201-5209")
+        fb_host = item.get("fallback") or ""
+        nodes.append(
+            RuIperfNode(
+                city=city,
+                provider=provider,
+                host=host,
+                ports=ports,
+                fallback_host=fb_host,
+                fallback_ports=(5201, 5202, 5203, 5204, 5205) if fb_host else (),
+            )
+        )
+    return tuple(nodes)
+
+
+def fetch_ru_iperf_nodes(*, operations: DiagnosticOperations | None = None) -> tuple[RuIperfNode, ...]:
+    ops = _ops(operations)
+    res = ops.request(ITDOG_LIST_URL, timeout=3.0)
+    if res.status == 200 and res.text():
+        parsed = parse_itdog_list_yml(res.text())
+        if len(parsed) >= 4:
+            return parsed
+    return DEFAULT_RU_NODES
+
+
+def _run_iperf_pair(
+    host: str,
+    ports: tuple[int, ...],
+    app: ApplicationService,
+    ops: DiagnosticOperations,
+) -> tuple[int, float | None, float, float, str]:
+    """Try available TCP ports on an iperf3 host, cycling on 'server is busy'."""
+    open_ports = [p for p in ports if ops.tcp_connect(host, p, 0.45)]
+    if not open_ports:
+        return 0, None, 0.0, 0.0, "порты закрыты"
+
+    last_err = "ошибка теста"
+    for port in open_ports[:4]:
+        ping_ms = ops.tcp_rtt_ms(host, port, timeout=1.0)
         try:
-            r = app.admin.run_command(cmd, capture_output=True, text=True, timeout=12)
-            if r.returncode != 0:
-                return 0.0
-            res_data = json.loads(r.stdout)
-            sent = res_data.get("end", {}).get("sum_sent", {}).get("bits_per_second", 0)
-            recv = res_data.get("end", {}).get("sum_received", {}).get("bits_per_second", 0)
-            return max(sent, recv) / 1_000_000
-        except Exception:
-            return 0.0
+            down_raw = run_with_spinner(
+                f"iPerf3 ↓ {host}:{port}",
+                ["iperf3", "-c", host, "-p", str(port), "-P", "4", "-t", "4", "-R", "-J"],
+                app,
+                timeout=15.0,
+            )
+            down_json = json.loads(down_raw)
+            if down_json.get("error"):
+                last_err = str(down_json["error"])
+                if "busy" in last_err.lower():
+                    continue
+                break
+            down_mbps = float(down_json["end"]["sum_received"]["bits_per_second"]) / 1_000_000.0
+        except Exception as exc:
+            last_err = str(exc)
+            continue
 
-    def get_ping(host):
-        if not host or str(host).startswith("-"):
-            return "N/A"
+        up_mbps = 0.0
         try:
-            r = app.admin.run_command(["ping", "-c", "2", "-W", "2", "--", host], capture_output=True, text=True, timeout=5.0)
-            match = re.search(r"rtt min/avg/max/mdev = [\d\.]+/(?P<avg>[\d\.]+)/[\d\.]+/[\d\.]+", r.stdout)
-            if match:
-                return f"{float(match.group('avg')):.1f} ms"
+            up_raw = run_with_spinner(
+                f"iPerf3 ↑ {host}:{port}",
+                ["iperf3", "-c", host, "-p", str(port), "-P", "4", "-t", "4", "-J"],
+                app,
+                timeout=15.0,
+            )
+            up_json = json.loads(up_raw)
+            if not up_json.get("error"):
+                up_mbps = float(up_json["end"]["sum_sent"]["bits_per_second"]) / 1_000_000.0
         except Exception:
-            pass
-        return "N/A"
+            up_mbps = 0.0
 
-    def print_row(city, down_tuple, up_tuple, ping_tuple, end_char="\n"):
-        val_down, col_down = down_tuple
-        val_up, col_up = up_tuple
-        val_ping, col_ping = ping_tuple
-        c_down = f"{col_down}{f'{val_down:<16}'}{NC}"
-        c_up = f"{col_up}{f'{val_up:<16}'}{NC}"
-        c_ping = f"{col_ping}{f'{val_ping:<12}'}{NC}"
-        line = f"  {city:<20} │ {c_down} │ {c_up} │ {c_ping} "
-        sys.stdout.write(f"  {CYAN}║{NC}{line}{CYAN}║{NC}{end_char}")
-        sys.stdout.flush()
+        return port, ping_ms, down_mbps, up_mbps, ""
 
-    print(f"  {CYAN}╔{'═' * 76}╗{NC}")
-    print_row("Сервер", ("↓ Download", BOLD), ("↑ Upload", BOLD), ("Ping", BOLD))
-    print(f"  {CYAN}╠{'═' * 76}╣{NC}")
-
-    try:
-        for city, cfg in SERVERS.items():
-            print_row(city, ("Connecting...", YELLOW), ("", ""), ("—", ""), end_char="\r")
-
-            def try_host(host):
-                target_port = find_active_port(host)
-                if not target_port:
-                    return None
-                ping_val = get_ping(host)
-                print_row(city, ("Download...", CYAN), ("", ""), (ping_val, ""), end_char="\r")
-                down_speed = run_speed(host, target_port, reverse=True)
-                if down_speed == 0.0:
-                    return None
-                print_row(city, (f"{down_speed:.1f} Mbps", GREEN), ("Upload...", CYAN), (ping_val, ""), end_char="\r")
-                up_speed = run_speed(host, target_port, reverse=False)
-                return down_speed, up_speed, ping_val
-
-            res = try_host(cfg["host"])
-            if res is None:
-                print_row(city, ("Fallback...", YELLOW), ("", ""), ("—", ""), end_char="\r")
-                res = try_host(cfg["fallback"])
-
-            if res is not None:
-                down_speed, up_speed, ping_val = res
-                print_row(city, (f"{down_speed:.1f} Mbps", GREEN), (f"{up_speed:.1f} Mbps", GREEN), (ping_val, ""), end_char="\n")
-            else:
-                print_row(city, ("Unavailable", RED), ("Unavailable", RED), ("—", RED), end_char="\n")
-
-        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-    except KeyboardInterrupt:
-        sys.stdout.write("\r" + " " * 80 + "\r")
-        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-        print(f"\n\n  {RED}[!] Тест скорости прерван.{NC}")
-    except Exception as exc:
-        sys.stdout.write("\r" + " " * 80 + "\r")
-        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-        error(f"Не удалось выполнить тест: {exc}")
-
-    print()
-    prompt("Нажмите Enter для возврата...")
+    return 0, None, 0.0, 0.0, "сервер занят" if "busy" in last_err.lower() else last_err[:24]
 
 
-def test_cpu_sysbench(app: ApplicationService):
-    """Тест 6. Тест производительности процессора с помощью sysbench"""
-    clear()
-    title("Тестирование производительности процессора (sysbench)")
-    print()
-
-    if not ensure_packages(["sysbench"], app):
-        return
-
-    try:
-        stdout = run_with_spinner("Вычисление производительности CPU", "sysbench cpu run --threads=1", app)
-
-        events_per_sec = re.search(r"events per second:\s+([\d\.]+)", stdout)
-        total_time = re.search(r"total time:\s+([\d\.]+s?)", stdout)
-        total_events = re.search(r"total number of events:\s+(\d+)", stdout)
-        min_lat = re.search(r"min:\s+([\d\.]+)", stdout)
-        avg_lat = re.search(r"avg:\s+([\d\.]+)", stdout)
-        max_lat = re.search(r"max:\s+([\d\.]+)", stdout)
-
-        lines = []
-        if events_per_sec:
-            lines.append(kv("Производительность:", f"{GREEN}{events_per_sec.group(1)} событий/сек (однопоток){NC}"))
-        if total_events:
-            lines.append(kv("Всего событий:", total_events.group(1)))
-        if total_time:
-            lines.append(kv("Время теста:", total_time.group(1)))
-        if avg_lat:
-            lines.append(kv("Средний пинг (avg):", f"{avg_lat.group(1)} ms"))
-        if min_lat:
-            lines.append(kv("Миним. пинг (min):", f"{min_lat.group(1)} ms"))
-        if max_lat:
-            lines.append(kv("Максим. пинг (max):", f"{max_lat.group(1)} ms"))
-
-        panel("💻  Результаты теста CPU (sysbench)", lines)
-
-    except KeyboardInterrupt:
-        pass
-    except Exception as e:
-        error(f"Не удалось выполнить тест: {e}")
-
-    prompt("Нажмите Enter для возврата...")
-
-
-def run_parallel_pings(nodes, app: ApplicationService):
-    """Выполняет быстрый ICMP-пинг до всех серверов в пуле параллельно."""
-    operations = operations_from_application(app)
-
-    def get_ping_ms(host):
-        if not host or str(host).startswith("-"):
-            return "N/A", float('inf')
-        try:
-            r = app.admin.run_command(["ping", "-c", "2", "-W", "2", "--", host], capture_output=True, text=True, timeout=5.0)
-            match = re.search(r"rtt min/avg/max/mdev = [\d\.]+/(?P<avg>[\d\.]+)/[\d\.]+/[\d\.]+", r.stdout)
-            if match:
-                return f"{float(match.group('avg')):.1f} ms", float(match.group('avg'))
-        except Exception:
-            pass
-        return "N/A", float('inf')
-
-    results = {}
-    def worker(node):
-        host = operations.url_hostname(node["url"])
-        ping_str, ping_val = get_ping_ms(host)
-        return node["url"], (ping_str, ping_val)
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as executor:
-        futures = {executor.submit(worker, node): node for node in nodes}
-        for future in concurrent.futures.as_completed(futures):
-            url, res = future.result()
-            results[url] = res
+def run_ru_iperf_suite(
+    nodes: tuple[RuIperfNode, ...],
+    app: ApplicationService,
+    *,
+    limit: int | None = None,
+) -> list[RuIperfResult]:
+    ops = operations_from_application(app)
+    selected = nodes[:limit] if limit else nodes
+    results: list[RuIperfResult] = []
+    for node in selected:
+        port, ping_ms, down, up, err = _run_iperf_pair(node.host, node.ports, app, ops)
+        used_fb = False
+        if err and node.fallback_host:
+            fb_port, fb_ping, fb_down, fb_up, fb_err = _run_iperf_pair(
+                node.fallback_host,
+                node.fallback_ports or (5201, 5202, 5203),
+                app,
+                ops,
+            )
+            if not fb_err:
+                port, ping_ms, down, up, err = fb_port, fb_ping, fb_down, fb_up, ""
+                used_fb = True
+        label = f"{node.city}" + (" (F)" if used_fb else "")
+        results.append(
+            RuIperfResult(
+                label=label,
+                port=port,
+                ping_ms=ping_ms,
+                down_mbps=down,
+                up_mbps=up,
+                error=err,
+                used_fallback=used_fb,
+            )
+        )
     return results
 
 
-def run_http_speed(url):
-    """Измеряет скорость скачивания HTTP-файла в течение 4 секунд."""
-    return current_diagnostic_operations().download_speed_mbps(url)
+def run_global_cdn_suite(
+    *,
+    operations: DiagnosticOperations | None = None,
+    streams: int = 6,
+) -> list[GlobalSpeedResult]:
+    ops = _ops(operations)
+
+    def probe_ping(item: tuple[str, str]) -> float | None:
+        host = ops.url_hostname(item[1])
+        return ops.tcp_rtt_ms(host, 443, timeout=1.5) if host else None
+
+    with ThreadPoolExecutor(max_workers=len(GLOBAL_CDN_NODES)) as pool:
+        pings = list(pool.map(probe_ping, GLOBAL_CDN_NODES))
+
+    results: list[GlobalSpeedResult] = []
+    for (label, url), ping_ms in zip(GLOBAL_CDN_NODES, pings):
+        mbps = ops.download_speed_multi_mbps(url, streams=streams, timeout=4.0, duration=4.0)
+        results.append(GlobalSpeedResult(label=label, ping_ms=ping_ms, down_mbps=mbps))
+    return results
 
 
-def test_bench_speedtest(app: ApplicationService):
-    """Тест 5. Тест скорости до зарубежных серверов (Global Speedtest с оптимизацией по пингу)"""
-    clear()
-    title("Тест скорости до зарубежных серверов (Global)")
-    print()
+def _fmt_speed(mbps: float) -> str:
+    if mbps <= 0:
+        return f"{RED}ошибка{NC}"
+    if mbps >= 1000.0:
+        return f"{GREEN}{mbps / 1000.0:.2f} Gbps{NC}"
+    color = GREEN if mbps >= 200 else (YELLOW if mbps >= 50 else RED)
+    return f"{color}{mbps:.1f} Mbps{NC}"
 
-    if not ensure_packages(["iputils-ping"], app):
-        return
 
-    choice = menu([
-        ("1", "Быстрый тест (замер для 5 серверов с лучшим пингом)", "Экономит время"),
-        ("2", "Полный тест (замер для всех доступных серверов)", "Занимает около 1 минуты"),
-        ("0", "↩ Назад", "")
-    ], "ВЫБОР РЕЖИМА ТЕСТА СКОРОСТИ")
-
-    if choice == "0":
-        return
-
-    clear()
-    title("Тест скорости до зарубежных серверов (Global)")
-    print()
-
-    NODES = [
-        {"city": "Atlanta, GA, US", "provider": "Linode", "url": "http://speedtest.atlanta.linode.com/100MB-atlanta.bin"},
-        {"city": "Dallas, TX, US", "provider": "Enzu", "url": "https://speedtest.dfw1.enzu.com/100MB.bin"},
-        {"city": "Seattle, WA, US", "provider": "Datapacket", "url": "http://sea.download.datapacket.com/100mb.bin"},
-        {"city": "San Francisco, CA, US", "provider": "HelioHost", "url": "http://heliohost.org/speedtest/100MB.bin"},
-        {"city": "Washington, DC, US", "provider": "Leaseweb", "url": "http://speedtest.was1.us.leaseweb.net/100mb.bin"},
-        {"city": "Sao Paulo, Brazil", "provider": "Linode", "url": "http://speedtest.sao-paulo.linode.com/100MB-sao-paulo.bin"},
-        {"city": "Serangoon, Singapore", "provider": "Leaseweb", "url": "http://speedtest.sin1.sg.leaseweb.net/100mb.bin"},
-        {"city": "Taipei, Taiwan", "provider": "Hinet", "url": "http://tpdb.speed2.hinet.net/test_100m.zip"},
-        {"city": "Tokyo, Japan", "provider": "Linode", "url": "http://speedtest.tokyo2.linode.com/100MB-tokyo2.bin"},
-        {"city": "Nuremberg, Germany", "provider": "Hetzner", "url": "https://nbg1-speed.hetzner.com/100MB.bin"},
-        {"city": "Helsinki, Finland", "provider": "Hetzner", "url": "https://hel1-speed.hetzner.com/100MB.bin"},
-        {"city": "Amsterdam, Netherlands", "provider": "Leaseweb", "url": "http://speedtest.ams1.nl.leaseweb.net/100mb.bin"},
-        {"city": "Milan, Italy", "provider": "Linode", "url": "http://speedtest.milan.linode.com/100MB-milan.bin"},
-        {"city": "Sydney, AU", "provider": "Datapacket", "url": "https://syd.download.datapacket.com/100mb.bin"},
-    ]
-
-    def print_row(loc, prov, speed_tuple, ping_tuple, end_char="\n"):
-        val_speed, col_speed = speed_tuple
-        val_ping, col_ping = ping_tuple
-
-        p_speed = f"{val_speed:<14}"
-        p_ping = f"{val_ping:<11}"
-
-        c_speed = f"{col_speed}{p_speed}{NC}"
-        c_ping = f"{col_ping}{p_ping}{NC}"
-
-        line = f" {loc:<25} │ {prov:<14} │ {c_speed} │ {c_ping}  "
-        sys.stdout.write(f"  {CYAN}║{NC}{line}{CYAN}║{NC}{end_char}")
-        sys.stdout.flush()
-
-    try:
-        ping_results = run_function_with_spinner(
-            "Измерение пинга до мировых серверов",
-            run_parallel_pings,
-            NODES,
-            app,
-        )
-
-        # Сортируем ноды по пингу
-        sorted_nodes = []
-        for node in NODES:
-            ping_str, ping_val = ping_results.get(node["url"], ("N/A", float('inf')))
-            sorted_nodes.append((node, ping_str, ping_val))
-        sorted_nodes.sort(key=lambda x: x[2])
-
-        # В зависимости от выбора пользователя определяем список нод для замера скорости
-        if choice == "1":
-            active_urls = {item[0]["url"] for item in sorted_nodes[:5]}
-        else:
-            active_urls = {item[0]["url"] for item in sorted_nodes if item[2] != float('inf')}
-
-        print(f"  {CYAN}╔{'═' * 76}╗{NC}")
-        print_row("Локация", "Провайдер", ("↓ Speed", BOLD), ("Ping", BOLD))
-        print(f"  {CYAN}╠{'═' * 76}╣{NC}")
-
-        for node in NODES:
-            loc = node["city"]
-            prov = node["provider"]
-            url = node["url"]
-            ping_str, ping_val = ping_results.get(url, ("N/A", float('inf')))
-
-            if url in active_urls and ping_val != float('inf'):
-                print_row(loc, prov, ("Download...", CYAN), (ping_str, ""), end_char="\r")
-                speed_mbps = run_http_speed(url)
-
-                if speed_mbps > 0.0:
-                    if speed_mbps >= 1000:
-                        speed_str = f"{speed_mbps/1000:.1f} Gbps"
-                    else:
-                        speed_str = f"{speed_mbps:.1f} Mbps"
-                    print_row(loc, prov, (speed_str, GREEN), (ping_str, ""), end_char="\n")
-                else:
-                    print_row(loc, prov, ("Unavailable", RED), (ping_str, RED), end_char="\n")
+def _render_speed_panels(
+    ru_results: list[RuIperfResult],
+    global_results: list[GlobalSpeedResult],
+) -> None:
+    if ru_results:
+        ru_lines = [
+            format_row([
+                ("Город (РФ)", 20, "left"),
+                ("Порт", 6, "left"),
+                ("Пинг", 9, "left"),
+                ("Приём (↓)", 14, "left"),
+                ("Отдача (↑)", 14, "left"),
+            ]),
+            "─" * 60,
+        ]
+        for r in ru_results:
+            if r.error:
+                ru_lines.append(
+                    format_row([
+                        (r.label, 20, "left"),
+                        ("—", 6, "left"),
+                        ("—", 9, "left"),
+                        (f"{RED}{r.error}{NC}", 30, "left"),
+                    ])
+                )
             else:
-                # Нода пропущена
-                speed_str = "—" if ping_val == float('inf') else "Skipped"
-                print_row(loc, prov, (speed_str, DIM), (ping_str, ""), end_char="\n")
+                ru_lines.append(
+                    format_row([
+                        (r.label, 20, "left"),
+                        (str(r.port), 6, "left"),
+                        (f"{r.ping_ms:.0f} ms" if r.ping_ms is not None else "—", 9, "left"),
+                        (_fmt_speed(r.down_mbps), 14, "left"),
+                        (_fmt_speed(r.up_mbps) if r.up_mbps > 0 else f"{DIM}—{NC}", 14, "left"),
+                    ])
+                )
+        panel("🇷🇺  РОССИЯ (iPerf3 · 4 ПОТОКА · БАЗА ITDOGINFO)", ru_lines)
 
-        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
+    if global_results:
+        gl_lines = [
+            format_row([
+                ("Локация CDN", 28, "left"),
+                ("TCP Пинг", 12, "left"),
+                ("Приём (↓ 6 потоков)", 22, "left"),
+            ]),
+            "─" * 60,
+        ]
+        for g in global_results:
+            gl_lines.append(
+                format_row([
+                    (g.label, 28, "left"),
+                    (f"{g.ping_ms:.1f} ms" if g.ping_ms is not None else "—", 12, "left"),
+                    (_fmt_speed(g.down_mbps), 22, "left"),
+                ])
+            )
+        panel("🌍  МИР (HTTPS MULTI-STREAM CDN)", gl_lines)
 
-    except KeyboardInterrupt:
-        sys.stdout.write("\r" + " " * 80 + "\r")
-        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-        print(f"\n  {RED}[!] Тест скорости прерван.{NC}")
-    except Exception as exc:
-        sys.stdout.write("\r" + " " * 80 + "\r")
-        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-        error(f"Не удалось выполнить тест: {exc}")
 
-    print()
-    prompt("Нажмите Enter для возврата...")
+def test_network_speed(app: ApplicationService) -> None:
+    """Interactive RU iPerf3 + Global multi-stream CDN speedtest."""
+    ops = operations_from_application(app)
+    ru_results: list[RuIperfResult] = []
+    global_results: list[GlobalSpeedResult] = []
+
+    while True:
+        clear()
+        if ru_results or global_results:
+            _render_speed_panels(ru_results, global_results)
+        else:
+            panel(
+                "🚀  СКОРОСТЬ КАНАЛА: РФ И МИР",
+                [
+                    "  • РФ: актуальный список itdoginfo (автоподбор портов + fallback)",
+                    "  • Мир: многопоточный HTTPS-замер (Cloudflare / Hetzner / OVH)",
+                ],
+            )
+
+        choice = menu(
+            [
+                ("1", "⚡ Быстрый тест (Топ-4 РФ + Мир)", "Москва, СПб, Казань, Екб + 5 мировых CDN"),
+                ("2", "🇷🇺 Все города РФ (iPerf3)", "Полный обход списка серверов по РФ"),
+                ("3", "🌍 Только Мир (HTTPS CDN)", "Без установки пакетов, 6 потоков"),
+                ("0", "↩ Назад", "Возврат в меню тестов"),
+            ],
+            "ВЫБОР ЗАМЕРА СКОРОСТИ",
+        )
+        if choice == "0":
+            return
+        if choice in ("1", "2"):
+            if not ensure_packages(["iperf3"], app):
+                continue
+            nodes = run_function_with_spinner(
+                "Загрузка актуального списка iPerf3-серверов РФ (itdoginfo)",
+                fetch_ru_iperf_nodes,
+                operations=ops,
+                timeout=10.0,
+            )
+            limit = 4 if choice == "1" else 10
+            ru_results = run_ru_iperf_suite(nodes, app, limit=limit)
+            if choice == "1":
+                global_results = run_function_with_spinner(
+                    "Многопоточный тест до мировых CDN",
+                    run_global_cdn_suite,
+                    operations=ops,
+                    timeout=45.0,
+                )
+            else:
+                global_results = []
+        elif choice == "3":
+            ru_results = []
+            global_results = run_function_with_spinner(
+                "Многопоточный тест до мировых CDN",
+                run_global_cdn_suite,
+                operations=ops,
+                timeout=45.0,
+            )
+
+
+@dataclass(frozen=True)
+class VpsBenchmarkReport:
+    sys_info: VpsSystemSnapshot
+    cpu_single_mbps: float
+    cpu_multi_mbps: float
+    disk: DiskBenchResult
+
+
+def collect_vps_benchmark(*, operations: DiagnosticOperations | None = None) -> VpsBenchmarkReport:
+    ops = _ops(operations)
+    sys_info = ops.vps_system_info()
+    cpu_1 = ops.cpu_sha256_mbps(threads=1, duration=1.2)
+    cpu_n = ops.cpu_sha256_mbps(threads=sys_info.cpu_cores, duration=1.2) if sys_info.cpu_cores > 1 else cpu_1
+    disk = ops.disk_bench(size_mb=64)
+    return VpsBenchmarkReport(
+        sys_info=sys_info,
+        cpu_single_mbps=cpu_1,
+        cpu_multi_mbps=cpu_n,
+        disk=disk,
+    )
+
+
+def _render_vps_report(report: VpsBenchmarkReport) -> None:
+    s = report.sys_info
+    ram_str = _bytes_auto(s.ram_total_bytes) if s.ram_total_bytes > 0 else "—"
+    swap_str = _bytes_auto(s.swap_total_bytes) if s.swap_total_bytes > 0 else "нет"
+    stack_str = f"{s.tcp_cc or '?'} / {s.qdisc or '?'}"
+    panel(
+        "⚙️  ЖЕЛЕЗО И СЕТЕВОЙ СТЕК VPS",
+        [
+            kv("CPU:", f"{s.cpu_model} ({s.cpu_cores} vCPU)", label_w=16),
+            kv("RAM / Swap:", f"{ram_str} (Swap: {swap_str})", label_w=16),
+            kv("Виртуализация:", s.virt_type, label_w=16),
+            kv("TCP / qdisc:", stack_str, label_w=16),
+        ],
+    )
+
+    steal = s.steal_pct
+    if steal is None:
+        steal_val = "—"
+        steal_eval = f"{DIM}не поддерживается{NC}"
+    elif steal <= 1.5:
+        steal_val = f"{steal:.2f}%"
+        steal_eval = f"{GREEN}✓ оверселла нет{NC}"
+    elif steal <= 5.0:
+        steal_val = f"{steal:.2f}%"
+        steal_eval = f"{YELLOW}⚠ умеренный оверселл{NC}"
+    else:
+        steal_val = f"{steal:.2f}%"
+        steal_eval = f"{RED}✗ нода перегружена!{NC}"
+
+    ratio = (report.cpu_multi_mbps / report.cpu_single_mbps) if report.cpu_single_mbps > 0 else 1.0
+    cpu1_eval = f"{GREEN}✓ быстрое ядро{NC}" if report.cpu_single_mbps >= 500 else f"{YELLOW}⚠ слабое ядро{NC}"
+    cpun_eval = (
+        f"{GREEN}✓ x{ratio:.2f} от 1 ядра{NC}"
+        if (s.cpu_cores <= 1 or ratio >= s.cpu_cores * 0.65)
+        else f"{YELLOW}⚠ x{ratio:.2f} (лимит CPU){NC}"
+    )
+
+    if report.disk.error:
+        disk_val = "ошибка"
+        disk_eval = f"{RED}{report.disk.error[:24]}{NC}"
+        iops_val = "—"
+        iops_eval = ""
+    else:
+        dw = report.disk.seq_write_mbps
+        disk_val = f"{dw:.0f} MB/s"
+        disk_eval = f"{GREEN}✓ NVMe / быстрый SSD{NC}" if dw >= 500 else (f"{YELLOW}⚠ обычный SSD{NC}" if dw >= 150 else f"{RED}✗ медленный диск{NC}")
+        iops = report.disk.rand_4k_iops
+        iops_val = f"{iops:,}".replace(",", " ")
+        iops_eval = f"{GREEN}✓ высокий IOPS{NC}" if iops >= 10_000 else f"{YELLOW}⚠ средний/низкий IOPS{NC}"
+
+    rows = [
+        format_row([("Показатель", 24, "left"), ("Результат", 18, "left"), ("Оценка", 24, "left")]),
+        "─" * 60,
+        format_row([("CPU Steal %", 24, "left"), (steal_val, 18, "left"), (steal_eval, 24, "left")]),
+        format_row([("CPU (1 поток SHA256)", 24, "left"), (f"{report.cpu_single_mbps:.0f} MB/s", 18, "left"), (cpu1_eval, 24, "left")]),
+        format_row([(f"CPU ({s.cpu_cores} поток.)", 24, "left"), (f"{report.cpu_multi_mbps:.0f} MB/s", 18, "left"), (cpun_eval, 24, "left")]),
+        format_row([("Диск (seq write 64MB)", 24, "left"), (disk_val, 18, "left"), (disk_eval, 24, "left")]),
+        format_row([("Диск (4K rand IOPS)", 24, "left"), (iops_val, 18, "left"), (iops_eval, 24, "left")]),
+    ]
+    panel("📊  ПРОИЗВОДИТЕЛЬНОСТЬ И ОВЕРСЕЛЛ", rows)
+
+
+def test_vps_resources(app: ApplicationService) -> None:
+    """Measure CPU Steal %, single/multi CPU SHA256, disk write + 4K IOPS, and TCP BBR."""
+    ops = operations_from_application(app)
+    report: VpsBenchmarkReport | None = None
+
+    while True:
+        clear()
+        if report is None:
+            try:
+                report = run_function_with_spinner(
+                    "Замер CPU Steal%, вычислительной мощности и скорости диска",
+                    collect_vps_benchmark,
+                    operations=ops,
+                    timeout=45.0,
+                )
+            except KeyboardInterrupt:
+                return
+            except Exception as exc:
+                error(f"Ошибка теста VPS: {exc}")
+                prompt("\nНажмите Enter...")
+                return
+
+        clear()
+        _render_vps_report(report)
+        choice = menu(
+            [
+                ("R", "🔄 Повторить замер", "Перезапустить тест CPU, Steal% и диска"),
+                ("0", "↩ Назад", "Возврат в меню тестов"),
+            ],
+            "ДЕЙСТВИЯ",
+        )
+        if choice == "0":
+            return
+        if choice == "R":
+            report = None
+
+
+__all__ = [
+    "DEFAULT_RU_NODES",
+    "GLOBAL_CDN_NODES",
+    "collect_vps_benchmark",
+    "fetch_ru_iperf_nodes",
+    "parse_itdog_list_yml",
+    "run_global_cdn_suite",
+    "run_ru_iperf_suite",
+    "test_network_speed",
+    "test_vps_resources",
+]

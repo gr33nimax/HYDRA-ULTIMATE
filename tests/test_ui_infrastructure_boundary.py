@@ -11,8 +11,11 @@ UI_BOUNDARY = (
     ROOT / "hydra" / "ui" / "_menus" / "users.py",
     ROOT / "hydra" / "ui" / "_menus" / "telegram.py",
     ROOT / "hydra" / "ui" / "_menus" / "monitoring.py",
-    ROOT / "hydra" / "ui" / "_diagnostics" / "report_sections.py",
     ROOT / "hydra" / "ui" / "_diagnostics" / "render.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "network_checks.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "censorship_checks.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "censorship_radar.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "performance_checks.py",
 )
 UI_INFRASTRUCTURE_EXCEPTIONS = {
     UI_ROOT / "tui.py": (

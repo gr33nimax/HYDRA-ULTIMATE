@@ -22,9 +22,60 @@ class HttpProbeResult:
     headers: Mapping[str, str] = field(default_factory=dict)
     error_kind: str = ""
     error_detail: str = ""
+    latency_ms: float = 0.0
 
     def text(self) -> str:
         return self.body.decode("utf-8", errors="ignore")
+
+
+@dataclass(frozen=True)
+class TlsProbeResult:
+    """Normalized result of one TLS handshake probe."""
+
+    ok: bool = False
+    tls_version: str = ""
+    alpn: str = ""
+    latency_ms: float = 0.0
+    cert_valid: bool = False
+    cert_sans: tuple[str, ...] = ()
+    error_kind: str = ""
+    error_detail: str = ""
+
+
+@dataclass(frozen=True)
+class DpiProbeResult:
+    """Normalized result of an HTTP/TLS probe with 16-20KB drop detection."""
+
+    status: int = 0
+    bytes_read: int = 0
+    aborted_16k: bool = False
+    latency_ms: float = 0.0
+    redirect_url: str = ""
+    error_kind: str = ""
+    error_detail: str = ""
+
+
+@dataclass(frozen=True)
+class VpsSystemSnapshot:
+    """Hardware, virtualization, CPU steal, and TCP stack snapshot."""
+
+    cpu_model: str = "Unknown"
+    cpu_cores: int = 1
+    ram_total_bytes: int = 0
+    swap_total_bytes: int = 0
+    virt_type: str = "unknown"
+    tcp_cc: str = ""
+    qdisc: str = ""
+    steal_pct: float | None = None
+
+
+@dataclass(frozen=True)
+class DiskBenchResult:
+    """Sequential write and 4K random IOPS sample result."""
+
+    seq_write_mbps: float = 0.0
+    rand_4k_iops: int = 0
+    error: str = ""
 
 
 class DiagnosticOperations(Protocol):
@@ -48,9 +99,15 @@ class DiagnosticOperations(Protocol):
         data: bytes | None = None,
         timeout: float = 2.0,
         verify_tls: bool = True,
+        ip_version: int | None = None,
     ) -> HttpProbeResult: ...
 
-    def resolve_addresses(self, host: str) -> tuple[str, ...]: ...
+    def resolve_addresses(
+        self,
+        host: str,
+        *,
+        ip_version: int | None = None,
+    ) -> tuple[str, ...]: ...
 
     def ipv6_available(self) -> bool: ...
 
@@ -58,13 +115,72 @@ class DiagnosticOperations(Protocol):
 
     def port_occupied(self, port: int) -> bool: ...
 
-    def tcp_connect(self, host: str, port: int, timeout: float) -> bool: ...
+    def tcp_connect(
+        self,
+        host: str,
+        port: int,
+        timeout: float,
+        *,
+        ip_version: int | None = None,
+    ) -> bool: ...
+
+    def tcp_rtt_ms(
+        self,
+        host: str,
+        port: int = 443,
+        timeout: float = 1.5,
+        *,
+        ip_version: int | None = None,
+    ) -> float | None: ...
+
+    def tls_probe(
+        self,
+        host: str,
+        port: int = 443,
+        sni: str | None = None,
+        *,
+        alpn: tuple[str, ...] = ("h2", "http/1.1"),
+        timeout: float = 3.0,
+        ip_version: int | None = None,
+    ) -> TlsProbeResult: ...
+
+    def dpi_http_probe(
+        self,
+        host: str,
+        port: int = 443,
+        *,
+        path: str = "/",
+        timeout: float = 4.0,
+        target_bytes: int = 32_768,
+        headers: Mapping[str, str] | None = None,
+        ip_version: int | None = None,
+    ) -> DpiProbeResult: ...
+
+    def mtproto_tg_probe(
+        self,
+        host: str,
+        port: int = 443,
+        *,
+        timeout: float = 3.0,
+    ) -> tuple[bool, float, str]: ...
+
+    def dns_udp_query(
+        self,
+        server_ip: str,
+        domain: str,
+        *,
+        timeout: float = 2.0,
+    ) -> tuple[tuple[str, ...], float, str]: ...
 
     def read_json_file(self, path: str) -> Any: ...
+
+    def read_text_file(self, path: str) -> str: ...
 
     def path_exists(self, path: str) -> bool: ...
 
     def which(self, binary: str) -> str | None: ...
+
+    def env_var(self, name: str, default: str = "") -> str: ...
 
     def monotonic(self) -> float: ...
 
@@ -82,6 +198,31 @@ class DiagnosticOperations(Protocol):
         duration: float = 4.0,
         chunk_size: int = 65_536,
     ) -> float: ...
+
+    def download_speed_multi_mbps(
+        self,
+        url: str,
+        *,
+        streams: int = 4,
+        timeout: float = 4.0,
+        duration: float = 4.0,
+        min_bytes: int = 131_072,
+    ) -> float: ...
+
+    def vps_system_info(self) -> VpsSystemSnapshot: ...
+
+    def cpu_sha256_mbps(
+        self,
+        *,
+        threads: int = 1,
+        duration: float = 1.2,
+    ) -> float: ...
+
+    def disk_bench(
+        self,
+        work_dir: str = "/tmp",
+        size_mb: int = 64,
+    ) -> DiskBenchResult: ...
 
 
 class UnavailableDiagnosticOperations:

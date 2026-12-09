@@ -1,8 +1,7 @@
-"""System, package and command helpers for diagnostics."""
+"""System, package, spinner, and ANSI-safe formatting helpers for diagnostics."""
 from __future__ import annotations
 
 import contextvars
-import re
 import shlex
 import sys
 import threading
@@ -16,7 +15,6 @@ from hydra.services.diagnostic_compatibility import (
     selector_state,
 )
 from hydra.ui.tui import (
-    BOLD,
     CYAN,
     DIM,
     NC,
@@ -27,15 +25,15 @@ from hydra.ui.tui import (
     info,
     prompt,
     success,
+    visible_width,
     warn,
 )
 from hydra.utils.commands import DEFAULT_TIMEOUT
 
 
 _thread_local = selector_state()
-
-# Переопределяем socket.getaddrinfo для поддержки принудительной фильтрации по семейству (IPv4/IPv6)
 original_getaddrinfo = _original_getaddrinfo
+
 
 def filtered_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
     version = getattr(_thread_local, "ip_version", None)
@@ -48,9 +46,26 @@ def filtered_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
         flags,
     )
 
-def check_system_ipv6() -> bool:
-    """Быстрая проверка доступности IPv6 на уровне операционной системы."""
-    return current_diagnostic_operations().ipv6_available()
+
+def pad_vis(text: str, width: int, *, align: str = "left") -> str:
+    """Pad string by terminal visual width (ignoring ANSI colors)."""
+    w = visible_width(text)
+    pad = max(0, width - w)
+    if align == "right":
+        return (" " * pad) + text
+    return text + (" " * pad)
+
+
+def format_row(cells: list[tuple[str, int, str]]) -> str:
+    """Format a row of `(text, width, align)` cells separated by two spaces."""
+    return "  ".join(pad_vis(text, width, align=align) for text, width, align in cells)
+
+
+def check_system_ipv6(app: ApplicationService | None = None) -> bool:
+    """Quick OS-level IPv6 connectivity check."""
+    ops = operations_from_application(app) if app is not None else current_diagnostic_operations()
+    return ops.ipv6_available()
+
 
 def ensure_packages(pkgs: list[str], app: ApplicationService) -> bool:
     """Offer installation of missing diagnostic tools via the command port."""
@@ -61,31 +76,25 @@ def ensure_packages(pkgs: list[str], app: ApplicationService) -> bool:
         "netcat": "nc",
         "bsdmainutils": "column",
     }
-    missing = [
-        pkg
-        for pkg in pkgs
-        if not operations_from_application(app).which(
-            pkg_to_binary.get(pkg, pkg),
-        )
-    ]
+    ops = operations_from_application(app)
+    missing = [pkg for pkg in pkgs if not ops.which(pkg_to_binary.get(pkg, pkg))]
     if not missing:
         return True
-    warn(f"Для выполнения этого теста требуются утилиты: {', '.join(missing)}")
+    warn(f"Для выполнения теста требуются утилиты: {', '.join(missing)}")
     if not confirm("Установить их сейчас?", default=True):
         return False
-    info("Обновляю список пакетов и устанавливаю зависимости...")
+    info("Устанавливаю зависимости...")
     if app.admin.install_packages(missing):
-        success("Зависимости успешно установлены")
+        success("Зависимости установлены")
         return True
     error("Не удалось установить зависимости")
     prompt("Нажмите Enter для продолжения...")
     return False
 
 
-
 def _command_argv(cmd: str | list[str] | tuple[str, ...]) -> list[str]:
-    """Convert legacy command strings to argv without invoking a shell."""
-    argv = [str(item) for item in cmd] if not isinstance(cmd, str) else shlex.split(cmd)
+    """Convert command strings to argv without invoking a shell."""
+    argv = [str(item) for item in cmd] if isinstance(cmd, str) else shlex.split(cmd)
     if not argv:
         raise ValueError("Пустая системная команда")
     return argv
@@ -95,8 +104,10 @@ def run_with_spinner(
     title_text: str,
     cmd: str | list[str] | tuple[str, ...],
     app: ApplicationService,
+    *,
+    timeout: float = DEFAULT_TIMEOUT,
 ) -> str:
-    """Запускает системную команду с плавной TUI-анимацией загрузки (spinner) и возвращает stdout."""
+    """Run a system command with a TUI spinner and return stdout."""
     operations = operations_from_application(app)
     process = app.admin.popen_command(
         _command_argv(cmd),
@@ -120,14 +131,14 @@ def run_with_spinner(
 
     spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     idx = 0
-    deadline = operations.monotonic() + DEFAULT_TIMEOUT
+    deadline = operations.monotonic() + timeout
     try:
         while reader_thread.is_alive() or process.poll() is None:
             if operations.monotonic() >= deadline:
                 process.kill()
                 process.wait()
                 reader_thread.join(timeout=1.0)
-                raise TimeoutError(f"Команда превысила таймаут {DEFAULT_TIMEOUT} секунд")
+                raise TimeoutError(f"Команда превысила таймаут {timeout:.0f} с")
             sys.stdout.write(f"\r  {CYAN}[{spinner[idx]}]{NC} {title_text}...")
             sys.stdout.flush()
             idx = (idx + 1) % len(spinner)
@@ -140,53 +151,66 @@ def run_with_spinner(
         process.terminate()
         process.wait()
         reader_thread.join(timeout=1.0)
-        sys.stdout.write(f"\r  {RED}✗{NC} {title_text}: выполнение прервано.\n")
+        sys.stdout.write(f"\r  {RED}✗{NC} {title_text}: прервано.\n")
         sys.stdout.flush()
         raise KeyboardInterrupt
 
     reader_thread.join(timeout=1.0)
-    sys.stdout.write("\r" + " " * 80 + "\r")  # Очистка строки
+    sys.stdout.write("\r" + " " * 80 + "\r")
     sys.stdout.flush()
 
     if error_holder:
         raise error_holder[0]
     if process.returncode != 0:
-        raise Exception(f"Команда завершилась с ошибкой ({process.returncode})")
+        raise RuntimeError(f"Команда завершилась с ошибкой ({process.returncode})")
 
     return output_holder[0] if output_holder else ""
 
 
-def run_function_with_spinner(title_text: str, func, *args, **kwargs):
-    """Запускает Python-функцию в фоновом потоке и показывает красивый спиннер в TUI."""
+def run_function_with_spinner(
+    title_text: str,
+    func,
+    *args,
+    timeout: float = 120.0,
+    **kwargs,
+):
+    """Run a Python callable in a background thread with a TUI spinner and timeout."""
     operations = current_diagnostic_operations()
-    result = []
+    result: list[object] = []
     error_container: list[BaseException] = []
 
-    def target():
+    def target() -> None:
         try:
             result.append(func(*args, **kwargs))
-        except BaseException as e:
-            error_container.append(e)
+        except BaseException as exc:
+            error_container.append(exc)
 
     ctx = contextvars.copy_context()
-    t = threading.Thread(target=ctx.run, args=(target,), daemon=True)
-    t.start()
+    thread = threading.Thread(target=ctx.run, args=(target,), daemon=True)
+    thread.start()
 
     spinner = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     idx = 0
+    deadline = operations.monotonic() + timeout
     try:
-        while t.is_alive():
+        while thread.is_alive():
+            if operations.monotonic() >= deadline:
+                sys.stdout.write(f"\r  {RED}✗{NC} {title_text}: таймаут ({timeout:.0f} с).\n")
+                sys.stdout.flush()
+                raise TimeoutError(f"Операция «{title_text}» превысила таймаут {timeout:.0f} с")
             sys.stdout.write(f"\r  {CYAN}[{spinner[idx]}]{NC} {title_text}...")
             sys.stdout.flush()
             idx = (idx + 1) % len(spinner)
-            operations.sleep(0.1)
+            thread.join(timeout=0.1)
+            if thread.is_alive():
+                operations.sleep(0.0)
     except KeyboardInterrupt:
-        sys.stdout.write(f"\r  {RED}✗{NC} {title_text}: выполнение прервано.\n")
+        sys.stdout.write(f"\r  {RED}✗{NC} {title_text}: прервано.\n")
         sys.stdout.flush()
         raise KeyboardInterrupt
 
-    t.join()
-    sys.stdout.write("\r" + " " * 80 + "\r")  # Очистка строки
+    thread.join(timeout=1.0)
+    sys.stdout.write("\r" + " " * 80 + "\r")
     sys.stdout.flush()
 
     if error_container:
@@ -195,99 +219,18 @@ def run_function_with_spinner(title_text: str, func, *args, **kwargs):
     return result[0]
 
 
-def run_streaming_cmd(
-    title_text: str,
-    cmd: str | list[str] | tuple[str, ...],
-    app: ApplicationService,
-):
-    """Стримит вывод команды в реальном времени, фильтруя шум и оборачивая вывод в рамки HYDRA."""
-    print(f"\n  {CYAN}╔{'═' * 76}╗{NC}")
-    print(f"  {CYAN}║{NC} {BOLD}{title_text:<74}{NC} {CYAN}║{NC}")
-    print(f"  {CYAN}╠{'═' * 76}╣{NC}")
-
-    operations = operations_from_application(app)
-    process = app.admin.popen_command(
-        _command_argv(cmd),
-        stdout=operations.pipe,
-        stderr=operations.stdout,
-        text=True,
-        bufsize=1
-    )
-
-    skip_patterns = [
-        r"Performing IPv\d iperf3",
-        r"Preparing system for disk tests",
-        r"Generating fio test file",
-        r"Running fio random mixed",
-        r"yet-another-bench-script",
-        r"masonr/yet-another-bench-script",
-        r"# ## ## ## ## ## ## ##",
-        r"wget -qO- bench.sh",
-        r"Speedtest by Ookla"
-    ]
-
-    try:
-        for line in process.stdout:
-            cleaned = line.strip()
-            if not cleaned:
-                sys.stdout.write(f"  {CYAN}║{NC}{' ' * 76}{CYAN}║{NC}\n")
-                sys.stdout.flush()
-                continue
-
-            should_skip = False
-            for pat in skip_patterns:
-                if re.search(pat, cleaned):
-                    should_skip = True
-                    break
-            if should_skip:
-                continue
-
-            if all(c in "- ─" for c in cleaned) and len(cleaned) > 10:
-                sys.stdout.write(f"  {CYAN}║{NC}{DIM}{'─' * 76}{NC}{CYAN}║{NC}\n")
-                sys.stdout.flush()
-                continue
-
-            line_val = line.rstrip("\r\n").replace("\t", "    ")
-            plain = re.sub(r"\033\[[0-9;]*m", "", line_val)
-            visible_w = len(plain)
-
-            if visible_w > 76:
-                padded_line = plain[:76]
-            else:
-                padded_line = line_val + " " * (76 - visible_w)
-
-            sys.stdout.write(f"  {CYAN}║{NC}{padded_line}{CYAN}║{NC}\n")
-            sys.stdout.flush()
-
-    except KeyboardInterrupt:
-        process.terminate()
-        process.wait()
-        sys.stdout.write("\r" + " " * 80 + "\r")
-        print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-        print(f"\n  {RED}[!] Выполнение прервано.{NC}")
-        raise KeyboardInterrupt
-
-    returncode = process.wait(timeout=DEFAULT_TIMEOUT)
-    print(f"  {CYAN}╚{'═' * 76}╝{NC}")
-    print()
-    if returncode != 0:
-        error(f"Команда завершилась с ошибкой ({returncode}).")
-    else:
-        success("Тест завершен.")
-
-
 def run_direct_cmd(
     title_text: str,
     cmd: str | list[str] | tuple[str, ...],
     app: ApplicationService,
-):
-    """Очищает экран, выводит заголовок HYDRA и запускает команду напрямую (для поддержки интерактивных TUI-меню)."""
+) -> None:
+    """Run a command with direct terminal output."""
     clear()
-    print(f"\n  {CYAN}╔{'═' * 76}╗{NC}")
-    print(f"  {CYAN}║{NC} {BOLD}{title_text:<74}{NC} {CYAN}║{NC}")
-    print(f"  {CYAN}╚{'═' * 76}╝{NC}\n")
-
+    print(f"  {CYAN}▸ {title_text}{NC}\n  {DIM}{'─' * 70}{NC}\n")
     try:
         app.admin.run_command(_command_argv(cmd), timeout=DEFAULT_TIMEOUT, check=False)
     except KeyboardInterrupt:
-        print(f"\n  {RED}[!] Выполнение прервано.{NC}")
+        print(f"\n  {RED}✗ Прервано пользователем{NC}")
+    except Exception as exc:
+        error(f"Ошибка запуска: {exc}")
+    prompt("\nНажмите Enter для возврата в меню...")

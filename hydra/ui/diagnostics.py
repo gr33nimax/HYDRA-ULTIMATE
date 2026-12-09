@@ -5,39 +5,48 @@ from hydra.services.application import ApplicationService
 from hydra.services.diagnostic_compatibility import operations_from_application
 from hydra.services.diagnostics import diagnostic_scope
 from hydra.ui._diagnostics.censorship_checks import (
-    DPI_BLOCKED_SITES,
-    GEOBLOCK_INSPECT_DOMAINS,
-    GEO_BLOCKED_SITES,
+    CDN_16K_TARGETS,
+    DPI_DOMAINS,
+    FOREIGN_DOMAINS,
     RKN_STUB_IPS,
-    check_domain_censor,
-    classify_censor_status,
-    get_reality_sni,
-    is_port_listening,
-    run_censorcheck_python,
+    TELEGRAM_DCS,
+    check_dns_integrity,
+    check_telegram_dcs,
+    classify_dpi_probe,
+    collect_censorship_report,
+    test_censorcheck as _test_censorcheck,
+)
+from hydra.ui._diagnostics.censorship_radar import (
+    CANDIDATE_SNIS,
+    check_sni_candidate,
+    extract_reality_targets,
     run_tspu_radar,
-    test_censorcheck,
+    test_tspu_and_sni as _test_tspu_and_sni,
 )
 from hydra.ui._diagnostics.network_checks import (
-    check_custom_service,
+    check_service,
     get_ip_address,
-    make_http_request,
-    query_primary_geoip,
-    test_ip_region,
+    probe_http,
+    query_geoip_source,
+    test_ip_region as _test_ip_region,
+)
+from hydra.ui._diagnostics.network_region_data import (
+    GEOIP_SOURCES,
+    SERVICE_PROBES,
+    collect_region_data,
 )
 from hydra.ui._diagnostics.performance_checks import (
-    run_http_speed,
-    run_parallel_pings as _run_parallel_pings,
-    test_bench_speedtest as _test_bench_speedtest,
-    test_cpu_sysbench as _test_cpu_sysbench,
-    test_iperf3_ru as _test_iperf3_ru,
+    DEFAULT_RU_NODES,
+    GLOBAL_CDN_NODES,
+    collect_vps_benchmark,
+    fetch_ru_iperf_nodes,
+    parse_itdog_list_yml,
+    run_global_cdn_suite,
+    run_ru_iperf_suite,
+    test_network_speed as _test_network_speed,
+    test_vps_resources as _test_vps_resources,
 )
-from hydra.ui._diagnostics.render import (
-    menu_diagnostics as _menu_diagnostics,
-    show_live_report as _show_live_report,
-)
-from hydra.ui._diagnostics.report_sections import (
-    run_diagnostics_report as _run_diagnostics_report,
-)
+from hydra.ui._diagnostics.render import menu_diagnostics as _menu_diagnostics
 from hydra.ui._diagnostics.system_checks import (
     DEFAULT_TIMEOUT,
     _command_argv,
@@ -45,10 +54,11 @@ from hydra.ui._diagnostics.system_checks import (
     check_system_ipv6,
     ensure_packages as _ensure_packages,
     filtered_getaddrinfo,
+    format_row,
     original_getaddrinfo,
+    pad_vis,
     run_direct_cmd as _run_direct_cmd,
     run_function_with_spinner,
-    run_streaming_cmd as _run_streaming_cmd,
     run_with_spinner as _run_with_spinner,
 )
 
@@ -59,130 +69,104 @@ def _application(app: ApplicationService | None = None) -> ApplicationService:
     return app
 
 
-def ensure_packages(
-    pkgs: list[str],
-    app: ApplicationService | None = None,
-) -> bool:
+def ensure_packages(pkgs: list[str], app: ApplicationService | None = None) -> bool:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
         return _ensure_packages(pkgs, application)
 
 
-def run_with_spinner(
-    title_text,
-    cmd,
-    app: ApplicationService | None = None,
-):
+def run_with_spinner(title_text, cmd, app: ApplicationService | None = None, **kwargs):
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _run_with_spinner(title_text, cmd, application)
+        return _run_with_spinner(title_text, cmd, application, **kwargs)
 
 
-def run_streaming_cmd(
-    title_text,
-    cmd,
-    app: ApplicationService | None = None,
-):
+def run_direct_cmd(title_text, cmd, app: ApplicationService | None = None) -> None:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _run_streaming_cmd(title_text, cmd, application)
+        _run_direct_cmd(title_text, cmd, application)
 
 
-def run_direct_cmd(
-    title_text,
-    cmd,
-    app: ApplicationService | None = None,
-):
+def test_ip_region(app: ApplicationService | None = None) -> None:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _run_direct_cmd(title_text, cmd, application)
+        _test_ip_region(application)
 
 
-def test_iperf3_ru(app: ApplicationService | None = None):
+def test_censorcheck(app: ApplicationService | None = None, *, ip_version: int = 4) -> None:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _test_iperf3_ru(application)
+        _test_censorcheck(application, ip_version=ip_version)
 
 
-def test_cpu_sysbench(app: ApplicationService | None = None):
+def test_tspu_and_sni(app: ApplicationService | None = None) -> None:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _test_cpu_sysbench(application)
+        _test_tspu_and_sni(application)
 
 
-def run_parallel_pings(nodes, app: ApplicationService | None = None):
+def test_network_speed(app: ApplicationService | None = None) -> None:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _run_parallel_pings(nodes, application)
+        _test_network_speed(application)
 
 
-def test_bench_speedtest(app: ApplicationService | None = None):
+def test_vps_resources(app: ApplicationService | None = None) -> None:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _test_bench_speedtest(application)
+        _test_vps_resources(application)
 
 
-def run_diagnostics_report(
-    app: ApplicationService | None = None,
-) -> str:
+def menu_diagnostics(state, app: ApplicationService | None = None) -> None:
     application = _application(app)
     with diagnostic_scope(operations_from_application(application)):
-        return _run_diagnostics_report(application)
-
-
-def show_live_report(app: ApplicationService | None = None):
-    application = _application(app)
-    with diagnostic_scope(operations_from_application(application)):
-        return _show_live_report(application)
-
-
-test_generate_report = show_live_report
-
-
-def menu_diagnostics(
-    state,
-    app: ApplicationService | None = None,
-):
-    application = _application(app)
-    with diagnostic_scope(operations_from_application(application)):
-        return _menu_diagnostics(state, application)
+        _menu_diagnostics(state, application)
 
 
 __all__ = [
+    "CANDIDATE_SNIS",
+    "CDN_16K_TARGETS",
+    "DEFAULT_RU_NODES",
     "DEFAULT_TIMEOUT",
-    "DPI_BLOCKED_SITES",
-    "GEOBLOCK_INSPECT_DOMAINS",
-    "GEO_BLOCKED_SITES",
+    "DPI_DOMAINS",
+    "FOREIGN_DOMAINS",
+    "GEOIP_SOURCES",
+    "GLOBAL_CDN_NODES",
     "RKN_STUB_IPS",
+    "SERVICE_PROBES",
+    "TELEGRAM_DCS",
     "_command_argv",
     "_thread_local",
-    "check_custom_service",
-    "check_domain_censor",
+    "check_dns_integrity",
+    "check_service",
+    "check_sni_candidate",
     "check_system_ipv6",
-    "classify_censor_status",
+    "check_telegram_dcs",
+    "classify_dpi_probe",
+    "collect_censorship_report",
+    "collect_region_data",
+    "collect_vps_benchmark",
     "ensure_packages",
+    "extract_reality_targets",
+    "fetch_ru_iperf_nodes",
     "filtered_getaddrinfo",
+    "format_row",
     "get_ip_address",
-    "get_reality_sni",
-    "is_port_listening",
-    "make_http_request",
     "menu_diagnostics",
     "original_getaddrinfo",
-    "query_primary_geoip",
-    "run_censorcheck_python",
-    "run_diagnostics_report",
+    "pad_vis",
+    "parse_itdog_list_yml",
+    "probe_http",
+    "query_geoip_source",
     "run_direct_cmd",
     "run_function_with_spinner",
-    "run_http_speed",
-    "run_parallel_pings",
-    "run_streaming_cmd",
+    "run_global_cdn_suite",
+    "run_ru_iperf_suite",
     "run_tspu_radar",
     "run_with_spinner",
-    "show_live_report",
-    "test_bench_speedtest",
     "test_censorcheck",
-    "test_cpu_sysbench",
-    "test_generate_report",
     "test_ip_region",
-    "test_iperf3_ru",
+    "test_network_speed",
+    "test_tspu_and_sni",
+    "test_vps_resources",
 ]

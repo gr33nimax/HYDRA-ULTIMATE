@@ -1,410 +1,495 @@
-"""Censorship probes, classification and interactive diagnostics."""
+"""DPI, TCP 16-20KB drop, DNS spoofing, DoH/DoT, and Telegram DC checks."""
 from __future__ import annotations
 
-import concurrent.futures
-import ipaddress
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
 import json
-import re
+from typing import Iterable
 
+from hydra.services.application import ApplicationService
 from hydra.services.diagnostic_compatibility import (
     current_diagnostic_operations,
+    operations_from_application,
 )
-from hydra.ui._diagnostics import censorship_radar as _radar
-from hydra.ui._diagnostics.network_checks import get_ip_address
-from hydra.ui._diagnostics.system_checks import run_function_with_spinner
+from hydra.services.diagnostics import DiagnosticOperations
+from hydra.ui._diagnostics.system_checks import format_row, run_function_with_spinner
 from hydra.ui.tui import (
-    BOLD,
     CYAN,
     DIM,
     GREEN,
     NC,
     RED,
     YELLOW,
+    ask,
     clear,
     error,
+    kv,
+    menu,
+    panel,
     prompt,
-    title,
+    warn,
 )
 
 
-DPI_BLOCKED_SITES = [
-    "amnezia.org",
-    "api.telegram.org",
-    "bbc.com",
-    "digitalocean.com",
+RKN_STUB_IPS = frozenset({
+    "195.82.146.214",
+    "195.82.146.50",
+    "127.0.0.1",
+    "0.0.0.0",
+    "10.0.0.1",
+    "192.168.0.1",
+})
+
+DPI_DOMAINS: tuple[str, ...] = (
+    "youtube.com",
     "discord.com",
-    "dw.com",
-    "facebook.com",
-    "flibusta.is",
-    "getoutline.org",
-    "instagram.com",
-    "linkedin.com",
-    "mailfence.com",
-    "medium.com",
-    "mullvad.net",
-    "nordvpn.com",
-    "play.google.com",
-    "pornhub.com",
-    "proton.me",
-    "redirector.googlevideo.com",
-    "rezka.ag",
-    "rutracker.org",
-    "surfshark.com",
-    "tailscale.com",
-    "torproject.org",
-    "windscribe.com",
     "x.com",
-    "youtube.com"
-]
+    "instagram.com",
+    "facebook.com",
+    "rutracker.org",
+    "meduza.io",
+    "torproject.org",
+    "proton.me",
+    "signal.org",
+    "linkedin.com",
+    "soundcloud.com",
+)
 
-GEO_BLOCKED_SITES = [
-    "adobe.com",
-    "amd.com",
-    "autodesk.com",
-    "canva.com",
-    "cisco.com",
+CDN_16K_TARGETS: tuple[tuple[str, str, str], ...] = (
+    ("Cloudflare", "speed.cloudflare.com", "/__down?bytes=40960"),
+    ("Hetzner HEL", "hel1-speed.hetzner.com", "/100MB.bin"),
+    ("OVH Europe", "proof.ovh.net", "/files/100Mb.dat"),
+    ("Fastly CDN", "www.fastly.com", "/"),
+)
+
+FOREIGN_DOMAINS: tuple[str, ...] = (
+    "chatgpt.com",
     "claude.ai",
-    "copilot.microsoft.com",
-    "coursera.org",
-    "dell.com",
-    "figma.com",
-    "graylog.org",
-    "hub.docker.com",
-    "huggingface.co",
-    "intel.com",
-    "mongodb.com",
-    "netflix.com",
-    "notion.so",
-    "nvidia.com",
-    "openai.com",
-    "oracle.com",
-    "patreon.com",
-    "redis.io",
-    "slack.com",
-    "snyk.io",
+    "gemini.google.com",
     "spotify.com",
-    "supercell.com",
-    "swagger.io",
-    "zoom.us"
-]
+    "netflix.com",
+    "twitch.tv",
+)
 
-GEOBLOCK_INSPECT_DOMAINS = {
-    "openai.com", "chatgpt.com", "claude.ai",
-    "copilot.microsoft.com", "netflix.com", "spotify.com",
-    "disneyplus.com", "disney.api.edge.bamgrid.com"
-}
+TELEGRAM_DCS: tuple[tuple[str, str], ...] = (
+    ("DC1 (US)", "149.154.175.53"),
+    ("DC2 (NL)", "149.154.167.51"),
+    ("DC3 (US)", "149.154.175.100"),
+    ("DC4 (NL)", "149.154.167.91"),
+    ("DC5 (SG)", "91.108.56.130"),
+)
 
-RKN_STUB_IPS = {
-    "195.208.4.1", "195.208.5.1", "188.186.157.35",
-    "80.93.183.168", "213.87.154.141", "92.101.255.255"
-}
 
-def check_domain_censor(domain: str, secure: bool = True) -> int:
-    """Выполняет проверку доступности конкретного домена по HTTP/HTTPS (возвращает статус-код или код ошибки)."""
-    operations = current_diagnostic_operations()
-    try:
-        resolved_ips = set(operations.resolve_addresses(domain))
-        if resolved_ips.intersection(RKN_STUB_IPS):
-            return -4  # DNS spoof
-    except Exception:
-        return -3  # DNS resolve error
+@dataclass(frozen=True)
+class DnsCheckRow:
+    name: str
+    status: str  # "ok", "spoof", "blocked", "warn"
+    detail: str
 
-    url = f"{'https' if secure else 'http'}://{domain}"
-    result = operations.request(
-        url,
-        headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/120.0.0.0 Safari/537.36"
-            ),
-            "Accept": (
-                "text/html,application/xhtml+xml,"
-                "application/xml;q=0.9,*/*;q=0.8"
-            ),
-            "Accept-Language": "en-US,en;q=0.5",
-            "Connection": "keep-alive",
-        },
-        timeout=3.0,
-        verify_tls=secure,
+
+@dataclass(frozen=True)
+class TelegramDcRow:
+    name: str
+    ip: str
+    ok: bool
+    rtt_ms: float
+    detail: str
+
+
+@dataclass(frozen=True)
+class DomainDpiRow:
+    target: str
+    status: str  # "ok", "dpi_block", "dpi_16k", "geoblock", "antibot", "timeout", "dns_err"
+    diagnosis: str
+    latency_ms: float = 0.0
+    bytes_read: int = 0
+
+
+@dataclass(frozen=True)
+class CensorshipReport:
+    ip_version: int = 4
+    dns_rows: tuple[DnsCheckRow, ...] = ()
+    tg_rows: tuple[TelegramDcRow, ...] = ()
+    cdn_16k_rows: tuple[DomainDpiRow, ...] = ()
+    dpi_rows: tuple[DomainDpiRow, ...] = ()
+    foreign_rows: tuple[DomainDpiRow, ...] = ()
+
+
+def _ops(operations: DiagnosticOperations | None = None) -> DiagnosticOperations:
+    return operations or current_diagnostic_operations()
+
+
+def _doh_a_records(domain: str, ops: DiagnosticOperations) -> tuple[tuple[str, ...], float, str]:
+    for name, url in (
+        ("Cloudflare DoH", f"https://cloudflare-dns.com/dns-query?name={domain}&type=A"),
+        ("Google DoH", f"https://dns.google/resolve?name={domain}&type=A"),
+    ):
+        res = ops.request(
+            url,
+            headers={"Accept": "application/dns-json", "User-Agent": "hydra-diag/2.0"},
+            timeout=2.5,
+        )
+        if res.status == 200:
+            try:
+                data = json.loads(res.text())
+                ips = tuple(
+                    str(ans.get("data"))
+                    for ans in data.get("Answer", [])
+                    if ans.get("type") == 1 and ans.get("data")
+                )
+                return ips, res.latency_ms, name
+            except Exception:
+                continue
+    return (), 0.0, ""
+
+
+def check_dns_integrity(
+    *,
+    operations: DiagnosticOperations | None = None,
+) -> tuple[DnsCheckRow, ...]:
+    """Compare UDP/53 DNS answers against DoH and verify DoH/DoT reachability."""
+    ops = _ops(operations)
+    rows: list[DnsCheckRow] = []
+
+    test_domain = "rutracker.org"
+    doh_ips, doh_ms, doh_name = _doh_a_records(test_domain, ops)
+    udp_ips, udp_ms, udp_err = ops.dns_udp_query("1.1.1.1", test_domain, timeout=2.0)
+
+    if any(ip in RKN_STUB_IPS for ip in udp_ips):
+        rows.append(DnsCheckRow("UDP/53 (1.1.1.1)", "spoof", f"подмена заглушкой ({udp_ips[0]})"))
+    elif udp_err:
+        rows.append(DnsCheckRow("UDP/53 (1.1.1.1)", "blocked", f"ошибка/таймаут ({udp_err})"))
+    elif doh_ips and udp_ips and not (set(udp_ips) & set(doh_ips)):
+        # Check prefix /24 overlap because Anycast/CDN can return adjacent IPs
+        udp_net = {ip.rsplit(".", 1)[0] for ip in udp_ips if "." in ip}
+        doh_net = {ip.rsplit(".", 1)[0] for ip in doh_ips if "." in ip}
+        if udp_net & doh_net:
+            rows.append(DnsCheckRow("UDP/53 (1.1.1.1)", "ok", f"совпадает с DoH ({udp_ms:.0f} ms)"))
+        else:
+            rows.append(DnsCheckRow("UDP/53 (1.1.1.1)", "warn", f"отличается от DoH: {udp_ips[0]} != {doh_ips[0]}"))
+    elif udp_ips:
+        rows.append(DnsCheckRow("UDP/53 (1.1.1.1)", "ok", f"чистый ({udp_ms:.0f} ms)"))
+    else:
+        rows.append(DnsCheckRow("UDP/53 (1.1.1.1)", "warn", "пустой ответ"))
+
+    if doh_name:
+        rows.append(DnsCheckRow("DoH (CF / Google)", "ok", f"{doh_name} OK ({doh_ms:.0f} ms)"))
+    else:
+        rows.append(DnsCheckRow("DoH (CF / Google)", "blocked", "DoH недоступен"))
+
+    dot_cf = ops.tls_probe("1.1.1.1", 853, sni="cloudflare-dns.com", timeout=2.0)
+    dot_gg = ops.tls_probe("8.8.8.8", 853, sni="dns.google", timeout=2.0)
+    if dot_cf.ok or dot_gg.ok:
+        best = dot_cf if dot_cf.ok else dot_gg
+        rows.append(DnsCheckRow("DoT (853/tcp)", "ok", f"{best.tls_version or 'TLS'} ({best.latency_ms:.0f} ms)"))
+    else:
+        rows.append(DnsCheckRow("DoT (853/tcp)", "blocked", dot_cf.error_kind or "заблокирован"))
+
+    return tuple(rows)
+
+
+def check_telegram_dcs(
+    *,
+    operations: DiagnosticOperations | None = None,
+) -> tuple[TelegramDcRow, ...]:
+    """Probe Telegram Production DCs with an obfuscated MTProto init handshake."""
+    ops = _ops(operations)
+
+    def probe_one(item: tuple[str, str]) -> TelegramDcRow:
+        name, ip = item
+        ok, rtt, detail = ops.mtproto_tg_probe(ip, 443, timeout=2.5)
+        return TelegramDcRow(name=name, ip=ip, ok=ok, rtt_ms=rtt, detail=detail)
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        return tuple(pool.map(probe_one, TELEGRAM_DCS))
+
+
+def classify_dpi_probe(
+    target: str,
+    *,
+    path: str = "/",
+    ip_version: int = 4,
+    operations: DiagnosticOperations | None = None,
+) -> DomainDpiRow:
+    """Probe domain with TLS + 32KB read and classify DPI/16KB/WAF/geoblock."""
+    ops = _ops(operations)
+    host = target.strip().split("/")[0].split(":")[0]
+    res = ops.dpi_http_probe(host, 443, path=path, timeout=4.0, target_bytes=32_768, ip_version=ip_version)
+
+    if res.aborted_16k or res.error_kind in ("timeout_16k", "reset_16k"):
+        kb = res.bytes_read / 1024.0
+        return DomainDpiRow(
+            target=target,
+            status="dpi_16k",
+            diagnosis=f"обрыв на {kb:.1f} KB (TCP 16-20KB DPI)",
+            latency_ms=res.latency_ms,
+            bytes_read=res.bytes_read,
+        )
+    if res.error_kind == "dns":
+        return DomainDpiRow(target=target, status="dns_err", diagnosis="DNS не резолвится")
+    if res.error_kind in ("reset", "refused"):
+        return DomainDpiRow(target=target, status="dpi_block", diagnosis=f"TCP {res.error_kind} (блок DPI)")
+    if res.error_kind == "tls":
+        return DomainDpiRow(target=target, status="dpi_block", diagnosis="TLS/SNI обрыв (DPI)")
+    if res.error_kind == "timeout":
+        return DomainDpiRow(target=target, status="timeout", diagnosis="таймаут (фильтрация по IP/SNI)")
+
+    if res.status == 451:
+        return DomainDpiRow(target=target, status="geoblock", diagnosis="HTTP 451 (блок по закону/стране)", latency_ms=res.latency_ms)
+    if res.status == 403:
+        return DomainDpiRow(target=target, status="antibot", diagnosis="HTTP 403 (Cloudflare / WAF антибот)", latency_ms=res.latency_ms)
+    if 100 <= res.status < 400:
+        redir = f" → {res.redirect_url[:24]}" if (300 <= res.status < 400 and res.redirect_url) else ""
+        return DomainDpiRow(
+            target=target,
+            status="ok",
+            diagnosis=f"HTTP {res.status} ({res.latency_ms:.0f} ms){redir}",
+            latency_ms=res.latency_ms,
+            bytes_read=res.bytes_read,
+        )
+    if res.status >= 400:
+        return DomainDpiRow(
+            target=target,
+            status="ok",
+            diagnosis=f"ответ сервера HTTP {res.status} ({res.latency_ms:.0f} ms)",
+            latency_ms=res.latency_ms,
+            bytes_read=res.bytes_read,
+        )
+    return DomainDpiRow(target=target, status="timeout", diagnosis=res.error_detail or "нет ответа")
+
+
+def collect_censorship_report(
+    *,
+    ip_version: int = 4,
+    include_domains: bool = True,
+    custom_domains: Iterable[str] = (),
+    operations: DiagnosticOperations | None = None,
+) -> CensorshipReport:
+    """Run DNS integrity, Telegram DC, CDN 16-20KB, and site DPI checks."""
+    ops = _ops(operations)
+    custom_list = tuple(d.strip() for d in custom_domains if d.strip())
+
+    with ThreadPoolExecutor(max_workers=12) as pool:
+        dns_fut = pool.submit(check_dns_integrity, operations=ops)
+        tg_fut = pool.submit(check_telegram_dcs, operations=ops)
+
+        cdn_futs = (
+            [pool.submit(classify_dpi_probe, label, path=path, ip_version=ip_version, operations=ops) for label, _host, path in CDN_16K_TARGETS]
+            if include_domains and not custom_list
+            else []
+        )
+        # Keep host lookup clean by mapping host directly for CDN targets
+        if include_domains and not custom_list:
+            cdn_futs = [
+                (label, pool.submit(classify_dpi_probe, host, path=path, ip_version=ip_version, operations=ops))
+                for label, host, path in CDN_16K_TARGETS
+            ]
+        else:
+            cdn_futs = []
+
+        if custom_list:
+            dpi_futs = [pool.submit(classify_dpi_probe, dom, ip_version=ip_version, operations=ops) for dom in custom_list]
+            foreign_futs = []
+        elif include_domains:
+            dpi_futs = [pool.submit(classify_dpi_probe, dom, ip_version=ip_version, operations=ops) for dom in DPI_DOMAINS]
+            foreign_futs = [pool.submit(classify_dpi_probe, dom, ip_version=ip_version, operations=ops) for dom in FOREIGN_DOMAINS]
+        else:
+            dpi_futs = []
+            foreign_futs = []
+
+        dns_rows = dns_fut.result()
+        tg_rows = tg_fut.result()
+        cdn_rows = tuple(
+            DomainDpiRow(
+                target=label,
+                status=row.status,
+                diagnosis=row.diagnosis,
+                latency_ms=row.latency_ms,
+                bytes_read=row.bytes_read,
+            )
+            for label, fut in cdn_futs
+            for row in (fut.result(),)
+        )
+        dpi_rows = tuple(f.result() for f in dpi_futs)
+        foreign_rows = tuple(f.result() for f in foreign_futs)
+
+    return CensorshipReport(
+        ip_version=ip_version,
+        dns_rows=dns_rows,
+        tg_rows=tg_rows,
+        cdn_16k_rows=cdn_rows,
+        dpi_rows=dpi_rows,
+        foreign_rows=foreign_rows,
     )
 
-    if domain in GEOBLOCK_INSPECT_DOMAINS:
-        content_type = next(
-            (v for k, v in result.headers.items() if k.lower() == "content-type"),
-            "",
-        ).lower()
-        body = result.text().lower()
-        regional_markers = (
-            "sorry, you have been blocked",
-            "you are unable to access",
-            "not available in your region",
-            "restricted in your country",
-            "access denied due to location",
-            "blocked in your area",
-            "forbidden-location",
-            "not available in your country",
+
+def _status_badge(status: str) -> str:
+    if status == "ok":
+        return f"{GREEN}✓ доступен{NC}"
+    if status == "antibot":
+        return f"{YELLOW}⊘ антибот WAF{NC}"
+    if status == "dpi_16k":
+        return f"{RED}✗ TCP 16KB DPI{NC}"
+    if status == "dpi_block":
+        return f"{RED}✗ блок DPI{NC}"
+    if status == "geoblock":
+        return f"{RED}✗ геоблок{NC}"
+    if status == "spoof":
+        return f"{RED}✗ подмена DNS{NC}"
+    if status == "blocked":
+        return f"{RED}✗ закрыт{NC}"
+    if status == "warn":
+        return f"{YELLOW}⚠ расхождение{NC}"
+    if status == "dns_err":
+        return f"{RED}✗ ошибка DNS{NC}"
+    return f"{YELLOW}? таймаут{NC}"
+
+
+def _render_censorship_report(report: CensorshipReport) -> None:
+    dns_lines = [
+        format_row([("Резолвер", 20, "left"), ("Статус", 16, "left"), ("Детали", 32, "left")]),
+        "─" * 60,
+    ]
+    for row in report.dns_rows:
+        dns_lines.append(
+            format_row([
+                (row.name, 20, "left"),
+                (_status_badge(row.status), 16, "left"),
+                (f"{DIM}{row.detail}{NC}", 32, "left"),
+            ])
         )
-        if (
-            result.error_kind == "http"
-            or "text/html" in content_type
-        ) and any(marker in body for marker in regional_markers):
-            return -5
+    dns_lines.append("─" * 60)
+    dns_lines.append(f"{CYAN}Telegram DC (MTProto handshake):{NC}")
+    for dc in report.tg_rows:
+        st = f"{GREEN}✓ {dc.rtt_ms:.0f} ms{NC}" if dc.ok else f"{RED}✗ {dc.detail}{NC}"
+        dns_lines.append(
+            format_row([
+                (dc.name, 14, "left"),
+                (f"{DIM}{dc.ip}{NC}", 18, "left"),
+                (st, 16, "left"),
+                (f"{DIM}{dc.detail}{NC}", 18, "left"),
+            ])
+        )
+    panel(f"🛡️  DNS И TELEGRAM DC (IPv{report.ip_version})", dns_lines)
 
-    if not result.error_kind:
-        return result.status
-    if result.error_kind == "http":
-        return result.status
-    return {
-        "reset": -2,
-        "refused": -1,
-        "dns": -3,
-        "tls": -6,
-    }.get(result.error_kind, 0)
-
-
-def run_censorcheck_python(mode: str) -> dict:
-    """Запускает параллельные проверки доступности доменов в зависимости от выбранного режима."""
-    domains = GEO_BLOCKED_SITES if mode == "geoblock" else DPI_BLOCKED_SITES
-    results = []
-
-    def fetch_asn():
-        try:
-            response = current_diagnostic_operations().request(
-                "http://ip-api.com/json/",
-                headers={"User-Agent": "Mozilla/5.0"},
-                timeout=1.5,
+    if report.cdn_16k_rows:
+        cdn_lines = [
+            format_row([("CDN / Хостер", 18, "left"), ("Статус", 16, "left"), ("Тест TCP 16-20KB", 34, "left")]),
+            "─" * 60,
+        ]
+        for row in report.cdn_16k_rows:
+            cdn_lines.append(
+                format_row([
+                    (row.target, 18, "left"),
+                    (_status_badge(row.status), 16, "left"),
+                    (f"{DIM}{row.diagnosis}{NC}", 34, "left"),
+                ])
             )
-            res_data = json.loads(response.text())
-            if res_data.get("status") == "success":
-                asn = res_data.get("as", "")
-                return asn.split()[0] if asn else "—"
-        except Exception:
-            pass
-        return "—"
+        panel("📦  ТЕСТ ОБРЫВА 16–20KB (CDN / ХОСТЕРЫ)", cdn_lines)
 
-    def worker(domain):
-        http_status = check_domain_censor(domain, secure=False)
-        https_status = check_domain_censor(domain, secure=True)
-        return {
-            "service": domain,
-            "http": {
-                "ipv4": {"status": http_status}
-            },
-            "https": {
-                "ipv4": {"status": https_status}
-            }
-        }
-
-    with concurrent.futures.ThreadPoolExecutor(max_workers=16) as executor:
-        asn_future = executor.submit(fetch_asn)
-        futures = {executor.submit(worker, d): d for d in domains}
-        for future in concurrent.futures.as_completed(futures):
-            results.append(future.result())
-
-        asn = asn_future.result()
-
-    # Сортируем результаты по алфавиту для красоты
-    results.sort(key=lambda x: x["service"])
-    return {"results": results, "asn": asn}
+    if report.dpi_rows:
+        dpi_lines = [
+            format_row([("Домен", 22, "left"), ("Статус", 16, "left"), ("Диагноз", 30, "left")]),
+            "─" * 60,
+        ]
+        for row in report.dpi_rows:
+            dpi_lines.append(
+                format_row([
+                    (row.target, 22, "left"),
+                    (_status_badge(row.status), 16, "left"),
+                    (f"{DIM}{row.diagnosis}{NC}", 30, "left"),
+                ])
+            )
+        if report.foreign_rows:
+            dpi_lines.append("─" * 60)
+            dpi_lines.append(f"{CYAN}Зарубежные / AI платформы:{NC}")
+            for row in report.foreign_rows:
+                dpi_lines.append(
+                    format_row([
+                        (row.target, 22, "left"),
+                        (_status_badge(row.status), 16, "left"),
+                        (f"{DIM}{row.diagnosis}{NC}", 30, "left"),
+                    ])
+                )
+        panel(f"🌐  ДОСТУПНОСТЬ САЙТОВ И DPI (IPv{report.ip_version})", dpi_lines)
 
 
-def classify_censor_status(http_status: int, https_status: int) -> tuple[str, str]:
-    """Классифицирует результат проверки без привязки к оформлению TUI."""
-    if 100 <= https_status < 400:
-        return "ok", "TLS"
+def test_censorcheck(
+    app: ApplicationService | None = None,
+    *,
+    ip_version: int = 4,
+) -> None:
+    """Interactive DPI, DNS spoofing, Telegram DC, and 16-20KB drop diagnostics."""
+    ops = operations_from_application(app) if app is not None else current_diagnostic_operations()
+    has_ipv6 = ops.ipv6_available()
+    current_v = ip_version if (ip_version == 4 or has_ipv6) else 4
+    report: CensorshipReport | None = None
+    custom_targets: tuple[str, ...] = ()
+    include_domains = True
 
-    error_labels = {
-        -6: "TLS/SSL",
-        -5: "REGIONAL",
-        -4: "DNS-SPOOF",
-        -3: "DNS",
-        -2: "DPI/RESET",
-        -1: "TCP/REFUSED",
-    }
-    if https_status in error_labels:
-        return "blocked", error_labels[https_status]
+    while True:
+        clear()
+        if report is None:
+            try:
+                report = run_function_with_spinner(
+                    f"Проверка DNS, Telegram DC и DPI-фильтров (IPv{current_v})",
+                    collect_censorship_report,
+                    ip_version=current_v,
+                    include_domains=include_domains,
+                    custom_domains=custom_targets,
+                    operations=ops,
+                    timeout=60.0,
+                )
+            except KeyboardInterrupt:
+                return
+            except Exception as exc:
+                error(f"Ошибка проверки блокировок: {exc}")
+                prompt("\nНажмите Enter для возврата...")
+                return
 
-    if https_status in (403, 451):
-        return "blocked", f"HTTP {https_status}"
+        clear()
+        _render_censorship_report(report)
+        opts: list[tuple[str, str, str]] = [
+            ("1", "🔄 Полный тест (DNS + TG + 16KB + DPI)", "Прогнать все списки заново"),
+            ("2", "🔎 Проверить свой домен", "Указать один или несколько доменов через запятую"),
+            ("3", "📡 Только DNS и Telegram DC", "Быстрая проверка без скана сайтов"),
+        ]
+        if has_ipv6:
+            alt = 6 if current_v == 4 else 4
+            opts.append(("V", f"🔀 Переключить на IPv{alt}", f"Сейчас выбран IPv{current_v}"))
+        opts.append(("0", "↩ Назад", "Возврат в меню тестов"))
 
-    http_available = 100 <= http_status < 400
-    if https_status == 0:
-        if http_available:
-            return "partial", "HTTPS TIMEOUT; HTTP OK"
-        return "blocked", "TIMEOUT"
+        choice = menu(opts, "УПРАВЛЕНИЕ ПРОВЕРКОЙ")
+        if choice == "0":
+            return
+        if choice == "1":
+            custom_targets = ()
+            include_domains = True
+            report = None
+        elif choice == "2":
+            raw = ask("Введите домен (или несколько через запятую):")
+            if raw:
+                custom_targets = tuple(part.strip() for part in raw.split(",") if part.strip())
+                include_domains = True
+                report = None
+        elif choice == "3":
+            custom_targets = ()
+            include_domains = False
+            report = None
+        elif choice == "V" and has_ipv6:
+            current_v = 6 if current_v == 4 else 4
+            report = None
 
-    if http_available:
-        return "partial", f"HTTPS {https_status}; HTTP OK"
-    return "blocked", f"HTTP {https_status}"
 
-def is_port_listening(port: int) -> bool:
-    return current_diagnostic_operations().port_listening(port)
-
-def get_reality_sni() -> str:
-    """Пытается распарсить SNI из конфигурации sing-box, либо возвращает fallback."""
-    def _clean_sni_candidate(value: object) -> str | None:
-        if not isinstance(value, str):
-            return None
-        candidate = value.strip()
-        if not candidate or "." not in candidate:
-            return None
-        host = candidate.rsplit(":", 1)[0] if candidate.count(":") == 1 else candidate
-        try:
-            ipaddress.ip_address(host.strip("[]"))
-            return None
-        except ValueError:
-            return host
-
-    config_path = "/etc/sing-box/config.json"
-    operations = current_diagnostic_operations()
-    if operations.path_exists(config_path):
-        try:
-            cfg = operations.read_json_file(config_path)
-
-            def find_sni(data):
-                if isinstance(data, dict):
-                    for k in ("server_name", "server_names", "dest", "server"):
-                        if k in data and isinstance(data[k], str):
-                            cleaned = _clean_sni_candidate(data[k])
-                            if cleaned:
-                                return cleaned
-                        if k in data and isinstance(data[k], list):
-                            for item in data[k]:
-                                cleaned = _clean_sni_candidate(item)
-                                if cleaned:
-                                    return cleaned
-                    for value in data.values():
-                        result = find_sni(value)
-                        if result:
-                            return result
-                elif isinstance(data, list):
-                    for item in data:
-                        result = find_sni(item)
-                        if result:
-                            return result
-                return None
-
-            sni = find_sni(cfg)
-            if sni:
-                return sni
-        except Exception:
-            pass
-    return "dl.google.com"  # fallback
-
-def run_tspu_radar(target_ip: str, sni: str) -> dict:
-    """Выполняет проверку ТСПУ с использованием API RIPE Atlas."""
-    return _radar.run_tspu_radar(target_ip, sni)
-
-def test_censorcheck(mode: str):
-    """Тест 2 и 3. Censorcheck (проверка гео-блокировок или обхода DPI)"""
-    clear()
-    mode_title = "Гео-блокировки с VPS" if mode == "geoblock" else "Исходящая доступность с VPS"
-    title(f"Тестирование: {mode_title}")
-    print()
-
-    try:
-        data = run_function_with_spinner("Анализ доступности ресурсов", run_censorcheck_python, mode)
-        results = data.get("results", [])
-        asn = data.get("asn", "—")
-
-        def pad_ansi(s, width):
-            clean_len = len(re.sub(r'\x1b\[[0-9;]*m', '', s))
-            if clean_len >= width:
-                return s
-            return s + " " * (width - clean_len)
-
-        print(f"  {BOLD}{'Domain':<28} │ {'Status':<14} │ Block Type{NC}")
-        print("  " + "─" * 74)
-
-        ok_count = 0
-        blocked_count = 0
-        partial_count = 0
-
-        for item in results:
-            domain = item.get("service", "")
-            http = item.get("http", {})
-            https = item.get("https", {})
-
-            http_status = http.get("ipv4", {}).get("status", 0)
-            https_status = https.get("ipv4", {}).get("status", 0)
-
-            classification, reason = classify_censor_status(http_status, https_status)
-            if classification == "ok":
-                status_str = f"{GREEN}OK{NC}"
-                block_type_str = f"{GREEN}✓{reason}{NC}"
-                ok_count += 1
-            elif classification == "partial":
-                status_str = f"{YELLOW}PARTIAL{NC}"
-                block_type_str = f"{YELLOW}({reason}){NC}"
-                partial_count += 1
-            else:
-                status_str = f"{RED}BLOCKED{NC}"
-                block_type_str = f"{RED}({reason}){NC}"
-                blocked_count += 1
-
-            print(f"  {domain:<28} │ {pad_ansi(status_str, 14)} │ {block_type_str}")
-
-        print("  " + "─" * 74)
-        summary = f"{GREEN}OK:{ok_count}{NC}  {RED}BLOCKED:{blocked_count}{NC}  {YELLOW}PARTIAL:{partial_count}{NC}  {DIM}Total:{len(results)}{NC}"
-        if asn != "—":
-            summary += f" {DIM}|{NC} {CYAN}{asn}{NC}"
-        print(f"  {summary}")
-        print("  " + "─" * 74)
-
-        if mode == "dpi":
-            ops = current_diagnostic_operations()
-            port_active = ops.port_occupied(443) if hasattr(ops, "port_occupied") else is_port_listening(443)
-            if not port_active:
-                print()
-                print(f"  {DIM}Радар ТСПУ отменен: порт 443 не активен (убедитесь, что VPN запущен){NC}")
-                print()
-            else:
-                print()
-                print(f"  {CYAN}Опрос сетей РФ: РТК, МТС, МГТС, Билайн, ТТК, РТК-Юг, Мегафон...{NC}")
-                target_ip = get_ip_address(4)
-                if not target_ip:
-                    print(f"  {YELLOW}Не удалось запустить радар ТСПУ: внешний IPv4 не определён{NC}\n")
-                else:
-                    sni = get_reality_sni()
-                    radar_res = run_function_with_spinner("Запуск радара ТСПУ", run_tspu_radar, target_ip, sni)
-                    print()
-                    if radar_res.get("status") == "success":
-                        total = radar_res["total"]
-                        success_prbs = radar_res["success"]
-                        blocked_prbs = radar_res["blocked"]
-
-                        percent = (success_prbs * 100 // total) if total > 0 else 0
-                        if percent == 100:
-                            color = GREEN
-                            text = "ПОЛНЫЙ ДОСТУП ИЗ РФ"
-                        elif percent > 50:
-                            color = YELLOW
-                            text = "ЧАСТИЧНАЯ БЛОКИРОВКА IP (Дропы у части провайдеров)"
-                        else:
-                            color = RED
-                            text = "КРИТИЧНАЯ БЛОКИРОВКА ТСПУ (IP недоступен)"
-
-                        print(f"  Зондов ответило: {CYAN}{total}{NC} | Пробились: {GREEN}{success_prbs}{NC} | Заблокированы: {RED}{blocked_prbs}{NC}")
-                        print(f"  ТСПУ Статус: {color}{percent}% {text}{NC}")
-
-                        blocked_asns = radar_res.get("blocked_asns", {})
-                        if blocked_asns:
-                            asn_names = {
-                                12389: "Ростелеком", 8402: "Билайн", 25513: "МГТС", 8359: "МТС",
-                                3216: "Билайн", 20485: "ТТК", 25490: "РТК-Юг", 43727: "Мегафон",
-                                12714: "Мегафон", 34757: "Сибсети", 29124: "Искрателеком", 12768: "Дом.ру",
-                            }
-                            blocking_list = [f"{RED}{asn_names.get(int(b_asn), f'AS{b_asn}')}{NC} ({count})" for b_asn, count in blocked_asns.items()]
-                            print(f"  {RED}Блокируют:{NC} {', '.join(blocking_list)}")
-                        print()
-                    else:
-                        print(f"  {YELLOW}Не удалось запустить радар ТСПУ: {radar_res.get('message')}{NC}")
-                        print()
-
-    except KeyboardInterrupt:
-        pass
-    except Exception as e:
-        error(f"Не удалось выполнить тест: {e}")
-
-    prompt("Нажмите Enter для возврата...")
+__all__ = [
+    "CDN_16K_TARGETS",
+    "DPI_DOMAINS",
+    "FOREIGN_DOMAINS",
+    "RKN_STUB_IPS",
+    "TELEGRAM_DCS",
+    "check_dns_integrity",
+    "check_telegram_dcs",
+    "classify_dpi_probe",
+    "collect_censorship_report",
+    "test_censorcheck",
+]
