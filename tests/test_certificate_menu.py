@@ -31,26 +31,119 @@ def _certificate(*, managed=True):
     )
 
 
-def test_certificate_submenu_is_next_to_sync_agent():
+def test_certificate_submenu_lives_in_services_and_certs():
     state = AppState()
     app = MagicMock()
     app.admin.load_state.return_value = state
     app.admin.unit_active.return_value = False
+    app.logs.source_info.return_value = None
+    app.certificates.inventory.return_value = [_certificate()]
     with (
         patch.object(monitoring, "clear"),
         patch.object(monitoring, "panel"),
-        patch.object(monitoring, "menu", side_effect=["4", "0"]) as choose,
+        patch.object(monitoring, "menu", side_effect=["1", "0"]) as choose,
         patch.object(monitoring, "_menu_certificates") as submenu,
     ):
-        monitoring._menu_service_settings(state, app)
+        monitoring._menu_services_and_certs(state, app)
     submenu.assert_called_once_with(state, app)
-    assert any(item[0] == "4" and "сертификаты" in item[1] for item in choose.call_args_list[0].args[0])
+    assert any(item[0] == "1" and "сертификат" in item[1].lower() for item in choose.call_args_list[0].args[0])
+
+
+def test_monitoring_overview_renders_disk_nodes_and_real_warnings():
+    from types import SimpleNamespace
+
+    state = AppState()
+    state.network.clash_api_enabled = True
+    state.install["sync_config_pending"] = True
+    app = MagicMock()
+    app.admin.load_state.return_value = state
+    app.admin.unit_active.return_value = False
+    app.monitoring.load_averages.return_value = (0.5, 0.4)
+    app.monitoring.memory_usage.return_value = (500, 1000, 50.0)
+    app.monitoring.snapshot.return_value = SimpleNamespace(disk_total=1000, disk_percent=91.0)
+    app.protocols.enabled_names.return_value = {"vless"}
+    app.protocols.statuses.return_value = {"vless": {"running": False}}
+    app.nodes.list.return_value = [
+        SimpleNamespace(management_check=SimpleNamespace(outcome="ok")),
+        SimpleNamespace(management_check=SimpleNamespace(outcome="error")),
+    ]
+    app.certificates.inventory.return_value = [
+        IssuedCertificate("vpn.example.org", ("vpn.example.org",), "/cert.pem", "expiring", "", 5, ("anytls",), True),
+    ]
+
+    with (
+        patch.object(monitoring, "clear"),
+        patch.object(monitoring, "panel") as panel_mock,
+        patch.object(monitoring, "menu", return_value="0"),
+    ):
+        monitoring.menu_monitoring(state, app)
+
+    panel_lines = "\n".join(panel_mock.call_args.args[1])
+    assert "Диск" in panel_lines and "91%" in panel_lines
+    assert "Ноды" in panel_lines and "1 онлайн" in panel_lines
+    assert "Не работают протоколы: VLESS" in panel_lines
+    assert "демон статистики не отвечает" in panel_lines
+    assert "Диск заполнен на 91%" in panel_lines
+    assert "истекает через 5 дн." in panel_lines
+    assert "неприменённые изменения" in panel_lines
+
+
+def test_services_panel_discovers_plugins_and_web_relay():
+    from types import SimpleNamespace
+    from hydra.plugins.base import PluginCategory
+    from hydra.services.logs import LogSourceInfo
+
+    state = AppState()
+    app = MagicMock()
+    zig = SimpleNamespace(meta=SimpleNamespace(name="mtproto_zig", display_name="MTProto Zig"))
+    app.protocols.list.side_effect = lambda cat: [zig] if cat == PluginCategory.TRANSPORT else []
+    app.protocols.statuses.return_value = {
+        "mtproto_zig": {
+            "installed": True,
+            "enabled": True,
+            "running": True,
+            "info": {"web_state": "inactive"},
+        }
+    }
+    app.logs.source_info.side_effect = lambda _t, u: (
+        LogSourceInfo(available=True, active=True, loaded=True)
+        if u in {"sing-box", "hydra-sync-agent.timer"}
+        else LogSourceInfo(available=False, active=False, loaded=False)
+    )
+
+    text = "\n".join(monitoring._services_panel_lines(state, app))
+    assert "sing-box" in text
+    assert "MTProto Zig" in text
+    assert "MTProto Zig WEB" in text
+    assert "sync-agent" in text
+
+
+def test_sync_agent_menu_toggles_certificates_check():
+    from hydra.services.logs import LogReadResult, LogSourceInfo
+
+    state = AppState()
+    app = MagicMock()
+    app.admin.load_state.return_value = state
+    app.admin.unit_active.return_value = True
+    app.monitoring.sync_agent_log_path.return_value = "/var/log/hydra/sync-agent.log"
+    app.logs.read.return_value = LogReadResult(("ok",), "")
+    app.logs.source_info.return_value = LogSourceInfo(available=True, size_bytes=100, modified_at=1000.0)
+    app.maintenance.jobs.return_value = []
+
+    with (
+        patch.object(monitoring, "clear"),
+        patch.object(monitoring, "panel"),
+        patch.object(monitoring, "menu", side_effect=["6", "0"]),
+    ):
+        monitoring._menu_sync_agent(state, app)
+
+    app.admin.set_install_flag.assert_called_once_with("sync_certificates_enabled", False)
 
 
 def test_inventory_refresh_does_not_issue_or_delete_certificates(screen):
     app = MagicMock()
     app.certificates.inventory.return_value = [_certificate()]
-    screen.menu.side_effect = ["r", "0"]
+    screen.menu.side_effect = ["R", "0"]
     screen._menu_certificates(AppState(), app)
     assert app.certificates.inventory.call_count == 2
     app.certificates.reissue.assert_not_called()

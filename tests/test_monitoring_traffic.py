@@ -259,3 +259,98 @@ def test_profile_credentials_do_not_become_protocols(capsys):
     assert sum("AmneziaWG" in line for line in rows) == 1
     assert any("zero_proto" in line for line in rows)
     assert "amneziawg_mobile" not in output
+
+
+def test_managed_node_traffic_is_separate_from_legacy_and_resets_cleanly(capsys):
+    from hydra.contracts.managed_node_observations import TrafficSample
+    from hydra.services.managed_nodes.accounting import apply_traffic_samples
+    from hydra.services.traffic import reset_global_report_traffic
+    from hydra.ui._menus.monitoring_traffic import _render_user_traffic
+
+    user = User(email="node@example.com", uuid="u-node")
+    user.credentials["vless"] = {"traffic_used_bytes": 1000}
+    state = AppState(
+        users=[user],
+        protocols={"vless": PluginState(enabled=True)},
+    )
+    service = TrafficService(protocols=_FakeProtocols(names=("vless",)))
+    service.refresh(state)
+    apply_traffic_samples(
+        state,
+        "de-1",
+        [TrafficSample("u-node", "vless", "direct", 0, "c-1", 2000)],
+    )
+
+    view = _load_traffic_view(_app(service, state, [_plugin("vless")]))
+    assert view.remote_nodes_traffic == 2000
+    assert view.legacy_unattributed == 0
+    assert view.total_traffic == 3000
+
+    _render_protocol_traffic(view)
+    out = capsys.readouterr().out
+    assert "Управляемые ноды" in out
+    assert "Старая статист." not in out
+
+    reset_global_report_traffic(state)
+    view_after = _load_traffic_view(_app(service, state, [_plugin("vless")]))
+    assert view_after.remote_nodes_traffic == 0
+    assert view_after.legacy_unattributed == 0
+    assert view_after.total_traffic == 0
+    assert user.traffic_used_bytes == 3000
+
+    _render_user_traffic(state, "traffic", True)
+    user_out = capsys.readouterr().out
+    assert "node@example.com" in user_out
+
+
+def test_disabled_clash_api_shows_honest_reason_and_warning_for_tracked_protocols(capsys):
+    from hydra.plugins.base import PluginCategory, PluginMeta
+
+    user = User(email="u@example.com", uuid="u1")
+    state = AppState(
+        users=[user],
+        protocols={"vless": PluginState(enabled=True)},
+    )
+    tracked_plugin = SimpleNamespace(
+        meta=PluginMeta(
+            name="vless",
+            description="VLESS",
+            display_name="VLESS",
+            category=PluginCategory.TRANSPORT,
+            connection_source="tracked",
+        ),
+    )
+    service = TrafficService(protocols=_FakeProtocols(names=("vless",)))
+    service.refresh(state)
+
+    view = _load_traffic_view(_app(service, state, [tracked_plugin]))
+    assert view.source_reasons["vless"] == "Clash API выкл."
+    assert "Clash API выключен" in view.clash_warning
+
+    _render_protocol_traffic(view)
+    out = capsys.readouterr().out
+    assert "Clash API выкл." in out
+    assert "⚠ Clash API выключен" in out
+
+
+def test_user_traffic_alignment_and_connections_labels(capsys):
+    from hydra.ui._menus.monitoring_traffic import _render_connections, _render_user_traffic
+
+    expired = User(email="exp@example.com", uuid="u1", expiry_date="2020-01-01T00:00:00+00:00", traffic_used_bytes=500)
+    perpetual = User(email="ok@example.com", uuid="u2", traffic_limit_gb=1, traffic_used_bytes=2 * 1073741824)
+    state = AppState(users=[expired, perpetual])
+
+    _render_user_traffic(state, "name", True)
+    lines = [_strip(line) for line in capsys.readouterr().out.splitlines() if "@example.com" in line]
+    assert len(lines) == 2
+    assert "истёк" in lines[0]
+    assert "лимит" in lines[1]
+    assert visible_width(lines[0]) == visible_width(lines[1])
+
+    _render_connections(
+        [{"plugin": "mtproto_zig", "email": "very_long_subscriber_email_address@example.com", "rx": 100, "tx": 200, "connections": 2, "online": True}],
+        1000,
+    )
+    conn_out = _strip(capsys.readouterr().out)
+    assert "MTProto Zig" in conn_out
+    assert "..." in conn_out

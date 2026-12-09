@@ -7,12 +7,8 @@ from hydra.ui import log_viewer
 from hydra.ui._menus.monitoring_support import (
     _is_enter_pressed,
     _unit_active,
-    _unit_known,
 )
 from hydra.ui.tui import (
-    BOLD,
-    GREEN,
-    NC,
     _bytes_auto,
     clear,
     menu,
@@ -22,53 +18,98 @@ from hydra.ui.tui import (
 )
 
 
-_LOG_OPTIONS = [
-    ("1", "📋 Sing-Box", "journal", "sing-box"),
-    ("2", "🔄 Sync Agent", "file", "/var/log/hydra/sync-agent.log"),
-    ("3", "📊 Clash API", "file", "/var/log/hydra/traffic-daemon.log"),
-    ("4", "🔗 qWDTT", "journal", "wdtt"),
-    ("5", "🌐 Caddy L4", "journal", "caddy-l4"),
-    ("7", "🔐 DNSCrypt", "journal", "dnscrypt-proxy"),
-    ("8", "🔒 Fail2ban", "journal", "fail2ban"),
-    ("9", "🌐 Naive access", "file", "/var/log/caddy-naive/access.log"),
-    ("A", "🍯 Honeypot events", "file", "/var/log/hydra-honeypot.log"),
-    ("B", "📦 Сервер подписок", "journal", "hydra-sub"),
-    ("C", "🤖 Telegram Admin Bot", "journal", "hydra-tg-admin"),
-    ("D", "🛠 HYDRA install", "file", "/var/log/hydra/install.log"),
-]
+def _proto_present(state: AppState, name: str) -> bool:
+    ps = state.protocols.get(name)
+    return bool(ps and (ps.enabled or ps.installed))
+
+
+def _zig_web_enabled(state: AppState) -> bool:
+    ps = state.protocols.get("mtproto_zig")
+    cfg = ps.config if ps and isinstance(ps.config, dict) else {}
+    mode = str(cfg.get("web_mode", "off") or "off").strip().lower()
+    return mode not in {"", "off"}
+
+
+def _resolve_log_sources(
+    state: AppState,
+    app: ApplicationService,
+) -> list[tuple[str, str, str, str]]:
+    """Return active/installed core operational logs as (label, type, source, status)."""
+    sources: list[tuple[str, str, str, str]] = []
+
+    def append_if(
+        label: str,
+        source_type: str,
+        source: str,
+        condition,
+    ) -> None:
+        info = app.logs.source_info(source_type, source)
+        if not condition(info):
+            return
+        status = log_viewer.format_source_status(
+            source_type,
+            info,
+            bytes_auto=_bytes_auto,
+        )
+        sources.append((label, source_type, source, status))
+
+    append_if("📋 Sing-Box", "journal", "sing-box", lambda _info: True)
+    append_if("🌐 Caddy L4", "journal", "caddy-l4", lambda info: info.loaded or info.active)
+    append_if(
+        "📡 MTProto Zig",
+        "journal",
+        "mtproto-zig",
+        lambda info: _proto_present(state, "mtproto_zig") or info.loaded or info.active,
+    )
+    append_if(
+        "🌐 MTProto Zig WEB",
+        "journal",
+        "mtproto-zig-web",
+        lambda info: _zig_web_enabled(state) or info.active,
+    )
+    append_if(
+        "🌐 NaiveProxy",
+        "journal",
+        "caddy-naive",
+        lambda info: _proto_present(state, "naive") or info.loaded or info.active,
+    )
+    append_if(
+        "📊 Traffic Daemon",
+        "journal",
+        "hydra-traffic-daemon",
+        lambda info: bool(getattr(state.network, "clash_api_enabled", False)) or info.active,
+    )
+    sync_log_path = str(app.monitoring.sync_agent_log_path())
+    append_if(
+        "🔄 Sync Agent",
+        "file",
+        sync_log_path,
+        lambda info: info.available or _unit_active("hydra-sync-agent.timer", app),
+    )
+    return sources
 
 
 def _menu_logs(state: AppState, app: ApplicationService):
     lines_count = 30
     while True:
-        try:
-            app.monitoring.maintain_traffic_log()
-        except Exception:
-            pass
+        state = app.admin.load_state()
         clear()
-        title("📋 Просмотр системных логов")
-        print()
-        print(
-            f"  {BOLD}Текущий лимит строк для просмотра:{NC} "
-            f"{GREEN}{lines_count}{NC}\n",
-        )
+        title("📋 Системные логи")
+        resolved = _resolve_log_sources(state, app)
+        keyed = {
+            str(index): item
+            for index, item in enumerate(resolved, start=1)
+        }
         options = [
-            (
-                key,
-                name,
-                (
-                    source if source_type == "file"
-                    else f"journalctl -u {source}"
-                ) + f" · {_log_source_status(source_type, source, app)}",
-            )
-            for key, name, source_type, source in _LOG_OPTIONS
+            (key, name, status)
+            for key, (name, _source_type, _source, status) in keyed.items()
         ]
         options += [
             ("-", "", ""),
-            ("L", f"📝 Изменить лимит строк ({lines_count})", ""),
+            ("L", f"📝 Строк на экране: {lines_count}", ""),
             ("0", "↩ Назад", ""),
         ]
-        choice = menu(options, "ВЫБОР ЛОГ-ФАЙЛА")
+        choice = menu(options, "ВЫБОР ЛОГА")
         if choice == "0":
             break
         if choice.upper() == "L":
@@ -83,12 +124,9 @@ def _menu_logs(state: AppState, app: ApplicationService):
                 warn("Введите корректное число.")
                 prompt("Нажмите Enter")
             continue
-        selected = next(
-            (option for option in _LOG_OPTIONS if choice == option[0]),
-            None,
-        )
+        selected = keyed.get(choice)
         if selected:
-            _, name, source_type, source = selected
+            name, source_type, source, _status = selected
             _show_log_source(
                 name,
                 source_type,
@@ -103,12 +141,6 @@ def _log_source_status(
     source: str,
     app: ApplicationService,
 ) -> str:
-    if (
-        source_type != "file"
-        and not _unit_active(source, app)
-        and not _unit_known(source, app)
-    ):
-        return "не установлено"
     return log_viewer.source_status(
         app.logs,
         source_type,

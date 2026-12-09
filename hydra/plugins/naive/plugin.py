@@ -819,6 +819,12 @@ class NaivePlugin(DecoyThemeSupport, BasePlugin):
         return self._iptables_counter("INPUT", "naive-") + self._iptables_counter("OUTPUT", "naive-")
 
     def traffic(self, state: PluginStateAccess) -> dict[str, int]:
+        if any(
+            isinstance(user.credentials.get(self.meta.name), dict)
+            and "traffic_used_bytes" in user.credentials.get(self.meta.name, {})
+            for user in state.users
+        ):
+            return super().traffic(state)
         return access_logs.read_traffic(
             state,
             log_dir=self._runtime_layout().log_dir,

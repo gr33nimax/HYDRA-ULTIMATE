@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 
 from hydra.core.state_models import AppState
 from hydra.plugins.base import PluginCategory
@@ -12,6 +12,11 @@ from hydra.services.active_connections import (
 )
 from hydra.services.application import ApplicationService
 from hydra.services.device_sessions import user_sessions
+from hydra.services.managed_nodes.accounting import (
+    local_traffic_for_user_readonly,
+    total_remote_traffic,
+)
+from hydra.services.user_access import access_status
 from hydra.ui._menus.device_formatting import address_label
 from hydra.ui._menus.monitoring_support import (
     ACCOUNTING_WIDTH,
@@ -217,17 +222,14 @@ def _render_connections(clients: list[dict], now_timestamp: int) -> None:
         print()
         return
     print(
-        f"  {BOLD}{'Протокол':<12} {'Пользователь':<30} "
-        f"{'Rx / Tx':<20} {'Активность':<15}{NC}",
+        f"  {BOLD}{_cell('Протокол', 16)} {_cell('Пользователь', 30)} "
+        f"{_cell('Rx / Tx', 20)} {'Активность':<15}{NC}",
     )
     print(f"  {DIM}{'─' * PANEL_W}{NC}")
     for client in clients:
         plugin_name = client.get("plugin", "unknown")
         email = client.get("email", "?")
-        profiles = client.get("profiles", [])
-        if profiles:
-            email = f"{email} [{'/'.join(profiles)}]"
-        elif client.get("connections", 0) > 1:
+        if client.get("connections", 0) > 1:
             email = f"{email} ({client['connections']} сесс.)"
         rx = client.get("rx", 0)
         tx = client.get("tx", 0)
@@ -242,9 +244,9 @@ def _render_connections(clients: list[dict], now_timestamp: int) -> None:
             f"{_bytes_auto(rx)} / {_bytes_auto(tx)}"
             if rx or tx else "—"
         )
-        display_email = email if len(email) <= 30 else email[:27] + "..."
+        display_email = email if len(email) <= 28 else email[:25] + "..."
         print(
-            f"  {plugin_name:<12} {status} "
+            f"  {_cell(protocol_label(plugin_name), 16)} {status} "
             f"{BOLD}{display_email:<28}{NC} {traffic:<20} "
             f"{_activity_text(client, now_timestamp):<15}",
         )
@@ -295,6 +297,8 @@ class _TrafficView:
     total_traffic: int
     runtime: dict[str, tuple[bool, bool]]
     source_reasons: dict[str, str]
+    remote_nodes_traffic: int = 0
+    clash_warning: str = ""
 
 
 def _runtime_states(
@@ -320,10 +324,8 @@ def _load_traffic_view(app: ApplicationService) -> _TrafficView:
         state,
         PluginCategory.TRANSPORT,
     ))
-    order = [
-        plugin.meta.name
-        for plugin in app.protocols.list(PluginCategory.TRANSPORT)
-    ]
+    transports = app.protocols.list(PluginCategory.TRANSPORT)
+    order = [plugin.meta.name for plugin in transports]
     names = [
         name for name in order
         if name in enabled_names or by_protocol.get(name, 0)
@@ -343,8 +345,11 @@ def _load_traffic_view(app: ApplicationService) -> _TrafficView:
         ).items()
         if isinstance(stats, dict)
     }
-    user_total = sum(
-        _as_int(user.traffic_used_bytes)
+    raw_remote = total_remote_traffic(state)
+    remote_baseline = _as_int(state.install.get("traffic_report_remote_baseline", 0))
+    remote_nodes_traffic = max(0, raw_remote - remote_baseline)
+    local_user_total = sum(
+        local_traffic_for_user_readonly(state, user)
         for user in state.users
     )
     attributed_user_total = sum(
@@ -353,7 +358,32 @@ def _load_traffic_view(app: ApplicationService) -> _TrafficView:
         for stats in user.credentials.values()
         if isinstance(stats, dict)
     )
-    legacy_unattributed = max(0, user_total - attributed_user_total)
+    raw_legacy = max(0, local_user_total - attributed_user_total)
+    legacy_baseline = _as_int(state.install.get("traffic_report_legacy_baseline", 0))
+    legacy_unattributed = max(0, raw_legacy - legacy_baseline)
+
+    source_reasons = dict(app.traffic.source_availability(state))
+    tracked_names = {
+        plugin.meta.name
+        for plugin in transports
+        if getattr(getattr(plugin.meta, "capabilities", None), "connection_source", "") == "tracked"
+    }
+    clash_warning = ""
+    active_tracked = enabled_names & tracked_names
+    if active_tracked:
+        if not state.network.clash_api_enabled:
+            clash_warning = "Clash API выключен — трафик Sing-Box-протоколов сейчас не обновляется."
+            reason_label = "Clash API выкл."
+        elif not traffic_daemon_fresh(state):
+            clash_warning = "Демон статистики не отвечает — трафик Sing-Box-протоколов сейчас не обновляется."
+            reason_label = "демон не активен"
+        else:
+            reason_label = ""
+        if reason_label:
+            for name in active_tracked:
+                if by_protocol.get(name, 0) == 0 and not source_reasons.get(name):
+                    source_reasons[name] = reason_label
+
     return _TrafficView(
         state=state,
         by_protocol=by_protocol,
@@ -362,14 +392,16 @@ def _load_traffic_view(app: ApplicationService) -> _TrafficView:
         labels=labels,
         aggregate_totals=aggregate_totals,
         legacy_unattributed=legacy_unattributed,
-        total_traffic=sum(by_protocol.values()) + legacy_unattributed,
+        total_traffic=sum(by_protocol.values()) + remote_nodes_traffic + legacy_unattributed,
         runtime=_runtime_states(app, state, names),
-        source_reasons=app.traffic.source_availability(state),
+        source_reasons=source_reasons,
+        remote_nodes_traffic=remote_nodes_traffic,
+        clash_warning=clash_warning,
     )
 
 
 def _render_traffic_summary(view: _TrafficView) -> None:
-    active_users = sum(not user.blocked for user in view.state.users)
+    active_users = sum(1 for user in view.state.users if access_status(user)[0])
     limited_users = sum(
         user.traffic_limit_gb > 0 for user in view.state.users
     )
@@ -392,9 +424,15 @@ def _protocol_row(view: _TrafficView, name: str) -> str:
     installed, running = view.runtime.get(name, (False, False))
     status = _cell(_status_text(installed, enabled, running), STATUS_WIDTH)
     value = view.by_protocol.get(name, 0)
-    if enabled and view.source_reasons.get(name, ""):
+    reason = view.source_reasons.get(name, "")
+    if enabled and reason:
         traffic = _cell("—", TRAFFIC_WIDTH, ">")
-        share = _cell(f"{YELLOW}источник недоступен{NC}", SHARE_WIDTH)
+        reason_text = (
+            reason
+            if reason in {"Clash API выкл.", "демон не активен"}
+            else "источник недоступен"
+        )
+        share = _cell(f"{YELLOW}{reason_text}{NC}", SHARE_WIDTH)
     else:
         traffic = _cell(f"{GREEN}{_bytes_auto(value)}{NC}", TRAFFIC_WIDTH, ">")
         share = _cell(_share_bar(value, view.total_traffic), SHARE_WIDTH)
@@ -407,6 +445,17 @@ def _protocol_row(view: _TrafficView, name: str) -> str:
     return (
         f"  {_cell(protocol_label(name, view.labels.get(name, '')), PROTOCOL_WIDTH)} "
         f"{traffic}  {share} {accounting} {status}"
+    )
+
+
+def _remote_nodes_row(view: _TrafficView) -> str:
+    value = view.remote_nodes_traffic
+    return (
+        f"  {_cell('Управляемые ноды', PROTOCOL_WIDTH)} "
+        f"{_cell(f'{CYAN}{_bytes_auto(value)}{NC}', TRAFFIC_WIDTH, '>')}  "
+        f"{_cell(_share_bar(value, view.total_traffic), SHARE_WIDTH)} "
+        f"{_cell(f'{DIM}с нод{NC}', ACCOUNTING_WIDTH)} "
+        f"{_cell('', STATUS_WIDTH)}"
     )
 
 
@@ -434,8 +483,13 @@ def _render_protocol_traffic(view: _TrafficView) -> None:
     print(f"  {DIM}{'─' * TABLE_WIDTH}{NC}")
     for name in view.names:
         print(_protocol_row(view, name))
+    if view.remote_nodes_traffic:
+        print(_remote_nodes_row(view))
     if view.legacy_unattributed:
         print(_legacy_row(view))
+    if view.clash_warning:
+        print(f"  {DIM}{'─' * TABLE_WIDTH}{NC}")
+        print(f"  {YELLOW}⚠ {view.clash_warning}{NC}")
     print()
 
 
@@ -462,11 +516,27 @@ def _expiry_text(user) -> str:
     if not user.expiry_date:
         return "бессрочно"
     try:
-        expiry = datetime.fromisoformat(user.expiry_date)
-        delta = expiry - datetime.now(expiry.tzinfo)
-        return f"{RED}истёк{NC}" if delta.days < 0 else f"{delta.days}дн"
+        raw = user.expiry_date[:-1] + "+00:00" if user.expiry_date.endswith("Z") else user.expiry_date
+        expiry = datetime.fromisoformat(raw)
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        delta = expiry - datetime.now(timezone.utc)
+        return f"{RED}истёк{NC}" if delta.total_seconds() <= 0 else f"{delta.days}дн"
     except Exception:
         return user.expiry_date[:10]
+
+
+def _user_status_badge(user) -> tuple[str, str]:
+    allowed, reason = access_status(user)
+    if allowed:
+        return "активен", GREEN
+    if reason == "заблокирован":
+        return "блок", RED
+    if reason == "срок истёк":
+        return "истёк", RED
+    if reason == "лимит исчерпан":
+        return "лимит", YELLOW
+    return "неакт.", YELLOW
 
 
 def _render_user_traffic(
@@ -483,8 +553,9 @@ def _render_user_traffic(
     print(f"  {DIM}{'─' * 77}{NC}")
     for index, user in enumerate(users, 1):
         used = user.traffic_used_bytes
-        status_text = "блок" if user.blocked else "активен"
-        status_color = RED if user.blocked else GREEN
+        status_text, status_color = _user_status_badge(user)
+        status_cell = _cell(f"{status_color}{status_text}{NC}", 9)
+        expiry_cell = _cell(_expiry_text(user), 10)
         limit_bytes = _as_int(user.traffic_limit_gb * 1073741824)
         limit = f"{user.traffic_limit_gb:.1f} GiB" if limit_bytes else "∞"
         usage = (
@@ -498,8 +569,7 @@ def _render_user_traffic(
         print(
             f"  {index:<3d} {BOLD}{email:<20}{NC} "
             f"{_bytes_auto(used):>12} {limit:>10} {usage:>7} "
-            f"{status_color}{status_text:<9}{NC} "
-            f"{_expiry_text(user):<10}",
+            f"{status_cell} {expiry_cell}",
         )
     if not users:
         print(f"  {DIM}Нет пользователей с ненулевым трафиком.{NC}")

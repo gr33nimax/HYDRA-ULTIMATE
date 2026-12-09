@@ -15,6 +15,10 @@ from hydra.core.state_models import (
 )
 from hydra.plugins.base import PluginCategory
 from hydra.services.application import ApplicationService
+from hydra.services.managed_nodes.accounting import (
+    local_traffic_for_user_readonly,
+    remote_traffic_for_user,
+)
 from hydra.services.user_access import (
     access_status as get_user_access_status,
     entitlement_status as get_user_entitlement_status,
@@ -330,12 +334,18 @@ def _show_user_detail(
     order = [
         plugin.meta.name
         for plugin in transport_plugins
-        if plugin.meta.capabilities.subscription_enabled
+        if (
+            plugin.meta.capabilities.subscription_enabled
+            or plugin.meta.capabilities.hydra_v2_subscription_enabled
+        )
     ]
     excluded_known = {
         plugin.meta.name
         for plugin in transport_plugins
-        if not plugin.meta.capabilities.subscription_enabled
+        if not (
+            plugin.meta.capabilities.subscription_enabled
+            or plugin.meta.capabilities.hydra_v2_subscription_enabled
+        )
     }
     protocol_values = {
         name: max(0, int(stats.get("traffic_used_bytes", 0)))
@@ -351,6 +361,9 @@ def _show_user_detail(
         sorted(set(protocol_values) - set(names) - excluded_known),
     )
     attributed = sum(protocol_values.get(name, 0) for name in names)
+    remote = remote_traffic_for_user(state, user)
+    local_used = local_traffic_for_user_readonly(state, user)
+    legacy = max(0, local_used - attributed)
 
     print()
     print(f"  {BOLD}Трафик по протоколам{NC}")
@@ -363,11 +376,13 @@ def _show_user_detail(
             f"  {protocol_label(name, app.protocols.display_name(name)):<18} "
             f"{_bytes_auto(value):>14} {share:>8.1f}%"
         )
-    legacy = max(0, used - attributed)
+    if remote:
+        share = remote / used * 100 if used else 0
+        print(f"  {'Управляемые ноды':<18} {_bytes_auto(remote):>14} {share:>8.1f}%")
     if legacy:
         share = legacy / used * 100 if used else 0
         print(f"  {'Без разбивки':<18} {_bytes_auto(legacy):>14} {share:>8.1f}%")
-    if not names and not legacy:
+    if not names and not remote and not legacy:
         print(f"  {DIM}Пользователь пока не расходовал трафик.{NC}")
     print(f"  {DIM}{'─' * 45}{NC}")
     print()

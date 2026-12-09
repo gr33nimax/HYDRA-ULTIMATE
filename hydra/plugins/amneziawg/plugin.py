@@ -84,6 +84,7 @@ class AmneziaWGPlugin(BasePlugin):
         ),
         queries=("amnezia_link", "get_profiles", "get_issued_profiles", "protocol_mode_status"),
         subscription_profile_query="get_profiles",
+        connection_source="tracked",
         backup_resources=(BackupResource(str(AWG_CONF_DIR), "tree"),),
     )
 

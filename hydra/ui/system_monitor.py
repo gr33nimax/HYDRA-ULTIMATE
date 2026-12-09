@@ -38,11 +38,11 @@ def show_realtime(
     clear()
     print(f"\n  {BOLD}{CYAN}▸ Запуск живого мониторинга...{NC}")
     print(f"  {DIM}Нажмите [Enter] для возврата в меню.{NC}\n")
-    operations.sleep(0.5)
 
     previous_network = network_reader()
     previous_idle, previous_total = cpu_reader()
     previous_time = operations.now()
+    operations.sleep(0.5)
 
     while True:
         try:
@@ -87,7 +87,7 @@ def show_realtime(
 
             current_network = network_reader()
             current_time = operations.now()
-            elapsed = max(current_time - previous_time, 1.0)
+            elapsed = max(current_time - previous_time, 0.1)
             receive_speed = max(
                 0.0,
                 (current_network[0] - previous_network[0]) / elapsed,

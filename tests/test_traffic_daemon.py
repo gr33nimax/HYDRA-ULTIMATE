@@ -651,4 +651,44 @@ Jul 04 17:13:23 sing-box[222339]: +0300 2026-07-04 17:13:23 INFO [898639574 1ms]
         assert len(saved_states) >= 1
 
 
+def test_run_daemon_throttles_idle_state_writes():
+    from hydra.services import traffic_daemon
+    from hydra.services.traffic_attribution import TrafficEvidence
+
+    state = AppState()
+    state.network.clash_api_enabled = True
+    state.install["traffic_connection_counters"] = {}
+
+    mono_times = iter([100.0, 100.0, 102.0, 102.0, 109.0, 109.0])
+    sleep_calls = 0
+
+    def fake_sleep(_secs):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls >= 3:
+            raise SystemExit()
+
+    update_calls = 0
+
+    def fake_update(mutator):
+        nonlocal update_calls
+        update_calls += 1
+        return state, mutator(state)
+
+    with patch("hydra.services.traffic_daemon.load_state", return_value=state), \
+         patch("hydra.services.traffic_daemon.update_state", side_effect=fake_update), \
+         patch("hydra.services.traffic_daemon._fetch_connections", return_value=[]), \
+         patch("hydra.services.traffic_daemon.collect_traffic_evidence", return_value=TrafficEvidence()), \
+         patch("hydra.services.traffic_daemon.apply_connection_snapshot", return_value=False), \
+         patch("hydra.services.traffic_daemon._enforce_device_limits"), \
+         patch("hydra.services.traffic_daemon._log_summary"), \
+         patch.object(traffic_daemon.time, "monotonic", side_effect=lambda: next(mono_times, 200.0)), \
+         patch.object(traffic_daemon.time, "sleep", side_effect=fake_sleep):
+        with pytest.raises(SystemExit):
+            run_daemon()
+
+    # Poll at t=100 persists, t=102 skips (idle < 8s), t=109 persists (>= 8s).
+    assert update_calls == 2
+
+
 

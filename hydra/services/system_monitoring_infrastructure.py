@@ -54,9 +54,14 @@ class HostSystemMonitoring(SystemMonitoring):
         self,
         route_path: object | None = None,
         dev_path: object | None = None,
+        ipv6_route_path: object | None = None,
     ) -> tuple[int, int]:
         route = Path("/proc/net/route") if route_path is None else Path(route_path)
         devices = Path("/proc/net/dev") if dev_path is None else Path(dev_path)
+        virtual_prefixes = (
+            "wg", "awg", "tun", "tap", "docker", "veth",
+            "br-", "virbr", "tailscale", "warp", "sing",
+        )
         try:
             default_ifaces: set[str] = set()
             try:
@@ -71,6 +76,26 @@ class HostSystemMonitoring(SystemMonitoring):
             except (OSError, ValueError):
                 pass
 
+            if not default_ifaces and (route_path is None or ipv6_route_path is not None):
+                ipv6_route = (
+                    Path("/proc/net/ipv6_route")
+                    if ipv6_route_path is None
+                    else Path(ipv6_route_path)
+                )
+                try:
+                    for line in ipv6_route.read_text(encoding="utf-8").splitlines():
+                        fields = line.split()
+                        if (
+                            len(fields) >= 10
+                            and fields[0] == "00000000000000000000000000000000"
+                            and fields[1] == "00"
+                            and int(fields[8], 16) & 1
+                            and fields[9] != "lo"
+                        ):
+                            default_ifaces.add(fields[9])
+                except (OSError, ValueError):
+                    pass
+
             rx = 0
             tx = 0
             for line in devices.read_text(encoding="utf-8").splitlines()[2:]:
@@ -78,9 +103,12 @@ class HostSystemMonitoring(SystemMonitoring):
                     continue
                 iface, counters = line.split(":", 1)
                 iface = iface.strip()
-                if iface == "lo" or (
-                    default_ifaces and iface not in default_ifaces
-                ):
+                if iface == "lo":
+                    continue
+                if default_ifaces:
+                    if iface not in default_ifaces:
+                        continue
+                elif iface.startswith(virtual_prefixes):
                     continue
                 parts = counters.split()
                 if len(parts) >= 9:

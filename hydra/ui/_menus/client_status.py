@@ -46,8 +46,21 @@ def show_plugin_traffic(
     name = plugin.meta.name
     try:
         traffic = app.protocols.traffic(state, name)
+        aggregate_stats = state.install.get("protocol_traffic_totals", {}).get(name, {})
+        aggregate_bytes = (
+            int(aggregate_stats.get("traffic_used_bytes", 0) or 0)
+            if isinstance(aggregate_stats, dict)
+            else 0
+        )
         lines: list[str] = []
-        if not traffic:
+        if not traffic and aggregate_bytes > 0:
+            lines.extend(
+                [
+                    f"  Всего (общий учёт):  {CYAN}{_bytes_auto(aggregate_bytes)}{NC}",
+                    f"  {DIM}Учёт без разбивки по пользователям{NC}",
+                ],
+            )
+        elif not traffic:
             lines.append(f"{YELLOW}Трафик по протоколу ещё не учтён{NC}")
         else:
             lines.append(f"{BOLD}{WHITE}Трафик по пользователям:{NC}")

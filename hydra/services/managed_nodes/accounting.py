@@ -88,27 +88,45 @@ def apply_traffic_samples(state: AppState, node_id: str, samples: Iterable[Traff
     recompute_user_traffic_totals(state)
 
 
-def recompute_user_traffic_totals(state: AppState) -> None:
+def remote_traffic_for_user(state: AppState, user: User) -> int:
+    """Return the user's current-epoch remote traffic across active and retired nodes."""
     nodes = state.install.get(_NODE_TOTALS, {})
     retired = state.install.get(_RETIRED_TOTALS, {})
+    epoch = traffic_reset_epoch(state, user)
+    remote = (
+        _counter(retired.get(user.uuid, {}).get("used_bytes"))
+        if isinstance(retired, dict)
+        and isinstance(retired.get(user.uuid), dict)
+        and retired[user.uuid].get("reset_epoch") == epoch
+        else 0
+    )
+    if isinstance(nodes, dict):
+        for by_user in nodes.values():
+            contexts = by_user.get(user.uuid, {}) if isinstance(by_user, dict) else {}
+            if not isinstance(contexts, dict):
+                continue
+            for context in contexts.values():
+                if isinstance(context, dict) and context.get("reset_epoch") == epoch:
+                    remote += _context_total(context)
+    return remote
+
+
+def total_remote_traffic(state: AppState) -> int:
+    """Return total current-epoch remote traffic across all users."""
+    return sum(remote_traffic_for_user(state, user) for user in state.users)
+
+
+def local_traffic_for_user_readonly(state: AppState, user: User) -> int:
+    """Read a user's local traffic total without mutating state.install."""
+    totals = state.install.get(_LOCAL_TOTALS)
+    if isinstance(totals, dict) and user.uuid in totals:
+        return _counter(totals[user.uuid])
+    return max(0, _counter(user.traffic_used_bytes) - remote_traffic_for_user(state, user))
+
+
+def recompute_user_traffic_totals(state: AppState) -> None:
     for user in state.users:
-        epoch = traffic_reset_epoch(state, user)
-        remote = (
-            _counter(retired.get(user.uuid, {}).get("used_bytes"))
-            if isinstance(retired, dict)
-            and isinstance(retired.get(user.uuid), dict)
-            and retired[user.uuid].get("reset_epoch") == epoch
-            else 0
-        )
-        if isinstance(nodes, dict):
-            for by_user in nodes.values():
-                contexts = by_user.get(user.uuid, {}) if isinstance(by_user, dict) else {}
-                if not isinstance(contexts, dict):
-                    continue
-                for context in contexts.values():
-                    if isinstance(context, dict) and context.get("reset_epoch") == epoch:
-                        remote += _context_total(context)
-        user.traffic_used_bytes = local_traffic_total(state, user) + remote
+        user.traffic_used_bytes = local_traffic_total(state, user) + remote_traffic_for_user(state, user)
 
 
 def reset_managed_node_traffic(state: AppState, user: User) -> int:
@@ -291,13 +309,16 @@ def _counter_epoch(runtime_id: str, user_id: str, protocol: str, previous: str =
 __all__ = [
     "apply_traffic_samples",
     "collect_node_samples",
+    "local_traffic_for_user_readonly",
     "local_traffic_total",
     "read_node_counters",
     "record_node_counters",
     "record_local_traffic_delta",
     "recompute_user_traffic_totals",
+    "remote_traffic_for_user",
     "reset_managed_node_traffic",
     "retire_node_traffic",
     "sync_local_traffic_from_credentials",
+    "total_remote_traffic",
     "traffic_reset_epoch",
 ]

@@ -218,6 +218,8 @@ def recent_connections(
     grouped: dict[str, dict] = {}
     for path in _access_log_paths(log_dir):
         try:
+            if path.stat().st_mtime < cutoff:
+                continue
             opener = gzip.open if path.suffix == ".gz" else open
             with opener(
                 path,

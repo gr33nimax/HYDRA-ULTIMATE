@@ -14,9 +14,12 @@ from typing import Callable, Protocol
 from hydra.core.state import update_state
 from hydra.core.state_models import AppState, User, find_user
 from hydra.services.managed_nodes.accounting import (
+    local_traffic_for_user_readonly,
     recompute_user_traffic_totals,
+    remote_traffic_for_user,
     reset_managed_node_traffic,
     sync_local_traffic_from_credentials,
+    total_remote_traffic,
 )
 from hydra.services.traffic_accounting import (
     _legacy_protocol_totals,
@@ -275,6 +278,14 @@ def _protocol_total(state: AppState, protocol: str) -> int:
     return _legacy_protocol_totals(state).get(protocol, 0)
 
 
+def _user_attributed_bytes(user: User) -> int:
+    return sum(
+        _as_non_negative_int(stats.get("traffic_used_bytes", 0))
+        for stats in user.credentials.values()
+        if isinstance(stats, dict)
+    )
+
+
 def reset_global_report_traffic(state: AppState) -> None:
     """Start a new global reporting period without touching user quotas."""
     reports = ensure_report_totals(state)
@@ -284,6 +295,10 @@ def reset_global_report_traffic(state: AppState) -> None:
         stats = state.install.get("protocol_traffic_totals", {}).get(protocol)
         if isinstance(stats, dict):
             stats["traffic_used_bytes"] = 0
+    local_user_total = sum(local_traffic_for_user_readonly(state, user) for user in state.users)
+    attributed_user_total = sum(_user_attributed_bytes(user) for user in state.users)
+    state.install["traffic_report_remote_baseline"] = total_remote_traffic(state)
+    state.install["traffic_report_legacy_baseline"] = max(0, local_user_total - attributed_user_total)
 
 
 def reset_global_report_state() -> AppState:
@@ -298,6 +313,8 @@ def reset_user_traffic(state: AppState, email: str) -> User:
     if user is None:
         raise ValueError(f"user not found: {email}")
     ensure_report_totals(state)
+    prev_remote = remote_traffic_for_user(state, user)
+    prev_legacy = max(0, local_traffic_for_user_readonly(state, user) - _user_attributed_bytes(user))
     user.traffic_used_bytes = 0
     for stats in user.credentials.values():
         if not isinstance(stats, dict):
@@ -314,6 +331,14 @@ def reset_user_traffic(state: AppState, email: str) -> User:
         raise ValueError("traffic reset epoch state is invalid")
     reset_epochs[user.uuid] = current_epoch + 1
     reset_managed_node_traffic(state, user)
+    if "traffic_report_remote_baseline" in state.install:
+        state.install["traffic_report_remote_baseline"] = max(
+            0, _as_non_negative_int(state.install.get("traffic_report_remote_baseline", 0)) - prev_remote,
+        )
+    if "traffic_report_legacy_baseline" in state.install:
+        state.install["traffic_report_legacy_baseline"] = max(
+            0, _as_non_negative_int(state.install.get("traffic_report_legacy_baseline", 0)) - prev_legacy,
+        )
     return user
 
 

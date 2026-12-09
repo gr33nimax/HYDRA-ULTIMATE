@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from hydra.core.state_models import AppState
 from hydra.plugins.base import PluginCategory
+from hydra.services.active_connections import traffic_daemon_fresh
 from hydra.services.application import ApplicationService
 from hydra.services.certificate_management import IssuedCertificate
+from hydra.services.user_access import access_status
 from hydra.ui import system_monitor
 from hydra.ui._menus.monitoring_logs import (
     _log_source_status,
@@ -30,12 +32,14 @@ from hydra.ui._menus.monitoring_traffic import (
     _show_traffic_combined,
     summarize as _device_summary,
 )
+from hydra.ui.protocol_ui import protocol_label
 from hydra.ui.tui import (
     BOLD,
     CYAN,
     DIM,
     GREEN,
     NC,
+    RED,
     YELLOW,
     _bytes_auto,
     clear,
@@ -47,7 +51,6 @@ from hydra.ui.tui import (
     panel,
     prompt,
     success,
-    title,
     warn,
 )
 
@@ -59,31 +62,17 @@ _CERT_STATUS = {
     "unreadable": "не удалось прочитать",
 }
 
-
-def _show_status(app: ApplicationService | None = None):
-    app = _application(app)
-    clear()
-    title("🚦 Статус протоколов")
-    print()
-    statuses = app.protocols.statuses()
-    print(
-        f"  {BOLD}{'Протокол':<15} {'Порт':<7} {'Состояние':<12} "
-        f"{'Автозапуск':<12}{NC}",
-    )
-    print(f"  {DIM}{'─' * 55}{NC}")
-    for name, status in statuses.items():
-        state_text = (
-            f"{GREEN}запущен{NC}" if status["running"]
-            else f"{YELLOW}остановлен{NC}" if status["installed"]
-            else f"{DIM}не уст.{NC}"
-        )
-        port = str(status["port"]) if status["port"] else "—"
-        autostart = "вкл" if status.get("enabled", False) else "выкл"
-        print(
-            f"  {name:<15} {port:<7} {state_text:<12} {autostart:<12}",
-        )
-    print()
-    prompt("Нажмите Enter для возврата")
+_CORE_SERVICE_GROUPS = (
+    ("Ядро", (("sing-box", "sing-box"), ("caddy-l4", "caddy-l4"))),
+    ("Сервисы", (("hydra-sub", "hydra-sub"), ("hydra-tg-admin", "hydra-tg-admin"))),
+    (
+        "Фон",
+        (
+            ("sync-agent", "hydra-sync-agent.timer"),
+            ("traffic-daemon", "hydra-traffic-daemon"),
+        ),
+    ),
+)
 
 
 def _show_realtime_sys_monitor(
@@ -143,8 +132,10 @@ def _menu_sync_agent(state: AppState, app: ApplicationService):
             )
         limits_auto = state.install.get("sync_limits_enabled", True)
         updates_auto = state.install.get("sync_updates_enabled", True)
+        certs_auto = state.install.get("sync_certificates_enabled", True)
         limits_key = str(4 + len(maintenance_items))
         updates_key = str(5 + len(maintenance_items))
+        certs_key = str(6 + len(maintenance_items))
         toggle_label = "⏹ Отключить Sync Agent" if timer_active else "▶ Включить Sync Agent"
         toggle_desc = "Остановить периодическую синхронизацию" if timer_active else "Проверять лимиты и сроки каждые 5 минут"
         choice = menu([
@@ -157,6 +148,8 @@ def _menu_sync_agent(state: AppState, app: ApplicationService):
              "Блокировать пользователей при превышении трафика/TTL"),
             (updates_key, f"🆙 Автопроверка обновлений ядра: {GREEN}[ВКЛ]{NC}" if updates_auto else "🆙 Автопроверка обновлений ядра: \033[0;31m[ВЫКЛ]\033[0m",
              "Раз в 24 часа проверять наличие обновлений Sing-Box"),
+            (certs_key, f"🔐 Автопроверка сертификатов: {GREEN}[ВКЛ]{NC}" if certs_auto else "🔐 Автопроверка сертификатов: \033[0;31m[ВЫКЛ]\033[0m",
+             "Проверять сроки и обновлять TLS-сертификаты"),
             ("0", "↩ Назад", ""),
         ], "SYNC AGENT")
 
@@ -183,6 +176,11 @@ def _menu_sync_agent(state: AppState, app: ApplicationService):
             state = app.admin.set_install_flag(
                 "sync_updates_enabled",
                 not updates_auto,
+            )
+        elif choice == certs_key:
+            state = app.admin.set_install_flag(
+                "sync_certificates_enabled",
+                not certs_auto,
             )
 
 
@@ -225,11 +223,26 @@ def _menu_clash_api(
     while True:
         state = app.admin.load_state()
         clear()
-        enabled_status = getattr(state.network, "clash_api_enabled", False)
+        enabled_status = bool(getattr(state.network, "clash_api_enabled", False))
         daemon_active = _unit_active("hydra-traffic-daemon.service", app)
+        fresh = traffic_daemon_fresh(state)
+        clash_text = (
+            f"{GREEN}активно 🟢{NC}"
+            if enabled_status and daemon_active and fresh
+            else f"{YELLOW}ошибка / данные устарели 🟡{NC}"
+            if enabled_status
+            else f"{DIM}неактивно ⚪{NC}"
+        )
+        daemon_text = (
+            f"{GREEN}активно 🟢{NC}"
+            if daemon_active and fresh
+            else f"{YELLOW}данные устарели 🟡{NC}"
+            if daemon_active
+            else f"{DIM}неактивно ⚪{NC}"
+        )
         lines = [
-            kv("Clash API:", f"{GREEN}активно 🟢{NC}" if enabled_status and daemon_active else f"{DIM}неактивно ⚪{NC}"),
-            kv("Демон статистики:", f"{GREEN}активно 🟢{NC}" if daemon_active else f"{DIM}неактивно ⚪{NC}"),
+            kv("Clash API:", clash_text),
+            kv("Демон статистики:", daemon_text),
         ]
         panel("Clash API", lines)
         toggle_label = "⏹ Отключить Clash API" if enabled_status else "▶ Включить Clash API"
@@ -286,7 +299,7 @@ def _menu_certificates(state: AppState, app: ApplicationService) -> None:
             for key, certificate in choices.items()
         ]
         choice = menu(
-            [*items, ("r", "Обновить список", "Прочитать текущее состояние без изменений"), ("0", "↩ Назад", "")],
+            [*items, ("R", "Обновить список", "Прочитать текущее состояние без изменений"), ("0", "↩ Назад", "")],
             "СЕРТИФИКАТЫ",
         )
         if choice == "0":
@@ -348,6 +361,138 @@ def _certificate_detail(certificate: IssuedCertificate, app: ApplicationService)
     prompt("Нажмите Enter")
 
 
+def _read_unit_state(app: ApplicationService, unit: str) -> tuple[bool, bool]:
+    try:
+        info_obj = app.logs.source_info("journal", unit)
+        if isinstance(getattr(info_obj, "active", None), bool):
+            return bool(info_obj.active), bool(getattr(info_obj, "loaded", False))
+    except Exception:
+        pass
+    return bool(_unit_active(unit, app) is True), bool(_unit_known(unit, app) is True)
+
+
+def _append_group_lines(lines: list[str], group: str, entries: list[str]) -> None:
+    for idx in range(0, len(entries), 2):
+        chunk = entries[idx : idx + 2]
+        lines.append(kv(f"{group}:" if idx == 0 else "", "   ".join(chunk)))
+
+
+def _plugin_service_entries(
+    app: ApplicationService,
+    statuses: dict,
+    category: PluginCategory,
+) -> list[str]:
+    entries: list[str] = []
+    for plugin in app.protocols.list(category):
+        name = plugin.meta.name
+        st = statuses.get(name, {}) if isinstance(statuses, dict) else {}
+        if not isinstance(st, dict):
+            continue
+        if not (st.get("installed") or st.get("enabled") or st.get("running")):
+            continue
+        label = protocol_label(name, getattr(plugin.meta, "display_name", ""))
+        running = bool(st.get("running"))
+        enabled = bool(st.get("enabled"))
+        if running:
+            badge = f"{GREEN}● активно{NC}"
+        elif enabled:
+            badge = f"{RED}○ остановлен{NC}"
+        else:
+            badge = f"{DIM}○ выкл.{NC}"
+        entries.append(f"{label} {badge}")
+        info = st.get("info")
+        if isinstance(info, dict) and info.get("web_state"):
+            web_ok = info.get("web_state") == "active"
+            web_badge = f"{GREEN}● активно{NC}" if web_ok else f"{RED}○ остановлен{NC}"
+            entries.append(f"{label} WEB {web_badge}")
+    return entries
+
+
+def _services_panel_lines(state: AppState, app: ApplicationService) -> list[str]:
+    lines: list[str] = []
+    statuses = app.protocols.statuses(state)
+    core_map: dict[str, list[str]] = {}
+    for group, units in _CORE_SERVICE_GROUPS:
+        entries: list[str] = []
+        for label, unit in units:
+            active, loaded = _read_unit_state(app, unit)
+            if not (loaded or active or unit == "sing-box"):
+                continue
+            status = f"{GREEN}● активно{NC}" if active else f"{RED}○ остановлен{NC}"
+            entries.append(f"{label} {status}")
+        if entries:
+            core_map[group] = entries
+
+    if "Ядро" in core_map:
+        _append_group_lines(lines, "Ядро", core_map["Ядро"])
+    for title_label, category in (
+        ("Транспорты", PluginCategory.TRANSPORT),
+        ("Сетевые", PluginCategory.ENHANCEMENT),
+        ("Защита", PluginCategory.SECURITY),
+    ):
+        entries = _plugin_service_entries(app, statuses, category)
+        if entries:
+            _append_group_lines(lines, title_label, entries)
+    for group in ("Сервисы", "Фон"):
+        if group in core_map:
+            _append_group_lines(lines, group, core_map[group])
+    return lines or [f"{DIM}Нет сведений о службах.{NC}"]
+
+
+def _certs_panel_lines(app: ApplicationService) -> list[str]:
+    try:
+        raw = app.certificates.inventory()
+    except Exception as exc:
+        return [f"{RED}Не удалось прочитать сертификаты: {exc}{NC}"]
+    certs = (
+        [cert for cert in raw if isinstance(cert, IssuedCertificate)]
+        if isinstance(raw, (list, tuple))
+        else []
+    )
+    if not certs:
+        return [f"{DIM}Сертификаты не найдены.{NC}"]
+    lines: list[str] = []
+    for cert in certs:
+        status = _CERT_STATUS.get(cert.status, cert.status)
+        if cert.status == "expired":
+            status_colored = f"{RED}{status}{NC}"
+        elif cert.status == "expiring" or (cert.days_left is not None and cert.days_left < 14):
+            status_colored = f"{YELLOW}{status}{NC}"
+        elif cert.status == "ok":
+            status_colored = f"{GREEN}{status}{NC}"
+        else:
+            status_colored = f"{YELLOW}{status}{NC}"
+        days = (
+            f"осталось {cert.days_left} дн."
+            if cert.days_left is not None
+            else "срок неизвестен"
+        )
+        owners = ", ".join(cert.used_by) or "не назначен"
+        lines.append(f"  {BOLD}{cert.name:<22}{NC} {status_colored} · {days} · {DIM}{owners}{NC}")
+    return lines
+
+
+def _menu_services_and_certs(state: AppState, app: ApplicationService | None = None) -> None:
+    app = _application(app)
+    while True:
+        state = app.admin.load_state()
+        clear()
+        panel("🩺 Состояние служб HYDRA", _services_panel_lines(state, app), wrap=True)
+        panel("🔐 TLS-сертификаты", _certs_panel_lines(app), wrap=True)
+        choice = menu(
+            [
+                ("1", "🔐 Управление TLS-сертификатами", "Подробности, перевыпуск и удаление сертификатов"),
+                ("R", "🔄 Обновить", ""),
+                ("0", "↩ Назад", ""),
+            ],
+            "СЛУЖБЫ И СЕРТИФИКАТЫ",
+        )
+        if choice == "0":
+            return
+        if choice == "1":
+            _menu_certificates(state, app)
+
+
 def _menu_service_settings(
     state: AppState,
     app: ApplicationService | None = None,
@@ -359,6 +504,7 @@ def _menu_service_settings(
         sync_active = _unit_active("hydra-sync-agent.timer", app)
         clash_enabled = bool(getattr(state.network, "clash_api_enabled", False))
         traffic_active = _unit_active("hydra-traffic-daemon.service", app)
+        clash_fresh = traffic_daemon_fresh(state)
         panel(
             "Фоновые службы",
             [
@@ -367,7 +513,7 @@ def _menu_service_settings(
                     "Clash API:",
                     (
                         f"{GREEN}активно 🟢{NC}"
-                        if clash_enabled and traffic_active
+                        if clash_enabled and traffic_active and clash_fresh
                         else f"{YELLOW}ошибка службы 🟡{NC}"
                         if clash_enabled
                         else f"{DIM}неактивно ⚪{NC}"
@@ -377,25 +523,77 @@ def _menu_service_settings(
         )
         choice = menu(
             [
-                ("1", "📋 Просмотр системных логов", "Sing-Box, Sync-Agent, Fail2ban и др."),
-                ("2", "🔄 Sync Agent", "Проверка лимитов, сроков действия и обновление WARP-списков"),
-                ("3", "📊 Clash API", "Локальный API Sing-Box и демон статистики трафика"),
-                ("4", "🔐 TLS-сертификаты", "Сроки действия, принудительный перевыпуск и удаление"),
+                ("1", "🔄 Sync Agent", "Проверка лимитов, сроков действия и обновление WARP-списков"),
+                ("2", "📊 Clash API", "Локальный API Sing-Box и демон статистики трафика"),
                 ("0", "↩ Назад", ""),
             ],
-            "СЕРВИСНЫЕ НАСТРОЙКИ",
+            "ФОНОВЫЕ СЛУЖБЫ",
         )
 
         if choice == "0":
             break
         if choice == "1":
-            _menu_logs(state, app)
-        elif choice == "2":
             _menu_sync_agent(state, app)
-        elif choice == "3":
+        elif choice == "2":
             _menu_clash_api(state, app)
-        elif choice == "4":
-            _menu_certificates(state, app)
+
+
+def _nodes_summary_line(app: ApplicationService) -> str | None:
+    try:
+        views = app.nodes.list()
+    except Exception:
+        return None
+    if not isinstance(views, (list, tuple)) or not views:
+        return None
+    real_views = [
+        view for view in views
+        if isinstance(getattr(getattr(view, "management_check", None), "outcome", None), str)
+    ]
+    if not real_views:
+        return None
+    online = sum(1 for view in real_views if view.management_check.outcome == "ok")
+    return f"  🌐 {BOLD}Ноды:{NC} {GREEN if online == len(real_views) else YELLOW}{online} онлайн{NC} / {len(real_views)} всего"
+
+
+def _monitoring_warnings(
+    state: AppState,
+    app: ApplicationService,
+    *,
+    statuses: dict,
+    enabled_names: set[str],
+    disk_percent: float | None,
+    clash_enabled: bool,
+    traffic_active: bool,
+    clash_fresh: bool,
+) -> list[str]:
+    warnings: list[str] = []
+    down = [
+        protocol_label(name)
+        for name in sorted(enabled_names)
+        if not statuses.get(name, {}).get("running")
+    ]
+    if down:
+        warnings.append(f"Не работают протоколы: {', '.join(down)}")
+    if clash_enabled and (not traffic_active or not clash_fresh):
+        warnings.append("Clash API включён, но демон статистики не отвечает")
+    if disk_percent is not None and disk_percent >= 85.0:
+        warnings.append(f"Диск заполнен на {disk_percent:.0f}%")
+    try:
+        raw_certs = app.certificates.inventory()
+    except Exception:
+        raw_certs = ()
+    if isinstance(raw_certs, (list, tuple)):
+        for cert in raw_certs:
+            if not isinstance(cert, IssuedCertificate):
+                continue
+            if cert.status == "expired":
+                warnings.append(f"Сертификат {cert.name} истёк")
+            elif cert.status == "expiring" or (cert.days_left is not None and cert.days_left < 14):
+                when = f"через {cert.days_left} дн." if cert.days_left is not None else "скоро"
+                warnings.append(f"Сертификат {cert.name} истекает {when}")
+    if state.install.get("sync_config_pending"):
+        warnings.append("Есть неприменённые изменения конфигурации")
+    return warnings
 
 
 def menu_monitoring(
@@ -410,6 +608,8 @@ def menu_monitoring(
 
         load_str = "—"
         ram_str = "—"
+        disk_str = "—"
+        disk_percent: float | None = None
         averages = monitoring.load_averages()
         if averages is not None:
             load_str = f"{averages[0]:.2f}, {averages[1]:.2f}"
@@ -418,36 +618,76 @@ def menu_monitoring(
             ram_str = f"{ram_percent:.0f}%"
         except Exception:
             pass
+        try:
+            snap = monitoring.snapshot()
+            snap_disk_total = getattr(snap, "disk_total", None)
+            snap_disk_pct = getattr(snap, "disk_percent", None)
+            if (
+                isinstance(snap_disk_total, (int, float))
+                and snap_disk_total > 0
+                and isinstance(snap_disk_pct, (int, float))
+            ):
+                disk_percent = float(snap_disk_pct)
+                disk_str = f"{disk_percent:.0f}%"
+        except Exception:
+            pass
 
-        enabled_names = app.protocols.enabled_names(
+        enabled_names = set(app.protocols.enabled_names(
             state,
             PluginCategory.TRANSPORT,
-        )
+        ))
         statuses = app.protocols.statuses(state)
         running_count = sum(int(bool(statuses.get(name, {}).get("running"))) for name in enabled_names)
         users_count = len(state.users)
-        active_users = sum(not user.blocked for user in state.users)
+        active_users = sum(1 for user in state.users if access_status(user)[0])
         sync_active = _unit_active("hydra-sync-agent.timer", app)
+        clash_enabled = bool(getattr(state.network, "clash_api_enabled", False))
         traffic_active = _unit_active("hydra-traffic-daemon.service", app)
+        clash_fresh = traffic_daemon_fresh(state)
+        clash_dot = (
+            f"{GREEN}●{NC}"
+            if clash_enabled and traffic_active and clash_fresh
+            else f"{YELLOW}●{NC}"
+            if clash_enabled
+            else f"{DIM}○{NC}"
+        )
 
         lines = [
             f"  🔌 {BOLD}Протоколы:{NC} {GREEN}{running_count} работают{NC} / {len(enabled_names)} включено",
             f"  👥 {BOLD}Пользователи:{NC} {CYAN}{active_users} активны{NC} / {users_count} всего",
-            f"  🖥️  {BOLD}Система:{NC} Load Avg {YELLOW}{load_str}{NC}  │  RAM {YELLOW}{ram_str}{NC}",
+            f"  🖥️  {BOLD}Система:{NC} Load Avg {YELLOW}{load_str}{NC}  │  RAM {YELLOW}{ram_str}{NC}  │  Диск {YELLOW}{disk_str}{NC}",
             f"  📱 {BOLD}Устройства:{NC} {_device_summary(state).headline}",
-            f"  ⚙️  {BOLD}Фоновые службы:{NC} Sync Agent "
-            f"{f'{GREEN}●{NC}' if sync_active else f'{DIM}○{NC}'}  Clash API "
-            f"{f'{GREEN}●{NC}' if traffic_active else f'{DIM}○{NC}'}",
         ]
+        if nodes_line := _nodes_summary_line(app):
+            lines.append(nodes_line)
+        lines.append(
+            f"  ⚙️  {BOLD}Службы:{NC} Sync Agent "
+            f"{f'{GREEN}●{NC}' if sync_active else f'{DIM}○{NC}'}  Clash API {clash_dot}",
+        )
+        warnings = _monitoring_warnings(
+            state,
+            app,
+            statuses=statuses,
+            enabled_names=enabled_names,
+            disk_percent=disk_percent,
+            clash_enabled=clash_enabled,
+            traffic_active=traffic_active,
+            clash_fresh=clash_fresh,
+        )
+        if warnings:
+            lines.append("─" * 10)
+            lines.extend(f"  {YELLOW}⚠ {msg}{NC}" for msg in warnings)
         panel("💻  Состояние системы", lines)
 
         choice = menu(
             [
-                ("1", "📊 Потребление трафика", "Сводная статистика по протоколам и пользователям"),
+                ("1", "📊 Потребление трафика", "Сводная статистика по протоколам, нодам и пользователям"),
                 ("2", "🔌 Подключения и активность", "Активные сессии и недавние запросы пользователей"),
                 ("3", "📈 Живой монитор CPU/RAM", "Нагрузка системы, скорость сети и метрики"),
                 ("4", "📱 Устройства и сессии", "Кто подключён, с каких адресов и кто вне лимита"),
-                ("5", "⚙️ Фоновые службы и логи", "Учёт трафика, синхронизация и системные журналы"),
+                ("5", "📋 Системные логи", "Журналы ядра, транспортов и фоновых служб"),
+                ("6", "🩺 Службы и сертификаты", "Состояние юнитов HYDRA и сроки TLS-сертификатов"),
+                ("7", "⚙️ Фоновые службы (Sync Agent / Clash API)", "Настройки учёта трафика, таймера и ручной запуск"),
                 ("0", "↩ Назад", ""),
             ],
             "МОНИТОРИНГ",
@@ -463,6 +703,10 @@ def menu_monitoring(
         elif choice == "4":
             _show_devices(state, app)
         elif choice == "5":
+            _menu_logs(state, app)
+        elif choice == "6":
+            _menu_services_and_certs(state, app)
+        elif choice == "7":
             _menu_service_settings(state, app)
 
 
@@ -478,6 +722,7 @@ __all__ = [
     "_menu_clash_api",
     "_menu_logs",
     "_menu_service_settings",
+    "_menu_services_and_certs",
     "_menu_sync_agent",
     "_read_log_source",
     "_show_connections",
@@ -485,7 +730,6 @@ __all__ = [
     "_show_log_file",
     "_show_log_source",
     "_show_realtime_sys_monitor",
-    "_show_status",
     "_show_traffic_combined",
     "_sync_agent_log_snapshot",
     "_unit_active",

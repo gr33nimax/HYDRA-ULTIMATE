@@ -38,8 +38,19 @@ from .configuration import (
 )
 
 
+_NUM = r"([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)"
+
 _METRIC = re.compile(
-    r'^mtproto_user_(?:client_to_upstream|upstream_to_client)_bytes_total\{[^}]*user="([^"]+)"[^}]*}\s+(\d+(?:\.\d+)?)$'
+    rf'^mtproto_user_(?:client_to_upstream|upstream_to_client)_bytes_total\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
+)
+_METRIC_TX = re.compile(
+    rf'^mtproto_user_client_to_upstream_bytes_total\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
+)
+_METRIC_RX = re.compile(
+    rf'^mtproto_user_upstream_to_client_bytes_total\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
+)
+_METRIC_ACTIVE = re.compile(
+    rf'^mtproto_user_connections_active\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
 )
 
 
@@ -58,6 +69,60 @@ def parse_metrics(text: str) -> dict[str, int]:
             except ValueError:
                 continue
     return totals
+
+
+def parse_connections(text: str) -> dict[str, dict[str, int]]:
+    """Parse per-user active connection gauges and directional byte counters."""
+    stats: dict[str, dict[str, int]] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        for regex, key in (
+            (_METRIC_ACTIVE, "connections"),
+            (_METRIC_RX, "rx"),
+            (_METRIC_TX, "tx"),
+        ):
+            match = regex.match(line)
+            if not match:
+                continue
+            try:
+                value = max(0, int(float(match[2])))
+            except ValueError:
+                break
+            entry = stats.setdefault(match[1], {"connections": 0, "rx": 0, "tx": 0})
+            entry[key] += value
+            break
+    return {name: entry for name, entry in stats.items() if entry["connections"] > 0}
+
+
+def observe_connections(
+    state: PluginStateAccess,
+    *,
+    metrics: Callable[[], str] | None = None,
+) -> list[dict]:
+    """Return active mtproto_zig client sessions mapped to HYDRA users."""
+    reader = fetch_metrics if metrics is None else metrics
+    try:
+        parsed = parse_connections(reader())
+    except (OSError, ValueError, urllib.error.URLError):
+        return []
+    if not parsed:
+        return []
+    rows: list[dict] = []
+    for user in state.users:
+        entry = parsed.get(derive_username(user.uuid))
+        if not entry:
+            continue
+        rows.append(
+            {
+                "email": user.email,
+                "online": True,
+                "rx": entry["rx"],
+                "tx": entry["tx"],
+                "connections": entry["connections"],
+                "last_handshake": 0,
+            }
+        )
+    return rows
 
 
 def _load_totals(path: Path) -> dict[str, dict[str, int]]:
@@ -114,7 +179,7 @@ class MtprotoZigPlugin(DecoyThemeSupport, BasePlugin):
         actions=("update_binary",),
         commands=("set_domain", "set_web_settings", "set_decoy_theme"),
         tls_domain_source="protocol",
-        connection_source="none",
+        connection_source="plugin",
         config_defaults=(
             (ROUTE_KEY, configuration.route_metadata()),
             ("decoy_theme", "landing"),
@@ -426,7 +491,19 @@ class MtprotoZigPlugin(DecoyThemeSupport, BasePlugin):
             "error",
         )
 
+    def connected_clients(self, state: PluginStateAccess | None = None) -> list[dict]:
+        """Return active mtproto_zig client sessions from Prometheus metrics."""
+        if state is None:
+            return []
+        return observe_connections(state)
+
     def traffic(self, state: PluginStateAccess) -> dict[str, int]:
+        if any(
+            isinstance(user.credentials.get(self.meta.name), dict)
+            and "traffic_used_bytes" in user.credentials.get(self.meta.name, {})
+            for user in state.users
+        ):
+            return super().traffic(state)
         return self.traffic_snapshot(state) or {}
 
     def traffic_snapshot(self, state: PluginStateAccess) -> dict[str, int] | None:

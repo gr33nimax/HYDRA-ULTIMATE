@@ -259,10 +259,14 @@ def _log_summary(
     )
 
 
+_IDLE_HEARTBEAT_INTERVAL = 8.0
+
+
 def run_daemon() -> None:
     """Poll Clash API forever, persisting only monotonic traffic deltas."""
     last_summary_at = 0.0
     last_api_error_at = 0.0
+    last_persisted_at: float | None = None
 
     while True:
         try:
@@ -287,25 +291,37 @@ def run_daemon() -> None:
                 time.sleep(10)
                 continue
 
-            evidence = collect_traffic_evidence(HOST)
+            now_mono = time.monotonic()
+            has_tracked = bool(state.install.get("traffic_connection_counters"))
+            if (
+                not connections
+                and not has_tracked
+                and last_persisted_at is not None
+                and (now_mono - last_persisted_at) < _IDLE_HEARTBEAT_INTERVAL
+            ):
+                counters_updated = False
+            else:
+                evidence = collect_traffic_evidence(HOST)
 
-            def account(latest: AppState) -> bool:
-                updated = apply_connection_snapshot(
-                    latest,
-                    connections,
-                    replace(
-                        evidence,
-                        source_addresses={"amneziawg": _awg_source_addresses(latest)},
-                    ),
-                )
-                _enforce_device_limits(
-                    latest,
-                    port=latest.network.clash_api_port,
-                    secret=latest.network.clash_api_secret,
-                )
-                return updated
+                def account(latest: AppState) -> bool:
+                    updated = apply_connection_snapshot(
+                        latest,
+                        connections,
+                        replace(
+                            evidence,
+                            source_addresses={"amneziawg": _awg_source_addresses(latest)},
+                        ),
+                    )
+                    _enforce_device_limits(
+                        latest,
+                        port=latest.network.clash_api_port,
+                        secret=latest.network.clash_api_secret,
+                    )
+                    return updated
 
-            state, counters_updated = update_state(account)
+                state, counters_updated = update_state(account)
+                last_persisted_at = now_mono
+
             current = time.monotonic()
             if current - last_summary_at >= 300:
                 _log_summary(

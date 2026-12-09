@@ -133,3 +133,26 @@ def test_log_viewer_is_presentation_only() -> None:
             violations.append(f"{node.lineno}: HOST")
 
     assert violations == []
+
+
+def test_open_stream_includes_context_lines_by_default(tmp_path: Path) -> None:
+    log_file = tmp_path / "sync-agent.log"
+    log_file.write_text("line\n", encoding="utf-8")
+    commands: list[list[str]] = []
+
+    def fake_popen(cmd, **_kwargs):
+        commands.append(cmd)
+        return Mock(poll=Mock(return_value=None))
+
+    ops = HostLogOperations(
+        run_command=Mock(),
+        popen_command=fake_popen,
+        unit_active=Mock(return_value=True),
+        unit_known=Mock(return_value=True),
+    )
+
+    ops.open_stream("file", str(log_file))
+    ops.open_stream("journal", "sing-box", tail_lines=0)
+
+    assert "--lines=15" in commands[0]
+    assert "-n" in commands[1] and commands[1][commands[1].index("-n") + 1] == "0"

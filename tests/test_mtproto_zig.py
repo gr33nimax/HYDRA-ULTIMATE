@@ -248,3 +248,53 @@ def test_mtproto_zig_status_respects_disabled_state_and_apply_plans_without_conf
     assert len(captured) == 1
     assert isinstance(captured[0], str) and captured[0] != ""
 
+
+def test_metrics_parser_handles_scientific_notation_and_active_connections():
+    username = derive_username("user-a")
+    user_b = derive_username("user-b")
+    payload = (
+        f'mtproto_user_connections_active{{user="{username}"}} 2\n'
+        f'mtproto_user_client_to_upstream_bytes_total{{user="{username}"}} 5.0e+02\n'
+        f'mtproto_user_upstream_to_client_bytes_total{{user="{username}"}} 1.5e+06\n'
+        f'mtproto_user_connections_active{{user="{user_b}"}} 0\n'
+        f'mtproto_user_client_to_upstream_bytes_total{{user="{user_b}"}} 100\n'
+    )
+
+    assert mtproto_plugin.parse_metrics(payload) == {
+        username: 1_500_500,
+        user_b: 100,
+    }
+
+    app_state = _two_user_state()
+    rows = mtproto_plugin.observe_connections(app_state, metrics=lambda: payload)
+    assert rows == [
+        {
+            "email": "a@example",
+            "online": True,
+            "rx": 1_500_000,
+            "tx": 500,
+            "connections": 2,
+            "last_handshake": 0,
+        }
+    ]
+
+    plugin = MtprotoZigPlugin()
+    assert plugin.meta.capabilities.connection_source == "plugin"
+    with patch("hydra.plugins.mtproto_zig.plugin.fetch_metrics", return_value=payload):
+        assert plugin.connected_clients(app_state) == rows
+    with patch("hydra.plugins.mtproto_zig.plugin.fetch_metrics", side_effect=OSError("down")):
+        assert plugin.connected_clients(app_state) == []
+
+
+def test_mtproto_zig_traffic_reads_stored_credentials_after_reset():
+    plugin = MtprotoZigPlugin()
+    app_state = _two_user_state()
+    app_state.users[0].credentials["mtproto_zig"] = {"traffic_used_bytes": 0}
+    app_state.users[1].credentials["mtproto_zig"] = {"traffic_used_bytes": 4096}
+
+    with patch("hydra.plugins.mtproto_zig.plugin.observe_traffic") as scrape:
+        result = plugin.traffic(app_state)
+
+    scrape.assert_not_called()
+    assert result == {"b@example": 4096}
+

@@ -32,6 +32,8 @@ PROTOCOL_LABELS = {
     "mieru": "Mieru",
     "naive": "NaiveProxy",
     "vless": "VLESS",
+    "vless_cdn": "VLESS CDN",
+    "mtproto_zig": "MTProto Zig",
     "wdtt": "qWDTT",
     "calls": "Hydra VK Tunnel",
 }

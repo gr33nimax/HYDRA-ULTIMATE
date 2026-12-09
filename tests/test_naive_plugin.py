@@ -669,3 +669,39 @@ def test_naive_status_respects_disabled_state_and_apply_skips_rebuild_on_syntax_
 
     rebuild.assert_not_called()
 
+
+def test_naive_traffic_prefers_stored_credentials_after_refresh():
+    p = NaivePlugin()
+    user_a = _make_user("a@x.com", uuid="uuid-a")
+    user_b = _make_user("b@x.com", uuid="uuid-b")
+    user_a.credentials["naive"] = {"traffic_used_bytes": 0}
+    user_b.credentials["naive"] = {"traffic_used_bytes": 2048}
+    state = _make_state([user_a, user_b])
+
+    with patch("hydra.plugins.naive.access_logs.read_traffic") as legacy_reader:
+        assert p.traffic(state) == {"b@x.com": 2048}
+
+    legacy_reader.assert_not_called()
+
+
+def test_recent_connections_skips_stale_gz_archives_by_mtime(tmp_path):
+    import os
+    from hydra.plugins.naive.access_logs import recent_connections
+
+    p = NaivePlugin()
+    user = _make_user("a@x.com", uuid="uuid-a")
+    state = _make_state([user])
+    stale_gz = tmp_path / "access.log.1.gz"
+    stale_gz.write_bytes(b"not-even-valid-gzip")
+    old_ts = 1_000_000.0
+    os.utime(stale_gz, (old_ts, old_ts))
+
+    rows = recent_connections(
+        state,
+        log_dir=tmp_path,
+        derive_username=p._derive_username,
+        now=old_ts + 1000,
+        window_seconds=300,
+    )
+    assert rows == []
+
