@@ -25,7 +25,6 @@ from hydra.ui._menus.users_links import (
     _client_artifacts,
     _show_subscription_links,
     _user_configs,
-    _user_links,
     open_device_menu,
 )
 from hydra.ui._menus.users_subscription import (
@@ -43,6 +42,7 @@ from hydra.ui.tui import (
     RED,
     _bar,
     _bytes_auto,
+    ask,
     clear,
     confirm,
     error,
@@ -61,6 +61,13 @@ def _application(app: ApplicationService | None = None) -> ApplicationService:
     if app is None:
         raise ValueError("ApplicationService must be injected by the UI facade")
     return app
+
+
+def _refresh_traffic_safely(app: ApplicationService, state: AppState) -> None:
+    try:
+        app.traffic.refresh(state)
+    except Exception:
+        pass
 
 
 def protocol_access_choices(
@@ -84,7 +91,7 @@ def detail_menu_choices(
     blocked: bool,
 ) -> list[tuple[str, str, str]]:
     """Build the stable user-detail action list without running TUI effects."""
-    block_label = "Разблокировать" if blocked else "Заблокировать"
+    block_label = "🔓 Разблокировать" if blocked else "🔒 Заблокировать"
     return [
         (
             "1",
@@ -98,7 +105,7 @@ def detail_menu_choices(
         ),
         (
             "3",
-            f"🔒🔓 {block_label}",
+            block_label,
             "Переключить статус блокировки",
         ),
         (
@@ -126,6 +133,11 @@ def detail_menu_choices(
             "9",
             "🔑 Сменить HydraBox JWE-ключ",
             "Немедленно отозвать все старые HydraBox-ссылки",
+        ),
+        (
+            "S",
+            "📊 Статистика по протоколам",
+            "Детализация потребления трафика по транспортам",
         ),
         (
             "T",
@@ -219,10 +231,12 @@ def edit_global_configuration_names(
     if user is None and state.users:
         user = state.users[0]
     if user is None:
-        warn("Сначала добавьте пользователя, чтобы получить список конфигураций.")
-        prompt("Нажмите Enter")
-        return
+        user = User(email="preview", uuid="00000000-0000-0000-0000-000000000000")
     edit_configuration_name(state, user, app, global_scope=True, node_id=node_id, protocol_name=protocol_name)
+
+
+def _sorted_users(state: AppState) -> list[User]:
+    return sorted(state.users, key=lambda item: item.email.casefold())
 
 
 def _select_user(
@@ -236,9 +250,10 @@ def _select_user(
         warn("Нет пользователей.")
         return None
 
-    app.traffic.refresh(state)
+    _refresh_traffic_safely(app, state)
+    ordered = _sorted_users(state)
     print(f"\n  {CYAN}Пользователи:{NC}\n")
-    for i, user in enumerate(state.users, 1):
+    for i, user in enumerate(ordered, 1):
         available, reason = get_user_access_status(user)
         icon = f"{GREEN}🟢{NC}" if available else f"{RED}🔴{NC}"
         used = _bytes_auto(user.traffic_used_bytes)
@@ -251,15 +266,18 @@ def _select_user(
         )
     print()
 
+    raw = prompt(prompt_text or "Номер пользователя (0 — отмена)", "0").strip()
+    if raw in ("", "0"):
+        return None
     try:
-        index = int(prompt(prompt_text or "Номер пользователя", "1")) - 1
+        index = int(raw) - 1
     except ValueError:
         warn("Введите число.")
         return None
-    if not 0 <= index < len(state.users):
+    if not 0 <= index < len(ordered):
         warn("Неверный номер.")
         return None
-    return state.users[index]
+    return ordered[index]
 
 
 def _show_user_detail(
@@ -361,31 +379,46 @@ def _show_users(
     app: ApplicationService | None = None,
 ):
     app = _application(app)
-    clear()
-    if not state.users:
-        warn("Нет пользователей.")
-        prompt("Нажмите Enter")
-        return
-    title("Список пользователей")
-    print()
-    app.traffic.refresh(state)
-    print(
-        f"  {BOLD}{'Пользователь':<30} {'Статус':<17} "
-        f"{'Трафик':>20} {'Действует до':>12}{NC}"
-    )
-    print(f"  {DIM}{'─' * 83}{NC}")
-    for user in sorted(state.users, key=lambda item: item.email.casefold()):
-        available, reason = get_user_access_status(user)
-        color = GREEN if available else RED
-        limit = f"{user.traffic_limit_gb:g} GiB" if user.traffic_limit_gb else "∞"
-        traffic = f"{_bytes_auto(user.traffic_used_bytes)} / {limit}"
-        expiry = user.expiry_date[:10] if user.expiry_date else "∞"
+    while True:
+        clear()
+        if not state.users:
+            warn("Нет пользователей.")
+            prompt("Нажмите Enter")
+            return
+        title("Список пользователей")
+        print()
+        _refresh_traffic_safely(app, state)
+        ordered = _sorted_users(state)
         print(
-            f"  {color}●{NC} {BOLD}{user.email:<28}{NC} "
-            f"{color}{reason:<17}{NC} {traffic:>20} {expiry:>12}"
+            f"  {BOLD}{'#':<3} {'Пользователь':<28} {'Статус':<17} "
+            f"{'Трафик':>19} {'Действует до':>12}{NC}"
         )
-    print()
-    prompt("Нажмите Enter")
+        print(f"  {DIM}{'─' * 83}{NC}")
+        for index, user in enumerate(ordered, 1):
+            available, reason = get_user_access_status(user)
+            color = GREEN if available else RED
+            limit = f"{user.traffic_limit_gb:g} GiB" if user.traffic_limit_gb else "∞"
+            traffic = f"{_bytes_auto(user.traffic_used_bytes)} / {limit}"
+            expiry = user.expiry_date[:10] if user.expiry_date else "∞"
+            print(
+                f"  {index:<3d}{color}●{NC} {BOLD}{user.email:<26}{NC} "
+                f"{color}{reason:<17}{NC} {traffic:>19} {expiry:>12}"
+            )
+        print()
+        raw = prompt("Номер пользователя для управления (0 — назад)", "0").strip()
+        if raw in ("", "0"):
+            return
+        try:
+            selected_index = int(raw) - 1
+        except ValueError:
+            warn("Введите номер пользователя или 0 для возврата.")
+            prompt("Нажмите Enter")
+            continue
+        if not 0 <= selected_index < len(ordered):
+            warn("Пользователь с таким номером не найден.")
+            prompt("Нажмите Enter")
+            continue
+        _user_detail_menu(state, ordered[selected_index], app)
 
 
 def _add_user(state: AppState, app: ApplicationService | None = None):
@@ -394,18 +427,19 @@ def _add_user(state: AppState, app: ApplicationService | None = None):
     clear()
     title("Добавить пользователя")
 
-    enabled_transports = app.protocols.enabled_subscription_names(
-        state,
-        PluginCategory.TRANSPORT,
+    enabled_transports = sorted(
+        app.protocols.enabled_subscription_names(
+            state,
+            PluginCategory.TRANSPORT,
+        ),
     )
     if enabled_transports:
-        protocol_names = ", ".join(sorted(enabled_transports))
-        info(f"Конфиги будут созданы для: {protocol_names}")
+        info(f"Конфиги будут созданы для: {', '.join(enabled_transports)}")
     else:
         warn("Нет включённых протоколов — конфиги не будут созданы")
     print()
 
-    email = prompt("Email пользователя").strip().lower()
+    email = prompt("Имя или email пользователя").strip().lower()
     if not email:
         return
     if not re.fullmatch(r"\S+", email):
@@ -422,13 +456,19 @@ def _add_user(state: AppState, app: ApplicationService | None = None):
         uuid=str(_uuid.uuid4()),
         created_at=datetime.now().isoformat(),
     )
-    app.add_user(state, user)
+    try:
+        app.add_user(state, user)
+    except Exception as exc:
+        error(f"Не удалось создать пользователя: {exc}")
+        prompt("Нажмите Enter")
+        return
     success(f"Пользователь {email} создан")
     if enabled_transports:
         success(
             f"Конфиги сгенерированы для {len(enabled_transports)} протокол(ов)"
         )
-    prompt("Нажмите Enter")
+    if confirm(f"Открыть карточку {user.email}?", default=True):
+        _user_detail_menu(state, user, app)
 
 
 def _change_protocol_access(
@@ -476,21 +516,33 @@ def _change_traffic_limit(
     user: User,
     app: ApplicationService,
 ) -> None:
-    new_limit = prompt(
-        "Введите лимит трафика в GiB (0 или пусто для безлимита)",
-        default=str(user.traffic_limit_gb or ""),
+    current = f"{user.traffic_limit_gb:g}" if user.traffic_limit_gb else "0"
+    new_limit = ask(
+        "Лимит трафика в GiB (0 — без ограничений)",
+        default=current,
     )
+    if new_limit is None:
+        return
     try:
         value = float(new_limit) if new_limit.strip() else 0.0
         if not math.isfinite(value) or value < 0:
             raise ValueError
-        user.traffic_limit_gb = value
-        app.admin.save_state(state)
-        label = f"{value:g} GiB" if value else "без ограничений"
-        success(f"Лимит трафика: {label}")
-        _reconcile_user_access(state, user, app)
     except ValueError:
         error("Лимит должен быть неотрицательным конечным числом.")
+        prompt("Нажмите Enter")
+        return
+    previous = user.traffic_limit_gb
+    user.traffic_limit_gb = value
+    try:
+        app.admin.save_state(state)
+    except Exception as exc:
+        user.traffic_limit_gb = previous
+        error(f"Не удалось сохранить лимит трафика: {exc}")
+        prompt("Нажмите Enter")
+        return
+    label = f"{value:g} GiB" if value else "без ограничений"
+    success(f"Лимит трафика: {label}")
+    _reconcile_user_access(state, user, app)
     prompt("Нажмите Enter")
 
 
@@ -500,24 +552,36 @@ def _change_expiry(
     app: ApplicationService,
 ) -> None:
     current = user.expiry_date[:10] if user.expiry_date else ""
-    new_expiry = prompt(
-        "Введите срок действия подписки (ГГГГ-ММ-ДД, или пусто для безлимита)",
-        default=current,
+    hint = (
+        "Срок действия (ГГГГ-ММ-ДД; '-' — сделать бессрочной)"
+        if current
+        else "Срок действия (ГГГГ-ММ-ДД; Enter — бессрочно)"
     )
-    if not new_expiry.strip():
+    new_expiry = ask(hint, default=current)
+    if new_expiry is None:
+        return
+    cleaned = new_expiry.strip()
+    previous = user.expiry_date
+    if cleaned in ("", "-", "0"):
         user.expiry_date = ""
-        app.admin.save_state(state)
-        success(f"Подписка для {user.email} сделана бессрочной")
+        message = f"Подписка для {user.email} сделана бессрочной"
     else:
         try:
-            datetime.strptime(new_expiry.strip(), "%Y-%m-%d")
+            datetime.strptime(cleaned, "%Y-%m-%d")
         except ValueError:
             error("Неверный формат даты! Используйте ГГГГ-ММ-ДД.")
             prompt("Нажмите Enter")
             return
-        user.expiry_date = f"{new_expiry.strip()}T23:59:59Z"
+        user.expiry_date = f"{cleaned}T23:59:59Z"
+        message = f"Срок действия подписки для {user.email} установлен до {cleaned}"
+    try:
         app.admin.save_state(state)
-        success(f"Срок действия подписки для {user.email} установлен до {new_expiry.strip()}")
+    except Exception as exc:
+        user.expiry_date = previous
+        error(f"Не удалось сохранить срок действия: {exc}")
+        prompt("Нажмите Enter")
+        return
+    success(message)
     _reconcile_user_access(state, user, app)
     prompt("Нажмите Enter")
 
@@ -531,12 +595,13 @@ def _user_detail_menu(
     app = _application(app)
     while True:
         clear()
-        app.traffic.refresh(state)
+        _refresh_traffic_safely(app, state)
         user = find_user(state, user.email) or user
 
         available, access_reason = get_user_access_status(user)
         status_icon = f"{GREEN}🟢{NC}" if available else f"{RED}🔴{NC}"
         limit = f"{user.traffic_limit_gb:g} GiB" if user.traffic_limit_gb else "∞"
+        limit_bytes = int(user.traffic_limit_gb * 1073741824) if user.traffic_limit_gb else 0
         expiry = user.expiry_date[:10] if user.expiry_date else "∞"
         panel(
             f"Пользователь: {user.email}",
@@ -546,6 +611,7 @@ def _user_detail_menu(
                     "Трафик:",
                     f"{_bytes_auto(user.traffic_used_bytes)} / {limit}",
                 ),
+                *([kv("Прогресс:", _bar(user.traffic_used_bytes, limit_bytes))] if limit_bytes else []),
                 kv("Действует до:", expiry),
                 kv("Создан:", user.created_at[:10] if user.created_at else "—"),
                 kv(
@@ -565,6 +631,12 @@ def _user_detail_menu(
             info("Включённые протоколы: " + ", ".join(sorted(enabled_transports)))
         else:
             warn("Нет включённых транспортных протоколов")
+        disabled_personal = [
+            name for name in sorted(user.disabled_protocols)
+            if supports_personal_protocol_access(name)
+        ]
+        if disabled_personal:
+            warn("Отключены для пользователя: " + ", ".join(disabled_personal))
         print()
 
         choice = menu(
@@ -584,10 +656,14 @@ def _user_detail_menu(
             _change_expiry(state, user, app)
         elif choice == "6":
             if confirm(f"Удалить {user.email}?", default=False):
-                app.remove_user(state, user.email)
-                success(f"Пользователь {user.email} удалён")
-                prompt("Нажмите Enter")
-                return
+                try:
+                    app.remove_user(state, user.email)
+                    success(f"Пользователь {user.email} удалён")
+                    prompt("Нажмите Enter")
+                    return
+                except Exception as exc:
+                    error(f"Не удалось удалить пользователя: {exc}")
+                    prompt("Нажмите Enter")
         elif choice == "7":
             old_email = user.email
             new_email = (
@@ -603,7 +679,7 @@ def _user_detail_menu(
                 success(
                     f"Пользователь {old_email} переименован в {new_email}",
                 )
-            except ValueError as exc:
+            except Exception as exc:
                 error(str(exc))
             prompt("Нажмите Enter")
         elif choice == "8":
@@ -613,21 +689,29 @@ def _user_detail_menu(
                 "Сменить JWE-ключ? Старые HydraBox-ссылки сразу перестанут работать.",
                 default=False,
             ):
-                app.rotate_user_hydrabox_key(state, user.email)
-                success(
-                    "HydraBox JWE-ключ обновлён; выдайте новую ссылку.",
-                )
+                try:
+                    app.rotate_user_hydrabox_key(state, user.email)
+                    success(
+                        "HydraBox JWE-ключ обновлён; выдайте новую ссылку.",
+                    )
+                except Exception as exc:
+                    error(f"Не удалось обновить JWE-ключ: {exc}")
                 prompt("Нажмите Enter")
+        elif choice.upper() == "S":
+            _show_user_detail(state, user, app)
         elif choice.upper() == "T":
             if confirm(
                 f"Обнулить счётчик трафика для {user.email}?",
                 default=False,
             ):
-                latest = app.traffic.reset_user_traffic_state(user.email)
-                latest_user = next(item for item in latest.users if item.email == user.email)
-                user.traffic_used_bytes = latest_user.traffic_used_bytes
-                user.credentials = latest_user.credentials
-                success("Счётчик трафика пользователя обнулён.")
+                try:
+                    latest = app.traffic.reset_user_traffic_state(user.email)
+                    latest_user = next(item for item in latest.users if item.email == user.email)
+                    user.traffic_used_bytes = latest_user.traffic_used_bytes
+                    user.credentials = latest_user.credentials
+                    success("Счётчик трафика пользователя обнулён.")
+                except Exception as exc:
+                    error(f"Не удалось сбросить счётчик трафика: {exc}")
                 prompt("Нажмите Enter")
         elif choice.upper() == "N":
             edit_configuration_name(state, user, app)
@@ -646,15 +730,21 @@ def _reconcile_user_access(
     app = _application(app)
     entitled, reason = get_user_entitlement_status(user)
     if not entitled and not user.blocked:
-        app.block_user(state, user.email)
-        warn(f"Доступ отключён: {reason}.")
+        try:
+            app.block_user(state, user.email)
+            warn(f"Доступ отключён: {reason}.")
+        except Exception as exc:
+            error(f"Не удалось отключить доступ: {exc}")
     elif entitled and user.blocked:
         if confirm(
             "Ограничения больше не превышены. Разблокировать пользователя?",
             default=True,
         ):
-            app.unblock_user(state, user.email)
-            success("Пользователь разблокирован")
+            try:
+                app.unblock_user(state, user.email)
+                success("Пользователь разблокирован")
+            except Exception as exc:
+                error(f"Не удалось разблокировать пользователя: {exc}")
 
 
 def _toggle_block(
@@ -670,11 +760,17 @@ def _toggle_block(
             error(f"Нельзя разблокировать: {reason}. Сначала измените лимит или срок действия.")
             prompt("Нажмите Enter")
             return
-        app.unblock_user(state, user.email)
-        success(f"{user.email} разблокирован")
+        try:
+            app.unblock_user(state, user.email)
+            success(f"{user.email} разблокирован")
+        except Exception as exc:
+            error(f"Не удалось разблокировать {user.email}: {exc}")
     else:
-        app.block_user(state, user.email)
-        success(f"{user.email} заблокирован")
+        try:
+            app.block_user(state, user.email)
+            success(f"{user.email} заблокирован")
+        except Exception as exc:
+            error(f"Не удалось заблокировать {user.email}: {exc}")
     prompt("Нажмите Enter")
 
 
@@ -684,6 +780,7 @@ def menu_users(state: AppState, app: ApplicationService | None = None):
     while True:
         clear()
         title("Пользователи")
+        _refresh_traffic_safely(app, state)
 
         total = len(state.users)
         active = sum(1 for user in state.users if get_user_access_status(user)[0])
@@ -695,26 +792,21 @@ def menu_users(state: AppState, app: ApplicationService | None = None):
             [
                 (
                     "1",
-                    "📋 Список пользователей",
-                    "Просмотр всех пользователей",
+                    "👥 Пользователи и управление",
+                    "Список, статус, ссылки, конфиги и лимиты",
                 ),
                 (
                     "2",
-                    "👤 Добавить пользователя",
+                    "➕ Добавить пользователя",
                     "Создать нового пользователя",
                 ),
                 (
                     "3",
-                    "🔧  Управление пользователем",
-                    "Конфиги, блокировка, удаление",
-                ),
-                (
-                    "4",
                     "🔗 Сервер подписок",
                     "Управление фоновым сервисом подписок",
                 ),
                 (
-                    "5",
+                    "4",
                     "✏️ Общие названия конфигураций",
                     "Названия для всех пользователей",
                 ),
@@ -728,12 +820,8 @@ def menu_users(state: AppState, app: ApplicationService | None = None):
         elif choice == "2":
             _add_user(state, app)
         elif choice == "3":
-            user = _select_user(state, app=app)
-            if user:
-                _user_detail_menu(state, user, app)
-        elif choice == "4":
             menu_subscription_server(state, app)
-        elif choice == "5":
+        elif choice == "4":
             edit_global_configuration_names(state, app)
         elif choice == "0":
             return
@@ -751,7 +839,6 @@ __all__ = [
     "_toggle_block",
     "_user_configs",
     "_user_detail_menu",
-    "_user_links",
     "detail_menu_choices",
     "edit_configuration_name",
     "edit_global_configuration_names",

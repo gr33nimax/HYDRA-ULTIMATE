@@ -9,6 +9,7 @@ from hydra.ui.tui import (
     NC,
     RED,
     YELLOW,
+    ask,
     clear,
     error,
     info,
@@ -197,12 +198,17 @@ def menu_subscription_server(state: AppState, app: ApplicationService):
             ("3", "🔄 Перезапустить", "Перезапустить службу hydra-sub"),
             ("4", "🌐 Настроить домен подписок", ""),
         ]
-        if sub_domain and not has_certificate:
+        if sub_domain:
+            cert_desc = (
+                "Проверить или перевыпустить сертификат для текущего домена"
+                if has_certificate
+                else "Standalone HTTP challenge"
+            )
             options.append(
                 (
                     "5",
-                    "🔑 Получить SSL-сертификат через Certbot",
-                    "Standalone HTTP challenge",
+                    "🔑 Получить / обновить SSL-сертификат через Certbot",
+                    cert_desc,
                 )
             )
         options.append(("0", "↩ Назад", ""))
@@ -225,15 +231,33 @@ def menu_subscription_server(state: AppState, app: ApplicationService):
                 has_certificate=has_certificate,
             )
         elif choice == "4":
-            new_domain = prompt(
-                "Введите выделенный домен подписок "
-                "(например, sub.example.com)",
-                default=sub_domain,
+            hint = (
+                "Домен подписок (sub.example.com; '-' — сбросить на IP)"
+                if sub_domain
+                else "Введите выделенный домен подписок (например, sub.example.com)"
             )
-            app.admin.update_subscription_domain(state, new_domain)
-            success(f"Домен подписок обновлён: {new_domain}")
+            new_domain = ask(hint, default=sub_domain)
+            if new_domain is None:
+                continue
+            cleaned = "" if new_domain.strip() in ("-", "none") else new_domain.strip()
+            try:
+                result = app.admin.update_subscription_domain(state, cleaned)
+            except Exception as exc:
+                error(f"Не удалось обновить домен подписок: {exc}")
+            else:
+                if getattr(result, "ok", True):
+                    if cleaned:
+                        success(f"Домен подписок обновлён: {cleaned}")
+                    else:
+                        success("Домен подписок сброшен; используется адрес сервера")
+                else:
+                    error(
+                        getattr(result, "detail", "")
+                        or getattr(result, "message", "")
+                        or "Не удалось обновить домен подписок",
+                    )
             prompt("Нажмите Enter")
-        elif choice == "5" and sub_domain and not has_certificate:
+        elif choice == "5" and sub_domain:
             if _obtain_cert_for_sub(state, app):
                 app.admin.refresh_subscription_routing(state)
                 app.admin.restart_unit("hydra-sub")

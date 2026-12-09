@@ -251,26 +251,6 @@ def _clear_artifact_history() -> None:
     clear()
 
 
-def _user_links(
-    state: AppState,
-    user: User,
-    app: ApplicationService | None = None,
-) -> None:
-    """Show every per-user client artifact through the plugin contract."""
-    app = _application(app)
-    clear()
-    print(
-        f"\n  {CYAN}Конфиги и ссылки для {BOLD}{user.email}{NC}\n",
-    )
-    artifacts = _client_artifacts(state, user, app)
-    if not artifacts:
-        warn("Нет доступных клиентских конфигураций.")
-    for artifact in artifacts:
-        _render_inline_artifact(artifact, state, user, app)
-    prompt("Нажмите Enter")
-    _clear_artifact_history()
-
-
 def _show_subscription_links(
     state: AppState,
     user: User,
@@ -278,21 +258,28 @@ def _show_subscription_links(
 ) -> None:
     """Show canonical subscription endpoints separately from raw artifacts."""
     app = _application(app)
-    clear()
-    title(f"Подписка: {user.email}")
-    if not app.admin.unit_active("hydra-sub"):
-        warn(
-            "Сервер подписок не запущен. Включите его в меню «Сервер подписок», затем повторите попытку.",
-        )
-        prompt("Нажмите Enter")
-        return
-    cert_file, key_file = app.admin.subscription_certificate(state)
-    if not cert_file or not key_file:
-        warn(
-            "Сервер подписок не готов: HTTPS-сертификат отсутствует.",
-        )
-        prompt("Нажмите Enter")
-        return
+    while True:
+        clear()
+        title(f"Подписка: {user.email}")
+        unit_active = app.admin.unit_active("hydra-sub")
+        cert_file, key_file = app.admin.subscription_certificate(state)
+        if not unit_active or not cert_file or not key_file:
+            if not unit_active:
+                warn(
+                    "Сервер подписок не запущен. Включите его в меню «Сервер подписок», затем повторите попытку.",
+                )
+            else:
+                warn(
+                    "Сервер подписок не готов: HTTPS-сертификат отсутствует.",
+                )
+            if confirm("Открыть настройки сервера подписок сейчас?", default=True):
+                from hydra.ui._menus.users_subscription import menu_subscription_server
+
+                menu_subscription_server(state, app)
+                continue
+            prompt("Нажмите Enter")
+            return
+        break
     urls = get_subscription_urls(user, state)
     available, reason = get_user_access_status(user)
     panel(
@@ -326,7 +313,8 @@ def _show_subscription_links(
     print(
         f"\n  {DIM}Ссылка содержит секретный токен — передавайте её только владельцу.{NC}",
     )
-    prompt("Нажмите Enter")
+    prompt("Нажмите Enter (экран и история терминала будут очищены)")
+    _clear_artifact_history()
 
 
 def _user_configs(
@@ -346,7 +334,7 @@ def _user_configs(
     for artifact in artifacts:
         _render_inline_artifact(artifact, state, user, app)
     print()
-    prompt("Нажмите Enter")
+    prompt("Нажмите Enter (экран и история терминала будут очищены)")
     _clear_artifact_history()
 
 
@@ -447,12 +435,15 @@ def _change_limit(
         error("Лимит должен быть целым неотрицательным числом.")
         prompt("Нажмите Enter")
         return
-    app.set_user_device_limit(state, user.email, limit, reset=False)
-    user.device_limit = limit
-    success(
-        "Лимит устройств: "
-        + (str(limit) if limit else "без ограничений"),
-    )
+    try:
+        app.set_user_device_limit(state, user.email, limit, reset=False)
+        user.device_limit = limit
+        success(
+            "Лимит устройств: "
+            + (str(limit) if limit else "без ограничений"),
+        )
+    except Exception as exc:
+        error(f"Не удалось обновить лимит устройств: {exc}")
     prompt("Нажмите Enter")
 
 
@@ -463,14 +454,17 @@ def _reset_devices(
 ) -> None:
     if not confirm("Сбросить зарегистрированные устройства?", default=False):
         return
-    app.set_user_device_limit(
-        state,
-        user.email,
-        user.device_limit,
-        reset=True,
-    )
-    user.devices.clear()
-    success("Привязки сброшены; следующие запросы подписки создадут их заново")
+    try:
+        app.set_user_device_limit(
+            state,
+            user.email,
+            user.device_limit,
+            reset=True,
+        )
+        user.devices.clear()
+        success("Привязки сброшены; следующие запросы подписки создадут их заново")
+    except Exception as exc:
+        error(f"Не удалось сбросить привязки устройств: {exc}")
     prompt("Нажмите Enter")
 
 
