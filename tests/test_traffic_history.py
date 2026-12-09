@@ -109,3 +109,26 @@ def test_accounting_pipelines_record_deltas_into_rolling_history():
         assert snap.remote_nodes == 300
         assert snap.by_user["u-alice"] == 1500
 
+
+def test_history_updates_do_not_advance_revision_or_conflict_with_admin_save():
+    from hydra.core.state import load_state, save_state, update_state
+
+    state = AppState(users=[User(email="alice@example.com", uuid="u-alice", device_limit=2)])
+    save_state(state)
+    admin_copy = load_state()
+    initial_revision = admin_copy.revision
+
+    def daemon_tick(latest: AppState) -> None:
+        record_history_delta(latest, delta=4096, protocol="vless", user_uuid="u-alice")
+
+    update_state(daemon_tick)
+    assert load_state().revision == initial_revision
+
+    admin_copy.users[0].device_limit = 5
+    save_state(admin_copy)
+    reloaded = load_state()
+    assert reloaded.users[0].device_limit == 5
+    assert reloaded.install[HOURLY_HISTORY_KEY]
+    assert reloaded.install[DAILY_HISTORY_KEY]
+
+

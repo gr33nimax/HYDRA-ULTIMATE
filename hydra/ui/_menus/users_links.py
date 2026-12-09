@@ -399,6 +399,21 @@ def device_lines(state: AppState, user: User) -> list[str]:
     return lines
 
 
+def _reload_user_state(
+    state: AppState,
+    user: User,
+    app: ApplicationService,
+) -> tuple[AppState, User]:
+    try:
+        loaded = app.admin.load_state()
+    except Exception:
+        loaded = None
+    if isinstance(loaded, AppState):
+        refreshed = find_user(loaded, user.email)
+        return loaded, refreshed if refreshed is not None else user
+    return state, user
+
+
 def _change_limit(
     state: AppState,
     user: User,
@@ -417,6 +432,7 @@ def _change_limit(
         prompt("Нажмите Enter")
         return
     try:
+        state, user = _reload_user_state(state, user, app)
         app.set_user_device_limit(state, user.email, limit, reset=False)
         user.device_limit = limit
         success(
@@ -456,6 +472,7 @@ def _remove_one_device(
     if not confirm(f"Удалить устройство {label}?", default=False):
         return
     try:
+        state, user = _reload_user_state(state, user, app)
         app.remove_user_device(state, user.email, device_id)
         user.devices.pop(device_id, None)
         success(f"Устройство {device_id[:12]} отвязано; слот освобождён.")
@@ -472,6 +489,7 @@ def _reset_devices(
     if not confirm("Отвязать все HWID-устройства пользователя?", default=False):
         return
     try:
+        state, user = _reload_user_state(state, user, app)
         app.set_user_device_limit(
             state,
             user.email,
@@ -492,15 +510,7 @@ def open_device_menu(
 ) -> None:
     """Show bound HWID devices and let the operator manage limits and slots."""
     while True:
-        try:
-            loaded = app.admin.load_state()
-        except Exception:
-            loaded = None
-        if isinstance(loaded, AppState):
-            state = loaded
-            refreshed = find_user(state, user.email)
-            if refreshed is not None:
-                user = refreshed
+        state, user = _reload_user_state(state, user, app)
 
         clear()
         panel(f"📱  HWID-УСТРОЙСТВА: {user.email}", device_lines(state, user))
