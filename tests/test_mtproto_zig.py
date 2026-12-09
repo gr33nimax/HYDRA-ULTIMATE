@@ -298,3 +298,35 @@ def test_mtproto_zig_traffic_reads_stored_credentials_after_reset():
     scrape.assert_not_called()
     assert result == {"b@example": 4096}
 
+
+def test_metrics_parser_strips_upstream_toml_quoted_user_labels(tmp_path):
+    """sleep3r/mtproto.zig keeps outer quotes from quoted TOML keys and escapes them in Prometheus."""
+    app_state = _two_user_state()
+    user_a = derive_username("user-a")
+    user_b = derive_username("user-b")
+    payload = (
+        f'mtproto_user_connections_active{{user="\\"{user_a}\\""}} 3\n'
+        f'mtproto_user_client_to_upstream_bytes_total{{user="\\"{user_a}\\""}} 1200\n'
+        f'mtproto_user_upstream_to_client_bytes_total{{user="\\"{user_a}\\""}} 8800\n'
+        f'mtproto_user_client_to_upstream_bytes_total{{user="\\"{user_b}\\""}} 10\n'
+        f'mtproto_user_upstream_to_client_bytes_total{{user="\\"{user_b}\\""}} 90\n'
+    )
+
+    totals, reason = mtproto_plugin.observe_traffic(
+        app_state, totals_file=tmp_path / "totals.json", metrics=lambda: payload
+    )
+    assert reason == ""
+    assert totals == {"a@example": 10000, "b@example": 100}
+
+    rows = mtproto_plugin.observe_connections(app_state, metrics=lambda: payload)
+    assert rows == [
+        {
+            "email": "a@example",
+            "online": True,
+            "rx": 8800,
+            "tx": 1200,
+            "connections": 3,
+            "last_handshake": 0,
+        }
+    ]
+

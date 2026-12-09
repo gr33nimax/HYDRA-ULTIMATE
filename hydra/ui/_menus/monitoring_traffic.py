@@ -16,6 +16,7 @@ from hydra.services.managed_nodes.accounting import (
     local_traffic_for_user_readonly,
     total_remote_traffic,
 )
+from hydra.services.traffic_history import query_period_traffic
 from hydra.services.user_access import access_status
 from hydra.ui._menus.device_formatting import address_label
 from hydra.ui._menus.monitoring_support import (
@@ -285,6 +286,22 @@ def _show_connections(state: AppState, app: ApplicationService):
             break
 
 
+_PERIOD_ORDER = ("all", "24h", "7d", "30d")
+_PERIOD_LABELS = {
+    "all": "За всё время",
+    "24h": "Сутки (24ч)",
+    "7d": "Неделя (7д)",
+    "30d": "Месяц (30д)",
+}
+_SORT_ORDER = ("traffic", "name", "limit", "expiry")
+_SORT_LABELS = {
+    "traffic": "по трафику",
+    "name": "по имени",
+    "limit": "по лимиту",
+    "expiry": "по сроку",
+}
+
+
 @dataclass(frozen=True)
 class _TrafficView:
     state: AppState
@@ -299,6 +316,9 @@ class _TrafficView:
     source_reasons: dict[str, str]
     remote_nodes_traffic: int = 0
     clash_warning: str = ""
+    period: str = "all"
+    user_totals: dict[str, int] | None = None
+    history_started_at: str = ""
 
 
 def _runtime_states(
@@ -317,21 +337,57 @@ def _runtime_states(
     return runtime
 
 
-def _load_traffic_view(app: ApplicationService) -> _TrafficView:
+def _load_traffic_view(app: ApplicationService, *, period: str = "all") -> _TrafficView:
     state = app.traffic.refresh_state()
-    by_protocol = app.traffic.protocol_totals(state)
     enabled_names = set(app.protocols.enabled_names(
         state,
         PluginCategory.TRANSPORT,
     ))
     transports = app.protocols.list(PluginCategory.TRANSPORT)
     order = [plugin.meta.name for plugin in transports]
-    names = [
-        name for name in order
-        if name in enabled_names or by_protocol.get(name, 0)
-    ]
-    names.extend(
-        sorted((enabled_names | set(by_protocol)) - set(names)),
+    order_index = {name: idx for idx, name in enumerate(order)}
+
+    if period == "all":
+        by_protocol = app.traffic.protocol_totals(state)
+        raw_remote = total_remote_traffic(state)
+        remote_baseline = _as_int(state.install.get("traffic_report_remote_baseline", 0))
+        remote_nodes_traffic = max(0, raw_remote - remote_baseline)
+        local_user_total = sum(
+            local_traffic_for_user_readonly(state, user)
+            for user in state.users
+        )
+        attributed_user_total = sum(
+            _as_int(stats.get("traffic_used_bytes", 0))
+            for user in state.users
+            for stats in user.credentials.values()
+            if isinstance(stats, dict)
+        )
+        raw_legacy = max(0, local_user_total - attributed_user_total)
+        legacy_baseline = _as_int(state.install.get("traffic_report_legacy_baseline", 0))
+        legacy_unattributed = max(0, raw_legacy - legacy_baseline)
+        user_totals: dict[str, int] | None = None
+        history_started_at = ""
+    else:
+        snapshot = query_period_traffic(state, period)
+        by_protocol = snapshot.by_protocol
+        remote_nodes_traffic = snapshot.remote_nodes
+        legacy_unattributed = 0
+        user_totals = {
+            user.email: snapshot.by_user.get(user.uuid, 0)
+            for user in state.users
+        }
+        history_started_at = snapshot.started_at
+
+    nonzero_protocols = {name for name, val in by_protocol.items() if val > 0}
+    candidates = enabled_names | nonzero_protocols
+    names = sorted(
+        candidates,
+        key=lambda name: (
+            0 if name in enabled_names else 1,
+            -by_protocol.get(name, 0),
+            order_index.get(name, 999),
+            name,
+        ),
     )
     labels = {
         name: app.protocols.display_name(name)
@@ -345,22 +401,6 @@ def _load_traffic_view(app: ApplicationService) -> _TrafficView:
         ).items()
         if isinstance(stats, dict)
     }
-    raw_remote = total_remote_traffic(state)
-    remote_baseline = _as_int(state.install.get("traffic_report_remote_baseline", 0))
-    remote_nodes_traffic = max(0, raw_remote - remote_baseline)
-    local_user_total = sum(
-        local_traffic_for_user_readonly(state, user)
-        for user in state.users
-    )
-    attributed_user_total = sum(
-        _as_int(stats.get("traffic_used_bytes", 0))
-        for user in state.users
-        for stats in user.credentials.values()
-        if isinstance(stats, dict)
-    )
-    raw_legacy = max(0, local_user_total - attributed_user_total)
-    legacy_baseline = _as_int(state.install.get("traffic_report_legacy_baseline", 0))
-    legacy_unattributed = max(0, raw_legacy - legacy_baseline)
 
     source_reasons = dict(app.traffic.source_availability(state))
     tracked_names = {
@@ -397,6 +437,9 @@ def _load_traffic_view(app: ApplicationService) -> _TrafficView:
         source_reasons=source_reasons,
         remote_nodes_traffic=remote_nodes_traffic,
         clash_warning=clash_warning,
+        period=period,
+        user_totals=user_totals,
+        history_started_at=history_started_at,
     )
 
 
@@ -405,7 +448,14 @@ def _render_traffic_summary(view: _TrafficView) -> None:
     limited_users = sum(
         user.traffic_limit_gb > 0 for user in view.state.users
     )
+    period_label = _PERIOD_LABELS.get(view.period, view.period)
+    if view.period != "all":
+        if view.history_started_at:
+            period_label = f"{period_label} {DIM}(данные с {view.history_started_at}){NC}"
+        elif view.total_traffic == 0:
+            period_label = f"{period_label} {DIM}(история начнёт копиться с новых подключений){NC}"
     panel("📊 Сводка трафика", [
+        kv("Период:", period_label),
         kv(
             "Всего учтено:",
             f"{BOLD}{CYAN}{_bytes_auto(view.total_traffic)}{NC}",
@@ -487,22 +537,41 @@ def _render_protocol_traffic(view: _TrafficView) -> None:
         print(_remote_nodes_row(view))
     if view.legacy_unattributed:
         print(_legacy_row(view))
-    if view.clash_warning:
+    specific_reasons = [
+        (name, reason)
+        for name in view.names
+        if name in view.enabled_names
+        and (reason := view.source_reasons.get(name, ""))
+        and reason not in {"Clash API выкл.", "демон не активен"}
+    ]
+    if view.clash_warning or specific_reasons:
         print(f"  {DIM}{'─' * TABLE_WIDTH}{NC}")
-        print(f"  {YELLOW}⚠ {view.clash_warning}{NC}")
+        if view.clash_warning:
+            print(f"  {YELLOW}⚠ {view.clash_warning}{NC}")
+        for name, reason in specific_reasons:
+            label = protocol_label(name, view.labels.get(name, ""))
+            print(f"  {YELLOW}⚠ {label}: {reason}{NC}")
     print()
+
+
+def _user_used(user, user_totals: dict[str, int] | None) -> int:
+    if user_totals is not None:
+        return _as_int(user_totals.get(user.email, 0))
+    return _as_int(user.traffic_used_bytes)
 
 
 def _sorted_users(
     state: AppState,
     sort_by: str,
     show_zero_users: bool,
+    *,
+    user_totals: dict[str, int] | None = None,
 ) -> list:
     users = list(state.users)
     if not show_zero_users:
-        users = [user for user in users if user.traffic_used_bytes > 0]
+        users = [user for user in users if _user_used(user, user_totals) > 0]
     if sort_by == "traffic":
-        users.sort(key=lambda user: user.traffic_used_bytes, reverse=True)
+        users.sort(key=lambda user: _user_used(user, user_totals), reverse=True)
     elif sort_by == "name":
         users.sort(key=lambda user: user.email.lower())
     elif sort_by == "limit":
@@ -543,32 +612,32 @@ def _render_user_traffic(
     state: AppState,
     sort_by: str,
     show_zero_users: bool,
+    *,
+    user_totals: dict[str, int] | None = None,
 ) -> None:
-    users = _sorted_users(state, sort_by, show_zero_users)
+    users = _sorted_users(state, sort_by, show_zero_users, user_totals=user_totals)
+    total_users_traffic = sum(_user_used(user, user_totals) for user in state.users)
     print(f"  {BOLD}По пользователям{NC}")
     print(
-        f"  {BOLD}{'#':<3} {'Пользователь':<20} {'Трафик':>12} "
-        f"{'Лимит':>10} {'Исп.':>7} {'Статус':<9} {'Срок':<10}{NC}",
+        f"  {BOLD}{'#':<3} {'Пользователь':<18} {'Трафик':>11} "
+        f"{'Доля':>6} {'Лимит':>10} {'Статус':<9} {'Срок':<10}{NC}",
     )
     print(f"  {DIM}{'─' * 77}{NC}")
     for index, user in enumerate(users, 1):
-        used = user.traffic_used_bytes
+        used = _user_used(user, user_totals)
+        share = f"{used / total_users_traffic * 100:.1f}%" if total_users_traffic > 0 else "—"
         status_text, status_color = _user_status_badge(user)
         status_cell = _cell(f"{status_color}{status_text}{NC}", 9)
         expiry_cell = _cell(_expiry_text(user), 10)
         limit_bytes = _as_int(user.traffic_limit_gb * 1073741824)
         limit = f"{user.traffic_limit_gb:.1f} GiB" if limit_bytes else "∞"
-        usage = (
-            f"{min(999, used / limit_bytes * 100):.0f}%"
-            if limit_bytes else "—"
-        )
         email = (
-            user.email if len(user.email) <= 20
-            else user.email[:17] + "..."
+            user.email if len(user.email) <= 18
+            else user.email[:15] + "..."
         )
         print(
-            f"  {index:<3d} {BOLD}{email:<20}{NC} "
-            f"{_bytes_auto(used):>12} {limit:>10} {usage:>7} "
+            f"  {index:<3d} {BOLD}{email:<18}{NC} "
+            f"{_bytes_auto(used):>11} {share:>6} {limit:>10} "
             f"{status_cell} {expiry_cell}",
         )
     if not users:
@@ -580,31 +649,40 @@ def _render_user_traffic(
 
 def _traffic_choice(
     state: AppState,
+    period: str,
     sort_by: str,
     show_zero_users: bool,
     app: ApplicationService,
-) -> tuple[str, bool, bool]:
-    sort_labels = {
-        "traffic": "по трафику", "name": "по имени",
-        "limit": "по лимиту", "expiry": "по сроку",
-    }
-    choice = menu([
-        ("1", f"{'✓ ' if sort_by == 'traffic' else ''}Сортировать по трафику", ""),
-        ("2", f"{'✓ ' if sort_by == 'name' else ''}Сортировать по имени", ""),
-        ("3", f"{'✓ ' if sort_by == 'limit' else ''}Сортировать по лимиту", ""),
-        ("4", f"{'✓ ' if sort_by == 'expiry' else ''}Сортировать по сроку", ""),
-        ("Z", "Показать всех пользователей" if not show_zero_users else "Скрыть пользователей без трафика", ""),
+    *,
+    user_totals: dict[str, int] | None = None,
+) -> tuple[str, str, bool, bool]:
+    has_zero_users = any(_user_used(user, user_totals) == 0 for user in state.users)
+    options: list[tuple[str, str, str]] = [
+        ("P", f"📅 Период: {_PERIOD_LABELS.get(period, period)}", ""),
+        ("S", f"↕️  Сортировка: {_SORT_LABELS.get(sort_by, sort_by)}", ""),
+    ]
+    if has_zero_users or not show_zero_users:
+        options.append((
+            "Z",
+            "Показать всех пользователей" if not show_zero_users else "Скрыть пользователей без трафика",
+            "",
+        ))
+    options.extend([
         ("D", "🔍 Статистика пользователя", ""),
-        ("R", "♻️ Сбросить общую статистику", "Не меняет квоты пользователей"),
+        ("R", "♻️  Сбросить общую статистику", "Не меняет квоты пользователей"),
         ("0", "↩ Назад", ""),
-    ], f"УПРАВЛЕНИЕ · {sort_labels[sort_by].upper()}")
-    if choice in {"1", "2", "3", "4"}:
-        sort_by = {
-            "1": "traffic", "2": "name", "3": "limit", "4": "expiry",
-        }[choice]
-    elif choice.upper() == "Z":
+    ])
+    choice = menu(options, "УПРАВЛЕНИЕ")
+    upper = choice.upper()
+    if upper == "P":
+        idx = _PERIOD_ORDER.index(period) if period in _PERIOD_ORDER else 0
+        period = _PERIOD_ORDER[(idx + 1) % len(_PERIOD_ORDER)]
+    elif upper == "S":
+        idx = _SORT_ORDER.index(sort_by) if sort_by in _SORT_ORDER else 0
+        sort_by = _SORT_ORDER[(idx + 1) % len(_SORT_ORDER)]
+    elif upper == "Z" and (has_zero_users or not show_zero_users):
         show_zero_users = not show_zero_users
-    elif choice.upper() == "D":
+    elif upper == "D":
         user = _select_user(
             state,
             "Выберите пользователя для просмотра деталей",
@@ -612,7 +690,7 @@ def _traffic_choice(
         )
         if user:
             _show_user_detail(state, user, app)
-    elif choice.upper() == "R":
+    elif upper == "R":
         if confirm(
             "Сбросить общую статистику трафика? Квоты пользователей сохранятся.",
             default=False,
@@ -620,7 +698,7 @@ def _traffic_choice(
             app.traffic.reset_global_report_state()
             success("Общая статистика трафика обнулена.")
             prompt("Нажмите Enter")
-    return sort_by, show_zero_users, choice == "0"
+    return period, sort_by, show_zero_users, choice == "0"
 
 
 def _show_traffic_combined(
@@ -628,22 +706,30 @@ def _show_traffic_combined(
     app: ApplicationService | None = None,
 ):
     app = _application(app)
+    period = "all"
     sort_by = "traffic"
     show_zero_users = True
     while True:
         clear()
         title("📊 Потребление трафика")
         print()
-        view = _load_traffic_view(app)
+        view = _load_traffic_view(app, period=period)
         state = view.state
         _render_traffic_summary(view)
         _render_protocol_traffic(view)
-        _render_user_traffic(state, sort_by, show_zero_users)
-        sort_by, show_zero_users, should_exit = _traffic_choice(
+        _render_user_traffic(
             state,
             sort_by,
             show_zero_users,
+            user_totals=view.user_totals,
+        )
+        period, sort_by, show_zero_users, should_exit = _traffic_choice(
+            state,
+            period,
+            sort_by,
+            show_zero_users,
             app,
+            user_totals=view.user_totals,
         )
         if should_exit:
             break

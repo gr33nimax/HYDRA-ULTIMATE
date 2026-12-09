@@ -16,6 +16,7 @@ from hydra.services.traffic_attribution import (
     ConnectionAttributor,
     TrafficEvidence,
 )
+from hydra.services.traffic_history import record_history_delta
 
 
 def _non_negative(value: Any) -> int:
@@ -152,6 +153,13 @@ def apply_connection_snapshot(
             int(protocol_stats.get("traffic_used_bytes", 0)) + delta
         )
         record_report_delta(state, protocol, delta)
+        record_history_delta(
+            state,
+            delta=delta,
+            protocol=protocol,
+            user_uuid=user.uuid,
+            now=timestamp,
+        )
     if deltas:
         recompute_user_traffic_totals(state)
     return bool(deltas)

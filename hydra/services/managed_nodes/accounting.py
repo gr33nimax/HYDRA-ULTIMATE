@@ -7,6 +7,7 @@ from collections.abc import Iterable
 
 from hydra.contracts.managed_node_observations import TrafficSample
 from hydra.core.state_models import AppState, User
+from hydra.services.traffic_history import record_history_delta
 
 _LOCAL_TOTALS = "local_user_traffic_totals"
 _NODE_TOTALS = "managed_node_usage_contributions"
@@ -67,6 +68,7 @@ def record_local_traffic_delta(state: AppState, user: User, delta: int) -> None:
 def apply_traffic_samples(state: AppState, node_id: str, samples: Iterable[TrafficSample]) -> None:
     """Store cumulative context totals, taking a high-water mark across counter epochs."""
     users = {user.uuid: user for user in state.users}
+    before_remote = {user.uuid: remote_traffic_for_user(state, user) for user in state.users}
     all_nodes = state.install.setdefault(_NODE_TOTALS, {})
     if not isinstance(all_nodes, dict):
         raise ValueError("managed-node traffic contribution state is invalid")
@@ -86,6 +88,10 @@ def apply_traffic_samples(state: AppState, node_id: str, samples: Iterable[Traff
         epochs = entry.setdefault("epochs", {})
         epochs[sample.counter_epoch] = max(_counter(epochs.get(sample.counter_epoch)), sample.used_bytes)
     recompute_user_traffic_totals(state)
+    for user in state.users:
+        delta = remote_traffic_for_user(state, user) - before_remote.get(user.uuid, 0)
+        if delta > 0:
+            record_history_delta(state, delta=delta, user_uuid=user.uuid, remote_nodes=True)
 
 
 def remote_traffic_for_user(state: AppState, user: User) -> int:

@@ -39,23 +39,33 @@ from .configuration import (
 
 
 _NUM = r"([0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)"
+_LABEL = r'((?:\\.|[^"\\])*)'
 
 _METRIC = re.compile(
-    rf'^mtproto_user_(?:client_to_upstream|upstream_to_client)_bytes_total\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
+    rf'^mtproto_user_(?:client_to_upstream|upstream_to_client)_bytes_total\{{[^}}]*user="{_LABEL}"[^}}]*\}}\s+{_NUM}$'
 )
 _METRIC_TX = re.compile(
-    rf'^mtproto_user_client_to_upstream_bytes_total\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
+    rf'^mtproto_user_client_to_upstream_bytes_total\{{[^}}]*user="{_LABEL}"[^}}]*\}}\s+{_NUM}$'
 )
 _METRIC_RX = re.compile(
-    rf'^mtproto_user_upstream_to_client_bytes_total\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
+    rf'^mtproto_user_upstream_to_client_bytes_total\{{[^}}]*user="{_LABEL}"[^}}]*\}}\s+{_NUM}$'
 )
 _METRIC_ACTIVE = re.compile(
-    rf'^mtproto_user_connections_active\{{[^}}]*user="([^"]+)"[^}}]*\}}\s+{_NUM}$'
+    rf'^mtproto_user_connections_active\{{[^}}]*user="{_LABEL}"[^}}]*\}}\s+{_NUM}$'
 )
+
+
+def _normalize_metric_user(raw: str) -> str:
+    """Unescape Prometheus string labels and strip TOML-quoted outer quotes."""
+    unescaped = re.sub(r'\\(["\\n])', lambda match: "\n" if match[1] == "n" else match[1], raw)
+    if len(unescaped) >= 2 and unescaped[0] == '"' and unescaped[-1] == '"':
+        return unescaped[1:-1]
+    return unescaped
 
 
 def fetch_metrics(*, url: str = "http://127.0.0.1:9400/metrics") -> str:
-    with urllib.request.urlopen(url, timeout=2) as response:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(url, timeout=2) as response:
         return response.read().decode("utf-8")
 
 
@@ -65,7 +75,8 @@ def parse_metrics(text: str) -> dict[str, int]:
         match = _METRIC.match(line.strip())
         if match:
             try:
-                totals[match[1]] = totals.get(match[1], 0) + int(float(match[2]))
+                user_key = _normalize_metric_user(match[1])
+                totals[user_key] = totals.get(user_key, 0) + int(float(match[2]))
             except ValueError:
                 continue
     return totals
@@ -88,7 +99,8 @@ def parse_connections(text: str) -> dict[str, dict[str, int]]:
                 value = max(0, int(float(match[2])))
             except ValueError:
                 break
-            entry = stats.setdefault(match[1], {"connections": 0, "rx": 0, "tx": 0})
+            user_key = _normalize_metric_user(match[1])
+            entry = stats.setdefault(user_key, {"connections": 0, "rx": 0, "tx": 0})
             entry[key] += value
             break
     return {name: entry for name, entry in stats.items() if entry["connections"] > 0}

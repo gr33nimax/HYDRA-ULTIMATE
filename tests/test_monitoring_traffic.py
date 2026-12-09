@@ -354,3 +354,70 @@ def test_user_traffic_alignment_and_connections_labels(capsys):
     conn_out = _strip(capsys.readouterr().out)
     assert "MTProto Zig" in conn_out
     assert "..." in conn_out
+
+
+def test_zero_leftovers_excluded_protocols_sorted_and_reason_shown_below_table(capsys):
+    from hydra.ui._menus.monitoring_traffic import _render_traffic_summary
+
+    state = AppState(
+        users=[User(email="a@example.com", uuid="u1")],
+        protocols={
+            "vless": PluginState(enabled=True),
+            "mtproto_zig": PluginState(enabled=True),
+        },
+    )
+    state.install["traffic_report_totals"] = {
+        "amneziawg_mobile": 0,
+        "amneziawg": 900,
+        "vless": 500,
+        "mtproto_zig": 0,
+    }
+    service = TrafficService(
+        protocols=_FakeProtocols(
+            names=("vless", "mtproto_zig"),
+            reasons={"mtproto_zig": "metrics недоступны (ConnectionRefusedError)"},
+        ),
+    )
+
+    view = _load_traffic_view(
+        _app(service, state, [_plugin("amneziawg"), _plugin("vless"), _plugin("mtproto_zig")])
+    )
+
+    assert "amneziawg_mobile" not in view.names
+    # Enabled protocols first sorted descending by traffic, then disabled with nonzero traffic
+    assert view.names == ["vless", "mtproto_zig", "amneziawg"]
+
+    _render_traffic_summary(view)
+    _render_protocol_traffic(view)
+    out = _strip(capsys.readouterr().out)
+    assert "архив:" not in out
+    assert "Отключённые (" not in out
+    assert "источник недоступен" in out
+    assert "⚠ MTProto Zig: metrics недоступны (ConnectionRefusedError)" in out
+
+
+def test_period_view_and_user_share_column(capsys):
+    from hydra.services.traffic_history import record_history_delta
+    from hydra.ui._menus.monitoring_traffic import _render_traffic_summary, _render_user_traffic
+
+    alice = User(email="alice@example.com", uuid="u1", traffic_used_bytes=10_000)
+    bob = User(email="bob@example.com", uuid="u2", traffic_used_bytes=5_000)
+    state = AppState(
+        users=[alice, bob],
+        protocols={"vless": PluginState(enabled=True)},
+    )
+    record_history_delta(state, delta=300, protocol="vless", user_uuid="u1")
+    record_history_delta(state, delta=100, protocol="vless", user_uuid="u2")
+    service = TrafficService(protocols=_FakeProtocols(names=("vless",)))
+
+    view = _load_traffic_view(_app(service, state, [_plugin("vless")]), period="24h")
+    assert view.total_traffic == 400
+    assert view.by_protocol == {"vless": 400}
+    assert view.user_totals == {"alice@example.com": 300, "bob@example.com": 100}
+
+    _render_traffic_summary(view)
+    _render_user_traffic(state, "traffic", True, user_totals=view.user_totals)
+    out = _strip(capsys.readouterr().out)
+    assert "Сутки (24ч)" in out
+    assert "75.0%" in out
+    assert "25.0%" in out

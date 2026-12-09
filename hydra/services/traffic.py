@@ -26,6 +26,7 @@ from hydra.services.traffic_accounting import (
     ensure_report_totals,
     record_report_delta,
 )
+from hydra.services.traffic_history import record_history_delta
 
 
 class TrafficProtocolAccess(Protocol):
@@ -207,6 +208,17 @@ def refresh_user_traffic(
     cursor_root = state.install.setdefault("traffic_log_cursors", {})
     for protocol in sorted(enabled_names):
         before = _protocol_total(state, protocol)
+        before_users = {
+            user.uuid: _as_non_negative_int(stats.get("traffic_used_bytes", 0))
+            for user in state.users
+            if isinstance((stats := user.credentials.get(protocol)), dict)
+        }
+        agg_stats = state.install.get("protocol_traffic_totals", {}).get(protocol)
+        before_agg = (
+            _as_non_negative_int(agg_stats.get("traffic_used_bytes", 0))
+            if isinstance(agg_stats, dict)
+            else 0
+        )
         try:
             protocols.ingest_traffic(
                 state,
@@ -234,6 +246,28 @@ def refresh_user_traffic(
             # Preserve the last good aggregate when the interface disappears
             # briefly during a service restart.
             pass
+        for user in state.users:
+            stats = user.credentials.get(protocol)
+            if not isinstance(stats, dict):
+                continue
+            after_user = _as_non_negative_int(stats.get("traffic_used_bytes", 0))
+            user_delta = after_user - before_users.get(user.uuid, 0)
+            if user_delta > 0:
+                record_history_delta(
+                    state,
+                    delta=user_delta,
+                    protocol=protocol,
+                    user_uuid=user.uuid,
+                )
+        agg_after_stats = state.install.get("protocol_traffic_totals", {}).get(protocol)
+        after_agg = (
+            _as_non_negative_int(agg_after_stats.get("traffic_used_bytes", 0))
+            if isinstance(agg_after_stats, dict)
+            else 0
+        )
+        agg_delta = after_agg - before_agg
+        if agg_delta > 0:
+            record_history_delta(state, delta=agg_delta, protocol=protocol)
         record_report_delta(
             state,
             protocol,
