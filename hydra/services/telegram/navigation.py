@@ -16,6 +16,8 @@ PAGE_SIZE = 5
 MAX_PAGES = 99
 VIEW_PREFIX = "view"
 IP_PREFIX = "ip"
+USER_PREFIX = "usr"
+USER_ACTION_PREFIX = "uact"
 
 
 @dataclass(frozen=True)
@@ -33,12 +35,14 @@ SCREENS: dict[str, Screen] = {
     for screen in (
         Screen("home", "HYDRA"),
         Screen("system", "Система", "home"),
+        Screen("users", "Пользователи", "home", paged=True),
         Screen("antidpi", "AntiDPI", "home"),
         Screen("antidpi_details", "Подробно", "antidpi"),
         Screen("antidpi_bans", "Блокировки", "antidpi", paged=True),
         Screen("honeypot", "Honeypot", "home"),
         Screen("honeypot_bans", "Пойманные адреса", "honeypot", paged=True),
         Screen("fail2ban", "Fail2ban", "home"),
+        Screen("fail2ban_bans", "Блокировки", "fail2ban", paged=True),
         Screen("notifications", "Уведомления", "home"),
         Screen("quiet", "Тихие часы", "notifications"),
     )
@@ -100,6 +104,8 @@ ORIGIN_CODES: dict[str, str] = {
     "a": "antidpi",
     "b": "antidpi_bans",
     "h": "honeypot_bans",
+    "f": "fail2ban_bans",
+    "s": "fail2ban",
 }
 _ORIGIN_BY_SCREEN = {screen: code for code, screen in ORIGIN_CODES.items()}
 
@@ -123,6 +129,44 @@ def parse_address(data: object) -> tuple[str, str]:
     if len(parts) == 3 and parts[1] in ORIGIN_CODES:
         return parts[2], ORIGIN_CODES[parts[1]]
     return raw[len(IP_PREFIX) + 1 :], "antidpi"
+
+
+def user_callback(key: object, page: int = 1) -> str:
+    """Build the payload that opens one user card from the users list."""
+    number = max(1, min(MAX_PAGES, _as_int(page, 1)))
+    safe_key = str(key or "").strip()[:48]
+    return f"{USER_PREFIX}:{number}:{safe_key}"
+
+
+def parse_user(data: object) -> tuple[str, int]:
+    """Parse ``usr:<page>:<key>`` into ``(user key, page)``."""
+    raw = str(data or "")
+    if not raw.startswith(f"{USER_PREFIX}:"):
+        return "", 1
+    parts = raw.split(":", 2)
+    if len(parts) != 3:
+        return "", 1
+    page = max(1, min(MAX_PAGES, _as_int(parts[1], 1)))
+    return parts[2].strip(), page
+
+
+def user_action_callback(action: str, key: object, page: int = 1) -> str:
+    """Build a bounded callback payload for a single user-card action."""
+    number = max(1, min(MAX_PAGES, _as_int(page, 1)))
+    safe_key = str(key or "").strip()[:40]
+    return f"{USER_ACTION_PREFIX}:{action}:{number}:{safe_key}"
+
+
+def parse_user_action(data: object) -> tuple[str, str, int]:
+    """Parse ``uact:<action>:<page>:<key>`` into ``(action, key, page)``."""
+    raw = str(data or "")
+    if not raw.startswith(f"{USER_ACTION_PREFIX}:"):
+        return "", "", 1
+    parts = raw.split(":", 3)
+    if len(parts) != 4:
+        return "", "", 1
+    page = max(1, min(MAX_PAGES, _as_int(parts[2], 1)))
+    return parts[1].strip(), parts[3].strip(), page
 
 
 def page_count(total: object, size: int = PAGE_SIZE) -> int:
@@ -157,6 +201,8 @@ __all__ = [
     "ORIGIN_CODES",
     "PAGE_SIZE",
     "SCREENS",
+    "USER_ACTION_PREFIX",
+    "USER_PREFIX",
     "VIEW_PREFIX",
     "Screen",
     "address_callback",
@@ -166,7 +212,11 @@ __all__ = [
     "page_label",
     "page_slice",
     "parent_name",
+    "parse_user",
+    "parse_user_action",
     "parse_view",
     "screen",
+    "user_action_callback",
+    "user_callback",
     "view_callback",
 ]

@@ -13,6 +13,7 @@ from hydra.services.security_notifications import send_admin_notification
 from hydra.services.telegram import dashboards, navigation, security
 from hydra.services.telegram.sdk import (
     Application,
+    BotCommand,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
@@ -28,17 +29,28 @@ Rendered = tuple[str, object]
 Renderer = Callable[[ApplicationService, str, int], Rendered]
 
 _COMMAND_HINT = (
-    "Команды: /system, /antidpi, /honeypot, /fail2ban, /notifications, "
-    "/unban &lt;ip&gt;.\n"
+    "Команды: /system, /users, /antidpi, /fail2ban, /honeypot, "
+    "/notifications, /unban &lt;ip&gt;.\n"
     "Пришлите IPv4 или IPv6 адрес сообщением — открою карточку с тем, "
     "что о нём известно."
 )
 
+_BOT_COMMANDS = (
+    ("start", "Главный экран и сводка"),
+    ("system", "Сервер, ресурсы и sing-box"),
+    ("users", "Пользователи и подписки"),
+    ("antidpi", "Статус и баны AntiDPI"),
+    ("fail2ban", "Политики и баны Fail2ban"),
+    ("honeypot", "Ловушка Honeypot"),
+    ("notifications", "Настройки уведомлений"),
+    ("unban", "Разблокировать IP во всех системах"),
+)
+
 
 def _home(app: ApplicationService, name: str, page: int) -> Rendered:
-    del app, name, page
+    del name, page
     return (
-        "<b>🛡 HYDRA</b>\n\nВыберите раздел или отправьте IP-адрес.",
+        dashboards.get_home_summary_text(app),
         security._main_keyboard(),
     )
 
@@ -47,7 +59,17 @@ def _system(app: ApplicationService, name: str, page: int) -> Rendered:
     del name, page
     return (
         dashboards.get_system_info_text(app),
-        security._back_keyboard(refresh="system"),
+        security._system_keyboard(app),
+    )
+
+
+def _users(app: ApplicationService, name: str, page: int) -> Rendered:
+    del name
+    view = dashboards.users_view(app, page)
+    meta = list(view.extra.get("users", []))
+    return (
+        view.text,
+        security._users_list_keyboard(meta, page=view.page, pages=view.pages),
     )
 
 
@@ -117,6 +139,14 @@ def _fail2ban(app: ApplicationService, name: str, page: int) -> Rendered:
     )
 
 
+def _fail2ban_bans(app: ApplicationService, name: str, page: int) -> Rendered:
+    return _paged(
+        dashboards.fail2ban_bans_view(app, page),
+        name=name,
+        app=app,
+    )
+
+
 def _notifications(app: ApplicationService, name: str, page: int) -> Rendered:
     del app, name, page
     return (
@@ -136,12 +166,14 @@ def _quiet(app: ApplicationService, name: str, page: int) -> Rendered:
 SCREEN_RENDERERS: dict[str, Renderer] = {
     "home": _home,
     "system": _system,
+    "users": _users,
     "antidpi": _antidpi,
     "antidpi_details": _antidpi_details,
     "antidpi_bans": _antidpi_bans,
     "honeypot": _honeypot,
     "honeypot_bans": _honeypot_bans,
     "fail2ban": _fail2ban,
+    "fail2ban_bans": _fail2ban_bans,
     "notifications": _notifications,
     "quiet": _quiet,
 }
@@ -152,15 +184,44 @@ def render_address_card(
     address: str,
     origin: str = "antidpi",
 ) -> Rendered:
-    """Render one address card with its actions."""
+    """Render one address card with contextual actions."""
     text = dashboards.address_card_text(
         app,
         address,
         lookup_intel=dashboards._lookup_security_intel,
     )
+    antidpi_banned, any_banned = dashboards.address_card_ban_state(app, address)
     return (
         text,
-        security.address_keyboard(address, origin=origin),
+        security.address_keyboard(
+            address,
+            origin=origin,
+            antidpi_banned=antidpi_banned,
+            any_banned=any_banned,
+        ),
+    )
+
+
+def render_user_card(
+    app: ApplicationService,
+    key: str,
+    page: int = 1,
+) -> Rendered:
+    """Render one user card with lifecycle and link actions."""
+    _, user = dashboards.find_user_by_key(app, key)
+    text = dashboards.user_card_text(app, key)
+    if user is None:
+        return (
+            text,
+            security._back_keyboard(refresh="users"),
+        )
+    return (
+        text,
+        security._user_card_keyboard(
+            dashboards.user_key(user),
+            page=page,
+            blocked=bool(getattr(user, "blocked", False)),
+        ),
     )
 
 
@@ -180,6 +241,16 @@ def _parse_address(text: str) -> str:
         return ipaddress.ip_address(candidate).compressed
     except ValueError:
         return ""
+
+
+async def _register_bot_commands(telegram_app: Any) -> None:
+    if BotCommand is None:
+        return
+    try:
+        commands = [BotCommand(cmd, desc) for cmd, desc in _BOT_COMMANDS]
+        await telegram_app.bot.set_my_commands(commands)
+    except Exception:
+        pass
 
 
 def run_admin_bot_transport(
@@ -211,7 +282,10 @@ def run_admin_bot_transport(
             monitor.start()
         if application_type is None:
             raise RuntimeError("python-telegram-bot не установлен")
-        bot.telegram_app = application_type.builder().token(bot.token).build()
+        builder = application_type.builder().token(bot.token)
+        if hasattr(builder, "post_init"):
+            builder = builder.post_init(_register_bot_commands)
+        bot.telegram_app = builder.build()
         bot.telegram_app.add_handler(
             command_handler(
                 ["start", "help", "menu"],
@@ -220,6 +294,9 @@ def run_admin_bot_transport(
         )
         bot.telegram_app.add_handler(
             command_handler(["system", "status"], bot.cmd_system),
+        )
+        bot.telegram_app.add_handler(
+            command_handler("users", bot.cmd_users),
         )
         bot.telegram_app.add_handler(
             command_handler("antidpi", bot.cmd_antidpi),
@@ -423,6 +500,33 @@ class AdminBot:
     ) -> None:
         await self.cmd_screen(update, context, name="system")
 
+    async def cmd_users(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+    ) -> None:
+        await self.cmd_screen(update, context, name="users")
+
+    async def cmd_user(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        *,
+        key: str,
+        page: int = 1,
+    ) -> None:
+        """Render the card of one user."""
+        del context
+        if not await self._check_admin(update):
+            return
+        await self._render(
+            update,
+            render_user_card,
+            self.application,
+            key,
+            page,
+        )
+
     async def cmd_antidpi(
         self,
         update: Update,
@@ -501,7 +605,7 @@ class AdminBot:
             return
         await self._show(
             update,
-            "<b>🛡️ HYDRA Control Center</b>\n\n" + _COMMAND_HINT,
+            "<b>🛡 HYDRA</b>\n\n" + _COMMAND_HINT,
             security._main_keyboard(),
         )
 
@@ -515,6 +619,8 @@ class AdminBot:
         data = str(update.callback_query.data or "")
         screen, page = navigation.parse_view(data)
         address, origin = navigation.parse_address(data)
+        user_key, user_page = navigation.parse_user(data)
+        u_action, u_key, u_page = navigation.parse_user_action(data)
         if screen:
             await self.cmd_screen(update, context, name=screen, page=page)
         elif address:
@@ -524,10 +630,23 @@ class AdminBot:
                 address=address,
                 origin=origin,
             )
+        elif user_key:
+            await self.cmd_user(update, context, key=user_key, page=user_page)
+        elif u_action and u_key:
+            await self._handle_user_action(update, u_action, u_key, u_page)
         elif data.startswith("quiet:"):
             await self._shift_quiet_hours(update, context, data)
         elif data.startswith("notify:"):
             await self._toggle_notification(update, data)
+        elif data == "ask:singbox_restart":
+            await self._confirm_toggle(
+                update,
+                "sing-box (перезапуск)",
+                "singbox:restart",
+                "view:system",
+            )
+        elif data == "singbox:restart":
+            await self._restart_singbox(update)
         elif data == "ask:antidpi_toggle":
             await self._confirm_toggle(
                 update,
@@ -550,17 +669,13 @@ class AdminBot:
                 "view:fail2ban",
             )
         elif data.startswith("ask-unban:"):
-            await self._confirm_unban(update, data, honeypot_only=False)
-        elif data.startswith("ask-hp-unban:"):
-            await self._confirm_unban(update, data, honeypot_only=True)
+            await self._confirm_unban(update, data)
         elif data == "antidpi:toggle":
             await self._toggle_security_component(update, "antidpi")
         elif data == "honeypot:toggle":
             await self._toggle_security_component(update, "honeypot")
         elif data == "fail2ban:toggle":
             await self._toggle_security_component(update, "fail2ban")
-        elif data.startswith("hp-unban:"):
-            await self._unban_honeypot(update, data)
         elif data.startswith("unban:"):
             await self._unban_everywhere(update, data)
         elif data.startswith("antidpi-ban:"):
@@ -613,6 +728,105 @@ class AdminBot:
                 show_alert=True,
             )
 
+    async def _restart_singbox(self, update: Update) -> None:
+        try:
+            ok, action = await asyncio.to_thread(
+                security._restart_singbox,
+                self.application,
+            )
+            prefix = "✅" if ok else "❌"
+            status_text = await asyncio.to_thread(
+                dashboards.get_system_info_text,
+                self.application,
+            )
+            message = f"{prefix} Sing-Box {action}.\n\n{status_text}"
+        except Exception as exc:
+            message = f"❌ Ошибка перезапуска sing-box: {html.escape(str(exc))}"
+        markup = await asyncio.to_thread(
+            security._system_keyboard,
+            self.application,
+        )
+        await self._show(update, message, markup)
+
+    async def _handle_user_action(
+        self,
+        update: Update,
+        action: str,
+        key: str,
+        page: int,
+    ) -> None:
+        if action == "links":
+            text = await asyncio.to_thread(
+                dashboards.user_links_text,
+                self.application,
+                key,
+            )
+            markup = security._user_links_keyboard(key, page=page)
+            await self._show(update, text, markup)
+            return
+        if action == "toggle":
+            ok, toast = await asyncio.to_thread(
+                security._toggle_user_blocked,
+                self.application,
+                key,
+            )
+            text, markup = await asyncio.to_thread(
+                render_user_card,
+                self.application,
+                key,
+                page,
+            )
+            banner = f"{'✅' if ok else '❌'} {html.escape(toast)}\n\n"
+            await self._show(update, banner + text, markup)
+            return
+        if action == "ask_reset":
+            _, user = await asyncio.to_thread(
+                dashboards.find_user_by_key,
+                self.application,
+                key,
+            )
+            email = html.escape(str(getattr(user, "email", key)))
+            keyboard = InlineKeyboardMarkup(
+                [
+                    [
+                        InlineKeyboardButton(
+                            "✅ Сбросить",
+                            callback_data=navigation.user_action_callback(
+                                "reset",
+                                key,
+                                page,
+                            ),
+                        ),
+                        InlineKeyboardButton(
+                            "Отмена",
+                            callback_data=navigation.user_callback(key, page),
+                        ),
+                    ],
+                ],
+            )
+            await self._show(
+                update,
+                f"Сбросить счётчик трафика для <b>{email}</b>?",
+                keyboard,
+            )
+            return
+        if action == "reset":
+            ok, toast = await asyncio.to_thread(
+                security._reset_user_traffic,
+                self.application,
+                key,
+            )
+            text, markup = await asyncio.to_thread(
+                render_user_card,
+                self.application,
+                key,
+                page,
+            )
+            banner = f"{'✅' if ok else '❌'} {html.escape(toast)}\n\n"
+            await self._show(update, banner + text, markup)
+            return
+        await update.callback_query.answer("Неизвестное действие", show_alert=True)
+
     async def _confirm_toggle(
         self,
         update: Update,
@@ -636,7 +850,7 @@ class AdminBot:
         )
         await self._show(
             update,
-            f"Изменить состояние {name}?",
+            f"Изменить состояние <b>{html.escape(name)}</b>?",
             keyboard,
         )
 
@@ -644,36 +858,25 @@ class AdminBot:
         self,
         update: Update,
         data: str,
-        *,
-        honeypot_only: bool,
     ) -> None:
         address = data.split(":", 1)[1]
-        callback_data = (
-            f"hp-unban:{address}"
-            if honeypot_only
-            else f"unban:{address}"
-        )
-        cancel_data = "view:honeypot" if honeypot_only else "view:antidpi"
         keyboard = InlineKeyboardMarkup(
             [
                 [
                     InlineKeyboardButton(
                         "✅ Разбанить",
-                        callback_data=callback_data,
+                        callback_data=f"unban:{address}",
                     ),
                     InlineKeyboardButton(
                         "Отмена",
-                        callback_data=cancel_data,
+                        callback_data=navigation.address_callback(address, "antidpi"),
                     ),
                 ],
             ],
         )
-        scope = "Honeypot-блокировку" if honeypot_only else "блокировку"
-        suffix = "" if honeypot_only else " во всех системах"
         await self._show(
             update,
-            f"Снять {scope} с <code>{html.escape(address)}</code>"
-            f"{suffix}?",
+            f"Снять блокировку с <code>{html.escape(address)}</code> во всех системах?",
             keyboard,
         )
 
@@ -718,44 +921,43 @@ class AdminBot:
         markup = await asyncio.to_thread(keyboard, self.application)
         await self._show(update, message, markup)
 
-    async def _unban_honeypot(self, update: Update, data: str) -> None:
-        address = data.split(":", 1)[1]
-        ok = await asyncio.to_thread(
-            self.application.plugin_action,
-            "honeypot",
-            "unban",
-            raw=address,
-        )
-        message = (
-            f"{'✅' if ok else 'ℹ️'} Honeypot: "
-            f"<code>{html.escape(address)}</code> "
-            + ("разблокирован" if ok else "не найден")
-        )
-        keyboard = await asyncio.to_thread(
-            security._honeypot_keyboard,
-            self.application,
-        )
-        await self._show(update, message, keyboard)
-
     async def _unban_everywhere(self, update: Update, data: str) -> None:
+        address = data.split(":", 1)[1]
         message = await asyncio.to_thread(
             security.unban_ip_everywhere,
-            data.split(":", 1)[1],
+            address,
             self.application,
         )
-        keyboard = await asyncio.to_thread(
-            security._antidpi_keyboard,
-            self.application,
+        keyboard = InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton(
+                        "🔎 Карточка IP",
+                        callback_data=navigation.address_callback(address, "antidpi"),
+                    ),
+                    InlineKeyboardButton(
+                        "🏠 Меню",
+                        callback_data=navigation.view_callback(navigation.HOME.name),
+                    ),
+                ],
+            ],
         )
         await self._show(update, message, keyboard)
 
     async def _ban_antidpi(self, update: Update, data: str) -> None:
         address = data.split(":", 1)[1]
-        result = await asyncio.to_thread(
-            security.ban_ip_antidpi,
-            address,
-            self.application,
-        )
+        try:
+            result = await asyncio.to_thread(
+                security.ban_ip_antidpi,
+                address,
+                self.application,
+            )
+        except Exception:
+            await update.callback_query.answer(
+                "Не удалось заблокировать IP",
+                show_alert=True,
+            )
+            return
         if not result.get("ok"):
             errors = {
                 "invalid_ip": "Некорректный IP-адрес",
@@ -770,6 +972,40 @@ class AdminBot:
                 show_alert=True,
             )
             return
+
+        message = update.callback_query.message
+        plain_text = str(getattr(message, "text", "") or "")
+        original = getattr(message, "text_html", None)
+        if not isinstance(original, str) or not original:
+            original = html.escape(plain_text or "AntiDPI · ALERT")
+
+        is_address_card = "🔎" in plain_text and "AntiDPI · ALERT" not in original
+        if is_address_card:
+            text, markup = await asyncio.to_thread(
+                render_address_card,
+                self.application,
+                address,
+            )
+            try:
+                await update.callback_query.edit_message_text(
+                    text,
+                    parse_mode="HTML",
+                    reply_markup=markup,
+                    disable_web_page_preview=True,
+                )
+            except Exception:
+                await update.callback_query.answer(
+                    "IP заблокирован, но сообщение не удалось обновить",
+                    show_alert=True,
+                )
+                return
+            await update.callback_query.answer(
+                "IP уже заблокирован"
+                if result.get("already_active")
+                else "IP заблокирован",
+            )
+            return
+
         duration = max(
             0,
             int(
@@ -790,19 +1026,6 @@ class AdminBot:
             if result.get("already_active")
             else "manual_ban"
         )
-        message = update.callback_query.message
-        original = getattr(message, "text_html", None)
-        if not isinstance(original, str) or not original:
-            original = html.escape(
-                str(
-                    getattr(
-                        message,
-                        "text",
-                        "AntiDPI · ALERT",
-                    )
-                    or "AntiDPI · ALERT",
-                ),
-            )
         updated = (
             f"{original}\n"
             f"<b>Action:</b> <code>{status}</code>\n"
@@ -846,6 +1069,7 @@ __all__ = [
     "SCREEN_RENDERERS",
     "is_known",
     "render_address_card",
+    "render_user_card",
     "run_admin_bot",
     "run_admin_bot_transport",
     "screen_names",

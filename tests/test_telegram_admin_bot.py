@@ -32,18 +32,24 @@ from hydra.services.telegram.controller import (
 from hydra.services.telegram.dashboards import (
     _parse_fail2ban_ban_lines,
     _parse_fail2ban_jail,
+    fail2ban_bans_view,
     get_antidpi_status_text,
     get_fail2ban_dashboard_text,
-    get_fail2ban_status_text,
+    get_home_summary_text,
     get_honeypot_status_text,
     get_system_info_text,
+    user_card_text,
+    user_links_text,
+    users_view,
 )
 from hydra.services.telegram.security import (
     _main_keyboard,
+    _notification_keyboard,
     _notification_settings_text,
     _process_fail2ban_log_line,
     _process_honeypot_log_line,
     _toggle_notification,
+    quiet_hours_keyboard,
     unban_ip_everywhere,
 )
 from hydra.plugins.antidpi.plugin import AntiDPIPlugin
@@ -198,9 +204,27 @@ def test_get_antidpi_status_text(application):
     assert "<b>0</b> блокировок" in text
 
 
-def test_get_fail2ban_status_text(application):
-    text = get_fail2ban_status_text(application)
-    assert "Fail2ban Status" in text
+def test_get_home_summary_and_fail2ban_bans_views(application):
+    summary = get_home_summary_text(application)
+    assert "HYDRA" in summary
+    assert "hydra-test" in summary
+    assert "Пользователи" in summary
+
+    application.protocols.status.side_effect = None
+    application.protocols.status.return_value = PluginStatus(
+        installed=True,
+        enabled=True,
+        running=True,
+    )
+    overall = MagicMock(returncode=0, stdout="Jail list: hydra-sshd")
+    detail = MagicMock(
+        returncode=0,
+        stdout="Banned IP list: 198.51.100.9 203.0.113.10\n",
+    )
+    application.admin.run_command.side_effect = [overall, detail]
+    view = fail2ban_bans_view(application)
+    assert view.addresses == ("198.51.100.9", "203.0.113.10")
+    assert "hydra-sshd" in view.text
 
 
 def test_run_admin_bot_uses_an_injected_application(application):
@@ -470,28 +494,26 @@ def test_manual_antidpi_ban_uses_action_boundary(application):
     )
 
 
-def test_controller_honeypot_unban_uses_action_boundary(application):
+def test_controller_unban_everywhere_and_singbox_restart(application):
     application.plugin_action.return_value = True
+    application.admin.restart_unit = MagicMock(return_value=True)
     bot = AdminBot.__new__(AdminBot)
     bot.application = application
     bot._show = AsyncMock()
     update: Any = SimpleNamespace()
 
-    asyncio.run(
-        bot._unban_honeypot(
-            update,
-            "ask-hp-unban:198.51.100.10",
-        ),
-    )
+    asyncio.run(bot._unban_everywhere(update, "unban:198.51.100.10"))
 
-    application.plugin_action.assert_called_once_with(
-        "honeypot",
-        "unban",
-        raw="198.51.100.10",
-    )
+    assert (call("antidpi", "unban", raw="198.51.100.10")) in application.plugin_action.call_args_list
+    assert (call("honeypot", "unban", raw="198.51.100.10")) in application.plugin_action.call_args_list
     show_call = bot._show.await_args
     assert show_call is not None
-    assert "разблокирован" in show_call.args[1]
+    assert "Разблокирован" in show_call.args[1]
+
+    bot._show.reset_mock()
+    asyncio.run(bot._restart_singbox(update))
+    application.admin.restart_unit.assert_called_once_with("sing-box")
+    assert "перезапущен" in bot._show.await_args.args[1]
 
 
 def test_projected_log_follower_processes_only_new_lines():
@@ -539,9 +561,17 @@ def test_main_keyboard_callback_payloads_fit_telegram_limit():
         button.callback_data for row in keyboard.inline_keyboard for button in row if button.callback_data
     ]
     urls = [getattr(button, "url", None) for row in keyboard.inline_keyboard for button in row if getattr(button, "url", None)]
-    assert {"view:system", "view:antidpi", "view:honeypot", "view:fail2ban", "view:notifications"} <= set(callbacks)
+    assert {
+        "view:system",
+        "view:users",
+        "view:antidpi",
+        "view:honeypot",
+        "view:fail2ban",
+        "view:notifications",
+        "view:home",
+    } <= set(callbacks)
     assert all(len(value.encode("utf-8")) <= 64 for value in callbacks)
-    assert {"https://web.tribute.tg/d/QHN", "https://t.me/hydraucb"} <= set(urls)
+    assert urls == []
 
 
 def test_honeypot_notification_is_separate_category(application):
@@ -717,3 +747,165 @@ def test_admin_bot_installer_starts_and_verifies_service():
     success_message.assert_called_once_with(
         "Admin-бот запущен (hydra-tg-admin)",
     )
+
+
+def test_users_views_and_card_actions(application):
+    from hydra.core.state_models import NetworkConfig, User
+
+    alice = User(
+        email="alice",
+        uuid="uuid-alice-1",
+        traffic_limit_gb=10,
+        traffic_used_bytes=2 * 1024**3,
+        expiry_date="2027-01-15",
+    )
+    state = AppState(
+        network=NetworkConfig(sub_domain="sub.example.com"),
+        users=[alice],
+    )
+    application.admin.load_state.return_value = state
+    application.users = SimpleNamespace(
+        list=lambda st: list(st.users),
+        access_status=lambda u: (False, "заблокирован") if u.blocked else (True, "активен"),
+    )
+    application.user_result = MagicMock(return_value=SimpleNamespace(ok=True))
+    application.traffic = SimpleNamespace(reset_user_traffic_state=MagicMock())
+
+    view = users_view(application, page=1)
+    assert view.extra["users"] == [("uuid-alice-1", "alice", True)]
+    assert "alice" in view.text
+
+    card = user_card_text(application, "uuid-alice-1")
+    assert "alice" in card
+    assert "15.01.2027" in card
+    assert "https://sub.example.com/sub/uuid-alice-1" in card
+
+    links = user_links_text(application, "uuid-alice-1")
+    assert "Универсальная" in links
+    assert "format=happ" in links
+
+    bot = AdminBot.__new__(AdminBot)
+    bot.admin_chat_id = "999888"
+    bot.application = application
+    bot._show = AsyncMock()
+    query = SimpleNamespace(
+        data="uact:toggle:1:uuid-alice-1",
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+        message=SimpleNamespace(text="👤 alice", text_html="<b>👤 alice</b>"),
+    )
+    update: Any = SimpleNamespace(
+        effective_user=SimpleNamespace(id="999888"),
+        effective_message=query.message,
+        callback_query=query,
+    )
+    asyncio.run(bot.handle_callback(update, MagicMock()))
+    application.user_result.assert_called_once_with("block", state, "alice")
+
+    bot._show.reset_mock()
+    query.data = "uact:reset:1:uuid-alice-1"
+    asyncio.run(bot.handle_callback(update, MagicMock()))
+    application.traffic.reset_user_traffic_state.assert_called_once_with("alice")
+    assert "Трафик сброшен" in bot._show.await_args.args[1]
+
+
+def test_notification_keyboards_and_log_alerts_include_state_and_actions(application):
+    cfg = TelegramConfig(
+        notifications_enabled=True,
+        notify_antidpi=False,
+        quiet_hours_enabled=True,
+        notify_only_blocks=True,
+    )
+    notify_kb = _notification_keyboard(cfg)
+    notify_labels = [btn.text for row in notify_kb.inline_keyboard for btn in row]
+    assert "✅ Все" in notify_labels
+    assert "❌ AntiDPI" in notify_labels
+    assert "🌙 Тихие часы (вкл)" in notify_labels
+
+    quiet_kb = quiet_hours_keyboard("quiet", cfg)
+    quiet_labels = [btn.text for row in quiet_kb.inline_keyboard for btn in row]
+    assert "🌙 Тихие часы: ✅" in quiet_labels
+    assert "🔕 Только блокировки: ✅" in quiet_labels
+
+    with patch("hydra.services.telegram.security.send_admin_notification") as notify:
+        _process_fail2ban_log_line(
+            "2026-07-20 12:00:00 fail2ban.actions [1]: NOTICE [hydra-sshd] Ban 192.0.2.5",
+            notify=notify,
+        )
+        _process_honeypot_log_line(
+            "[2026-07-21T10:00:00] BAN 198.51.100.55 backend=iptables result=OK",
+            application,
+            notify=notify,
+        )
+    assert notify.call_count == 2
+    for call_item in notify.call_args_list:
+        markup = call_item.kwargs.get("reply_markup", {})
+        buttons = [btn["callback_data"] for row in markup.get("inline_keyboard", []) for btn in row]
+        assert any(cb.startswith("ip:") for cb in buttons)
+        assert any(cb.startswith("ask-unban:") for cb in buttons)
+
+
+def test_address_card_ban_preserves_navigation_and_tolerates_errors(application):
+    bot = AdminBot.__new__(AdminBot)
+    bot.admin_chat_id = "999888"
+    bot.application = application
+    query = SimpleNamespace(
+        data="antidpi-ban:198.51.100.22",
+        message=SimpleNamespace(text="🔎 198.51.100.22", text_html="<b>🔎 198.51.100.22</b>"),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    update: Any = SimpleNamespace(
+        effective_user=SimpleNamespace(id="999888"),
+        effective_message=query.message,
+        callback_query=query,
+    )
+    with patch(
+        "hydra.services.telegram.security.ban_ip_antidpi",
+        return_value={"ok": True, "already_active": False, "permanent": True},
+    ):
+        asyncio.run(bot.handle_callback(update, MagicMock()))
+    markup = query.edit_message_text.call_args.kwargs["reply_markup"]
+    assert markup is not None
+    query.answer.assert_awaited_once_with("IP заблокирован")
+
+    query.edit_message_text.reset_mock()
+    query.answer.reset_mock()
+    with patch(
+        "hydra.services.telegram.security.ban_ip_antidpi",
+        side_effect=RuntimeError("boom"),
+    ):
+        asyncio.run(bot.handle_callback(update, MagicMock()))
+    query.answer.assert_awaited_once_with("Не удалось заблокировать IP", show_alert=True)
+    query.edit_message_text.assert_not_called()
+
+
+def test_tui_telegram_validation_runtime_status_and_test_notification():
+    from hydra.ui._menus import telegram
+
+    assert telegram._is_valid_bot_token("123456:ABC_xyz") is True
+    assert telegram._is_valid_bot_token("bad token") is False
+    assert telegram._is_valid_bot_token("abc:xyz") is False
+    assert telegram._is_valid_chat_id("999888") is True
+    assert telegram._is_valid_chat_id("-100123456") is True
+    assert telegram._is_valid_chat_id("admin") is False
+
+    state = AppState(
+        telegram=TelegramConfig(
+            admin_token="123:TOKEN",
+            admin_chat_id="999888",
+            admin_enabled=True,
+        ),
+    )
+    app = SimpleNamespace(admin=SimpleNamespace(unit_active=MagicMock(return_value=False)))
+    assert telegram._bot_running(state, app) is False
+
+    with (
+        patch.object(telegram, "send_admin_notification", return_value=True) as send_mock,
+        patch.object(telegram, "info"),
+        patch.object(telegram, "success") as success_mock,
+        patch.object(telegram, "prompt"),
+    ):
+        telegram._send_test_notification(state)
+    send_mock.assert_called_once()
+    success_mock.assert_called_once_with("Тестовое уведомление отправлено")

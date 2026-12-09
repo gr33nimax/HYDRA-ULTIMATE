@@ -181,7 +181,8 @@ def test_telegram_dashboard_keeps_lists_out_of_the_summary():
     assert "🟢 работает" in text
     assert "<b>2</b> блокировок" in text
     assert "под наблюдением" not in text
-    assert "18 432 событий · 42с назад" in text
+    assert "18 432" in text
+    assert "42с назад" in text
     assert "Firewall: 3 ошибок · 15м назад" in text
     assert "198.51.100.5" not in text
     assert "203.0.113.77" not in text
@@ -196,7 +197,7 @@ def test_telegram_detail_view_adds_compact_counters_and_totals():
     assert "<b>Сигналы</b>" in text
     assert "Snell: неверный ключ клиента — 40" in text
     assert "журнал протокола — 30" in text
-    assert "whitelist 1" in text
+    assert "Белый список: <b>1</b>" in text
     assert "Учтено" not in text
     assert "198.51.100.5" not in text
 
@@ -464,9 +465,9 @@ def test_telegram_address_card_reports_every_source():
     ]
 
     assert "198.51.100.5" in text
-    assert "AntiScan:</b> 🔴 заблокирован" in text
+    assert "AntiDPI:</b> 🔴 заблокирован" in text
     assert "Honeypot:</b> 🔴 пойман" in text
-    assert "antidpi-ban:198.51.100.5" in callbacks
+    assert "antidpi-ban:198.51.100.5" not in callbacks
     assert "ask-unban:198.51.100.5" in callbacks
 
 

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 try:
-    from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+    from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
     from telegram.ext import (
         Application,
         CallbackQueryHandler,
@@ -15,6 +15,13 @@ try:
     TELEGRAM_AVAILABLE = True
 except ImportError:
     TELEGRAM_AVAILABLE = False
+
+    class BotCommand:
+        """Minimal BotCommand placeholder when the SDK is unavailable."""
+
+        def __init__(self, command: str, description: str):
+            self.command = command
+            self.description = description
 
     class InlineKeyboardButton:
         """Minimal value object for rendering and tests without the SDK."""
@@ -49,6 +56,7 @@ except ImportError:
 
 __all__ = [
     "Application",
+    "BotCommand",
     "CallbackQueryHandler",
     "CommandHandler",
     "ContextTypes",

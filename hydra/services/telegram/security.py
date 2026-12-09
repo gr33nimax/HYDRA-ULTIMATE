@@ -94,40 +94,50 @@ def _back_keyboard(*, refresh: str = "home", extra: list | None = None):
     return InlineKeyboardMarkup(rows)
 
 
-def address_keyboard(address: str, *, origin: str = "antidpi"):
-    """Build the action keyboard of one address card."""
+def address_keyboard(
+    address: str,
+    *,
+    origin: str = "antidpi",
+    antidpi_banned: bool = False,
+    any_banned: bool = False,
+):
+    """Build the contextual action keyboard of one address card."""
     safe = str(address).strip()
     parent = navigation.screen(origin)
-    return InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    "🚫 Заблокировать",
-                    callback_data=f"antidpi-ban:{safe}",
-                ),
-                InlineKeyboardButton(
-                    "🔓 Разблокировать",
-                    callback_data=f"ask-unban:{safe}",
-                ),
-            ],
-            [
-                InlineKeyboardButton(
-                    "🔄 Обновить",
-                    callback_data=navigation.address_callback(safe, origin),
-                ),
-                InlineKeyboardButton(
-                    f"⬅️ {parent.title}",
-                    callback_data=navigation.view_callback(parent.name),
-                ),
-                InlineKeyboardButton(
-                    "🏠 Меню",
-                    callback_data=navigation.view_callback(
-                        navigation.HOME.name,
-                    ),
-                ),
-            ],
-        ],
-    )
+    action_row = []
+    if not antidpi_banned:
+        action_row.append(
+            InlineKeyboardButton(
+                "🚫 Заблокировать",
+                callback_data=f"antidpi-ban:{safe}",
+            ),
+        )
+    if antidpi_banned or any_banned:
+        action_row.append(
+            InlineKeyboardButton(
+                "🔓 Разблокировать",
+                callback_data=f"ask-unban:{safe}",
+            ),
+        )
+    nav_row = [
+        InlineKeyboardButton(
+            "🔄 Обновить",
+            callback_data=navigation.address_callback(safe, origin),
+        ),
+        InlineKeyboardButton(
+            f"⬅️ {parent.title}",
+            callback_data=navigation.view_callback(parent.name),
+        ),
+    ]
+    if parent.name != navigation.HOME.name:
+        nav_row.append(
+            InlineKeyboardButton(
+                "🏠 Меню",
+                callback_data=navigation.view_callback(navigation.HOME.name),
+            ),
+        )
+    rows = [action_row, nav_row] if action_row else [nav_row]
+    return InlineKeyboardMarkup(rows)
 
 
 def antidpi_list_keyboard(
@@ -153,36 +163,43 @@ def antidpi_list_keyboard(
     return InlineKeyboardMarkup(rows)
 
 
-def quiet_hours_keyboard(name: str = "quiet"):
-    """Build the quiet-hours editor keyboard."""
+def _flag_mark(value: object) -> str:
+    return "✅" if value else "❌"
+
+
+def quiet_hours_keyboard(name: str = "quiet", telegram: object | None = None):
+    """Build the quiet-hours editor keyboard with live state indicators."""
+    cfg = load_state().telegram if telegram is None else telegram
+    enabled = bool(getattr(cfg, "quiet_hours_enabled", False))
+    only_blocks = bool(getattr(cfg, "notify_only_blocks", False))
     rows = [
         [
             InlineKeyboardButton(
-                "🌙 Вкл/выкл",
+                f"🌙 Тихие часы: {_flag_mark(enabled)}",
                 callback_data="notify:quiet_hours_enabled",
             ),
             InlineKeyboardButton(
-                "🔕 Только блокировки",
+                f"🔕 Только блокировки: {_flag_mark(only_blocks)}",
                 callback_data="notify:notify_only_blocks",
             ),
         ],
         [
             InlineKeyboardButton(
-                "Начало −1",
+                "⏪ Начало −1ч",
                 callback_data="quiet:quiet_hours_start:-1",
             ),
             InlineKeyboardButton(
-                "Начало +1",
+                "Начало +1ч ⏩",
                 callback_data="quiet:quiet_hours_start:1",
             ),
         ],
         [
             InlineKeyboardButton(
-                "Конец −1",
+                "⏪ Конец −1ч",
                 callback_data="quiet:quiet_hours_end:-1",
             ),
             InlineKeyboardButton(
-                "Конец +1",
+                "Конец +1ч ⏩",
                 callback_data="quiet:quiet_hours_end:1",
             ),
         ],
@@ -200,21 +217,25 @@ def _main_keyboard():
                     callback_data="view:system",
                 ),
                 InlineKeyboardButton(
-                    "🛡 AntiDPI",
-                    callback_data="view:antidpi",
+                    "👥 Пользователи",
+                    callback_data="view:users",
                 ),
             ],
             [
+                InlineKeyboardButton(
+                    "🛡 AntiDPI",
+                    callback_data="view:antidpi",
+                ),
                 InlineKeyboardButton(
                     "🚫 Fail2ban",
                     callback_data="view:fail2ban",
                 ),
+            ],
+            [
                 InlineKeyboardButton(
                     "🍯 Honeypot",
                     callback_data="view:honeypot",
                 ),
-            ],
-            [
                 InlineKeyboardButton(
                     "🔔 Уведомления",
                     callback_data="view:notifications",
@@ -226,60 +247,141 @@ def _main_keyboard():
                     callback_data="view:home",
                 ),
             ],
+        ],
+    )
+
+
+def _system_keyboard(app: ApplicationService):
+    del app
+    return _back_keyboard(
+        refresh="system",
+        extra=[
             [
                 InlineKeyboardButton(
-                    "💖 Поддержать",
-                    url="https://web.tribute.tg/d/QHN",
-                ),
-                InlineKeyboardButton(
-                    "📣 Канал",
-                    url="https://t.me/hydraucb",
+                    "🔄 Перезапустить sing-box",
+                    callback_data="ask:singbox_restart",
                 ),
             ],
         ],
     )
 
 
-def _notification_keyboard():
+def _users_list_keyboard(
+    users: list[tuple[str, str, bool]],
+    *,
+    page: int,
+    pages: int,
+):
+    rows = [
+        [
+            InlineKeyboardButton(
+                f"{'🟢' if active else '🔴'} {email}"[:48],
+                callback_data=navigation.user_callback(key, page),
+            ),
+        ]
+        for key, email, active in users
+    ]
+    rows.extend(navigation_rows("users", page=page, pages=pages))
+    return InlineKeyboardMarkup(rows)
+
+
+def _user_card_keyboard(key: str, *, page: int = 1, blocked: bool = False):
+    toggle_label = "✅ Разблокировать" if blocked else "⛔ Заблокировать"
     return InlineKeyboardMarkup(
         [
             [
                 InlineKeyboardButton(
-                    "Все",
+                    "🔗 Ссылки",
+                    callback_data=navigation.user_action_callback("links", key, page),
+                ),
+                InlineKeyboardButton(
+                    toggle_label,
+                    callback_data=navigation.user_action_callback("toggle", key, page),
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "🧹 Сбросить трафик",
+                    callback_data=navigation.user_action_callback("ask_reset", key, page),
+                ),
+                InlineKeyboardButton(
+                    "🔄 Обновить",
+                    callback_data=navigation.user_callback(key, page),
+                ),
+            ],
+            [
+                InlineKeyboardButton(
+                    "⬅️ Пользователи",
+                    callback_data=navigation.view_callback("users", page),
+                ),
+                InlineKeyboardButton(
+                    "🏠 Меню",
+                    callback_data=navigation.view_callback(navigation.HOME.name),
+                ),
+            ],
+        ],
+    )
+
+
+def _user_links_keyboard(key: str, *, page: int = 1):
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    "⬅️ К пользователю",
+                    callback_data=navigation.user_callback(key, page),
+                ),
+                InlineKeyboardButton(
+                    "🏠 Меню",
+                    callback_data=navigation.view_callback(navigation.HOME.name),
+                ),
+            ],
+        ],
+    )
+
+
+def _notification_keyboard(telegram: object | None = None):
+    cfg = load_state().telegram if telegram is None else telegram
+    quiet_state = "вкл" if getattr(cfg, "quiet_hours_enabled", False) else "выкл"
+    return InlineKeyboardMarkup(
+        [
+            [
+                InlineKeyboardButton(
+                    f"{_flag_mark(getattr(cfg, 'notifications_enabled', True))} Все",
                     callback_data="notify:notifications_enabled",
                 ),
                 InlineKeyboardButton(
-                    "AntiDPI",
+                    f"{_flag_mark(getattr(cfg, 'notify_antidpi', True))} AntiDPI",
                     callback_data="notify:notify_antidpi",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    "Honeypot",
+                    f"{_flag_mark(getattr(cfg, 'notify_honeypot', True))} Honeypot",
                     callback_data="notify:notify_honeypot",
                 ),
                 InlineKeyboardButton(
-                    "Fail2ban",
+                    f"{_flag_mark(getattr(cfg, 'notify_fail2ban', True))} Fail2ban",
                     callback_data="notify:notify_fail2ban",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    "UNBAN",
+                    f"{_flag_mark(getattr(cfg, 'notify_unbans', False))} UNBAN",
                     callback_data="notify:notify_unbans",
                 ),
                 InlineKeyboardButton(
-                    "Системные",
+                    f"{_flag_mark(getattr(cfg, 'notify_system', True))} Системные",
                     callback_data="notify:notify_system",
                 ),
             ],
             [
                 InlineKeyboardButton(
-                    "🌙 Тихие часы",
+                    f"🌙 Тихие часы ({quiet_state})",
                     callback_data=navigation.view_callback("quiet"),
                 ),
                 InlineKeyboardButton(
-                    "🔕 Только блокировки",
+                    f"{_flag_mark(getattr(cfg, 'notify_only_blocks', False))} Только блокировки",
                     callback_data="notify:notify_only_blocks",
                 ),
             ],
@@ -317,7 +419,7 @@ def _honeypot_keyboard(app: ApplicationService):
     rows = [
         [
             InlineKeyboardButton(
-                "⏹ Остановить" if status.running else "▶️ Запустить",
+                "⏸ Остановить" if status.running else "▶️ Запустить",
                 callback_data="ask:honeypot_toggle",
             ),
             InlineKeyboardButton(
@@ -331,7 +433,7 @@ def _honeypot_keyboard(app: ApplicationService):
 
 def _fail2ban_keyboard(app: ApplicationService):
     running = app.protocols.status("fail2ban").running
-    action = "⏹ Остановить" if running else "▶️ Запустить"
+    action = "⏸ Остановить" if running else "▶️ Запустить"
     return _back_keyboard(
         refresh="fail2ban",
         extra=[
@@ -339,6 +441,10 @@ def _fail2ban_keyboard(app: ApplicationService):
                 InlineKeyboardButton(
                     action,
                     callback_data="ask:fail2ban_toggle",
+                ),
+                InlineKeyboardButton(
+                    "🚫 Блокировки",
+                    callback_data=navigation.view_callback("fail2ban_bans"),
                 ),
             ],
         ],
@@ -461,6 +567,34 @@ def unban_ip_everywhere(ip: str, app: ApplicationService) -> str:
     )
 
 
+def _restart_singbox(app: ApplicationService) -> tuple[bool, str]:
+    ok = bool(app.admin.restart_unit("sing-box"))
+    return ok, "перезапущен" if ok else "не удалось перезапустить"
+
+
+def _toggle_user_blocked(app: ApplicationService, key: str) -> tuple[bool, str]:
+    from hydra.services.telegram.dashboards import find_user_by_key
+
+    state, user = find_user_by_key(app, key)
+    if user is None:
+        return False, "Пользователь не найден"
+    operation = "unblock" if getattr(user, "blocked", False) else "block"
+    result = app.user_result(operation, state, user.email)
+    if not getattr(result, "ok", False):
+        return False, "Не удалось изменить статус"
+    return True, "Пользователь разблокирован" if operation == "unblock" else "Пользователь заблокирован"
+
+
+def _reset_user_traffic(app: ApplicationService, key: str) -> tuple[bool, str]:
+    from hydra.services.telegram.dashboards import find_user_by_key
+
+    _, user = find_user_by_key(app, key)
+    if user is None:
+        return False, "Пользователь не найден"
+    app.traffic.reset_user_traffic_state(user.email)
+    return True, "Трафик сброшен"
+
+
 def ban_ip_antidpi(ip: str, app: ApplicationService) -> dict:
     """Apply a validated manual AntiDPI ban."""
     result = app.plugin_action(
@@ -482,21 +616,23 @@ def _notification_settings_text() -> str:
         return "✅" if value else "❌"
 
     return (
-        "<b>🔔 Настройки уведомлений</b>\n\n"
+        "<b>🔔 Уведомления</b>\n\n"
+        "<blockquote><b>Каналы событий</b>\n"
         "Все уведомления: "
         f"{mark(getattr(telegram, 'notifications_enabled', True))}\n"
         f"AntiDPI: {mark(getattr(telegram, 'notify_antidpi', True))}\n"
         f"Honeypot: {mark(getattr(telegram, 'notify_honeypot', True))}\n"
-        "Fail2ban BAN: "
+        "Fail2ban (блокировки): "
         f"{mark(getattr(telegram, 'notify_fail2ban', True))}\n"
-        f"События UNBAN: {mark(getattr(telegram, 'notify_unbans', False))}\n"
-        f"Системные: {mark(getattr(telegram, 'notify_system', True))}\n\n"
+        f"Разблокировки: {mark(getattr(telegram, 'notify_unbans', False))}\n"
+        f"Системные: {mark(getattr(telegram, 'notify_system', True))}</blockquote>\n\n"
+        "<blockquote><b>Фильтр шума</b>\n"
         "Только блокировки: "
         f"{mark(getattr(telegram, 'notify_only_blocks', False))}\n"
         "Тихие часы: "
         f"{mark(getattr(telegram, 'quiet_hours_enabled', False))} "
         f"<code>{int(getattr(telegram, 'quiet_hours_start', 23)) % 24:02d}:00"
-        f"—{int(getattr(telegram, 'quiet_hours_end', 8)) % 24:02d}:00</code>"
+        f"—{int(getattr(telegram, 'quiet_hours_end', 8)) % 24:02d}:00</code></blockquote>"
     )
 
 
@@ -509,10 +645,12 @@ def quiet_hours_text() -> str:
     only_blocks = bool(getattr(telegram, "notify_only_blocks", False))
     return (
         "<b>🌙 Тихие часы и уровень шума</b>\n\n"
+        "<blockquote>"
         f"Тихие часы: {'✅ включены' if enabled else '❌ выключены'}\n"
         f"Окно: <code>{start:02d}:00 — {end:02d}:00</code> "
         "(время сервера)\n"
-        f"Только блокировки: {'✅' if only_blocks else '❌'}\n\n"
+        f"Только блокировки: {'✅ включено' if only_blocks else '❌ выключено'}"
+        "</blockquote>\n\n"
         "<i>Блокировки, разблокировки и отказы защиты приходят всегда — "
         "тихие часы и фильтр шума задерживают только предупреждения "
         "и оповещения о наблюдении.</i>"
@@ -560,6 +698,23 @@ def _toggle_notification(field: str) -> bool:
 # --- security monitors -----------------------------------------------------
 
 
+def _alert_reply_markup(address: str, origin: str, *, include_unban: bool = True) -> dict:
+    row = [
+        {
+            "text": "🔎 Карточка IP",
+            "callback_data": navigation.address_callback(address, origin),
+        },
+    ]
+    if include_unban:
+        row.append(
+            {
+                "text": "🔓 Разблокировать",
+                "callback_data": f"ask-unban:{address}",
+            },
+        )
+    return {"inline_keyboard": [row]}
+
+
 def _process_fail2ban_log_line(
     line: str,
     *,
@@ -581,13 +736,15 @@ def _process_fail2ban_log_line(
         from hydra.services.security_intel import notification_fields
 
         fields.extend(notification_fields(address))
-    fields.append(("Jail", jail))
+    fields.append(("Политика", jail))
     category = "fail2ban" if action == "Ban" else "fail2ban_unban"
     sender = send_admin_notification if notify is None else notify
+    kwargs: dict[str, object] = {"category": category, "action": action}
+    if action == "Ban":
+        kwargs["reply_markup"] = _alert_reply_markup(address, "fail2ban_bans")
     sender(
         format_security_event("Fail2ban", action, fields),
-        category=category,
-        action=action,
+        **kwargs,
     )
 
 
@@ -626,13 +783,14 @@ def _process_honeypot_log_line(
             [
                 ("IP", address),
                 *notification_fields(address),
-                ("Port", f"{trap_port}/TCP"),
-                ("Backend", match.group("backend")),
-                ("Timestamp", match.group("when")),
+                ("Порт", f"{trap_port}/TCP"),
+                ("Фильтр", match.group("backend")),
+                ("Время", match.group("when")),
             ],
         ),
         category="honeypot",
         action="BAN",
+        reply_markup=_alert_reply_markup(address, "honeypot_bans"),
     )
 
 
@@ -739,11 +897,18 @@ __all__ = [
     "_process_fail2ban_log_line",
     "_process_honeypot_log_line",
     "_projected_lines",
+    "_reset_user_traffic",
+    "_restart_singbox",
     "_set_plugin_running",
+    "_system_keyboard",
     "_toggle_antidpi",
     "_toggle_fail2ban",
     "_toggle_honeypot",
     "_toggle_notification",
+    "_toggle_user_blocked",
+    "_user_card_keyboard",
+    "_user_links_keyboard",
+    "_users_list_keyboard",
     "address_keyboard",
     "antidpi_list_keyboard",
     "ban_ip_antidpi",
