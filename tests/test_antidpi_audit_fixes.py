@@ -853,6 +853,9 @@ def test_address_card_fallback_retains_snapshot_records():
     app.plugin_query.side_effect = query
     text = address_card_text(app, address)
 
-    assert "заблокирован" in text
+    assert "AntiDPI: 🔴 бан" in text
+    assert "decoy" in text
+    assert "\n🌐\n" not in text
+    assert " · — · " not in text
     assert "под наблюдением" not in text
     assert "улик нет" not in text

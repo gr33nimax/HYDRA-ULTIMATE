@@ -125,7 +125,7 @@ def test_every_screen_in_the_graph_has_a_renderer():
 
 
 def test_breadcrumbs_follow_the_screen_graph():
-    assert navigation.breadcrumb("antidpi_bans") == ("HYDRA › AntiDPI › Блокировки")
+    assert navigation.breadcrumb("antidpi_bans") == "HYDRA › Защита › AntiDPI › Баны"
     assert navigation.breadcrumb("home") == "HYDRA"
     assert navigation.breadcrumb("unknown") == "HYDRA"
 
@@ -143,18 +143,14 @@ def test_address_payloads_survive_ipv6_colons_and_carry_their_origin():
 
 
 def test_address_card_returns_to_the_list_it_was_opened_from():
-    """The card returns to the ban list it was opened from.
-
-    The watch origin was removed together with the watchlist; the ban list is
-    now the only list that renders AntiScan addresses.
-    """
+    """The card returns to the ban list it was opened from."""
     keyboard = security_actions.address_keyboard(
         "203.0.113.9",
         origin="antidpi_bans",
     )
     labels = {button.text: button.callback_data for row in keyboard.inline_keyboard for button in row}
-    assert labels["⬅️ Блокировки"] == "view:antidpi_bans"
-    assert labels["🔄 Обновить"] == "ip:b:203.0.113.9"
+    assert labels["‹ Баны"] == "view:antidpi_bans"
+    assert labels["Обновить"] == "ip:b:203.0.113.9"
 
 
 def test_view_payloads_round_trip_through_the_parser():
@@ -174,9 +170,9 @@ def test_pagination_clamps_to_the_available_range():
 def test_back_button_returns_to_the_parent_not_the_main_menu(application):
     keyboard = security_actions._back_keyboard(refresh="antidpi_details")
     labels = {button.text: button.callback_data for row in keyboard.inline_keyboard for button in row}
-    assert labels["⬅️ AntiDPI"] == "view:antidpi"
-    assert labels["🔄 Обновить"] == "view:antidpi_details"
-    assert labels["🏠 Меню"] == "view:home"
+    assert labels["‹ AntiDPI"] == "view:antidpi"
+    assert labels["Обновить"] == "view:antidpi_details"
+    assert labels["Меню"] == "view:home"
 
 
 def test_honeypot_summary_links_to_the_paged_ban_list(application):

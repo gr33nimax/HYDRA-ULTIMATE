@@ -187,7 +187,7 @@ def test_send_admin_notification_does_not_log_token(capsys):
 
 def test_get_system_info_text(application):
     info = get_system_info_text(application)
-    assert "Система" in info
+    assert "Сервер" in info
     assert "hydra-test" in info
     assert "Load" in info
     assert "RAM" in info
@@ -200,8 +200,8 @@ def test_get_system_info_text(application):
 
 def test_get_antidpi_status_text(application):
     text = get_antidpi_status_text(application)
-    assert "AntiDPI · подробно" in text
-    assert "<b>0</b> блокировок" in text
+    assert "AntiDPI › Статистика" in text
+    assert "Баны: <b>0</b>" in text
 
 
 def test_get_home_summary_and_fail2ban_bans_views(application):
@@ -454,7 +454,7 @@ def test_unban_ip_everywhere(application):
 
     res = unban_ip_everywhere("1.1.1.1", application)
 
-    assert "Результат разблокировки IP <code>1.1.1.1</code>" in res
+    assert "Разблокировка <code>1.1.1.1</code>" in res
     assert "AntiDPI: ✅ Разблокирован" in res
     assert "Honeypot: ✅ Разблокирован" in res
     assert "Fail2ban: ✅ Разблокирован" in res
@@ -551,8 +551,11 @@ def test_notification_toggle_persists_in_state():
     state = AppState()
     save_state(state)
     assert _toggle_notification("notify_antidpi") is False
-    assert load_state().telegram.notify_antidpi is False
-    assert "AntiDPI: ❌" in _notification_settings_text()
+    updated = load_state().telegram
+    assert updated.notify_antidpi is False
+    labels = [btn.text for row in _notification_keyboard(updated).inline_keyboard for btn in row]
+    assert "❌ AntiDPI" in labels
+    assert "AntiDPI" not in _notification_settings_text()
 
 
 def test_main_keyboard_callback_payloads_fit_telegram_limit():
@@ -564,9 +567,7 @@ def test_main_keyboard_callback_payloads_fit_telegram_limit():
     assert {
         "view:system",
         "view:users",
-        "view:antidpi",
-        "view:honeypot",
-        "view:fail2ban",
+        "view:security",
         "view:notifications",
         "view:home",
     } <= set(callbacks)
@@ -662,8 +663,8 @@ def test_compact_fail2ban_dashboard_includes_policy_and_latest_ban(
         ),
     ):
         text = get_fail2ban_dashboard_text(application)
-    assert "1</b> активных банов" in text
-    assert "hydra-sshd</code> · 1 IP · 5/10м → 1ч" in text
+    assert "Баны: <b>1</b>" in text
+    assert "hydra-sshd</code> — банов 1 · 5/10м → 1ч" in text
     assert "198.51.100.9" in text
     assert "🇷🇺" in text
     assert "21.07.2026 11:42" in text
@@ -720,8 +721,8 @@ def test_compact_honeypot_dashboard_keeps_ip_rows_in_the_list(application):
         return_value=intel,
     ):
         text = get_honeypot_status_text(application)
-    assert "<b>🍯 Honeypot</b>" in text
-    assert "<b>6</b> блокировок" in text
+    assert "<b>Honeypot</b> · 🟢 работает" in text
+    assert "Баны: <b>6</b>" in text
     assert "198.51.100." not in text
     application.plugin_query.assert_called_once_with(
         "honeypot",
@@ -781,7 +782,7 @@ def test_users_views_and_card_actions(application):
     assert "https://sub.example.com/sub/uuid-alice-1" in card
 
     links = user_links_text(application, "uuid-alice-1")
-    assert "Универсальная" in links
+    assert "Auto:" in links
     assert "format=happ" in links
 
     bot = AdminBot.__new__(AdminBot)
@@ -792,7 +793,7 @@ def test_users_views_and_card_actions(application):
         data="uact:toggle:1:uuid-alice-1",
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
-        message=SimpleNamespace(text="👤 alice", text_html="<b>👤 alice</b>"),
+        message=SimpleNamespace(text="alice", text_html="<b>alice</b>"),
     )
     update: Any = SimpleNamespace(
         effective_user=SimpleNamespace(id="999888"),
@@ -820,12 +821,13 @@ def test_notification_keyboards_and_log_alerts_include_state_and_actions(applica
     notify_labels = [btn.text for row in notify_kb.inline_keyboard for btn in row]
     assert "✅ Все" in notify_labels
     assert "❌ AntiDPI" in notify_labels
-    assert "🌙 Тихие часы (вкл)" in notify_labels
+    assert "Тихие часы" in notify_labels
+    assert "✅ Только баны" in notify_labels
 
     quiet_kb = quiet_hours_keyboard("quiet", cfg)
     quiet_labels = [btn.text for row in quiet_kb.inline_keyboard for btn in row]
-    assert "🌙 Тихие часы: ✅" in quiet_labels
-    assert "🔕 Только блокировки: ✅" in quiet_labels
+    assert "✅ Тихие часы" in quiet_labels
+    assert "✅ Только баны" in quiet_labels
 
     with patch("hydra.services.telegram.security.send_admin_notification") as notify:
         _process_fail2ban_log_line(
@@ -851,7 +853,7 @@ def test_address_card_ban_preserves_navigation_and_tolerates_errors(application)
     bot.application = application
     query = SimpleNamespace(
         data="antidpi-ban:198.51.100.22",
-        message=SimpleNamespace(text="🔎 198.51.100.22", text_html="<b>🔎 198.51.100.22</b>"),
+        message=SimpleNamespace(text="198.51.100.22", text_html="<b>198.51.100.22</b>"),
         answer=AsyncMock(),
         edit_message_text=AsyncMock(),
     )
@@ -909,3 +911,274 @@ def test_tui_telegram_validation_runtime_status_and_test_notification():
         telegram._send_test_notification(state)
     send_mock.assert_called_once()
     success_mock.assert_called_once_with("Тестовое уведомление отправлено")
+
+
+def _cb_update(data: str, *, message_text: str = "panel") -> Any:
+    query = SimpleNamespace(
+        data=data,
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+        message=SimpleNamespace(text=message_text, text_html=message_text),
+    )
+    return SimpleNamespace(
+        effective_user=SimpleNamespace(id="999888"),
+        effective_chat=SimpleNamespace(id="999888"),
+        effective_message=query.message,
+        callback_query=query,
+    )
+
+
+def _msg_update(text: str) -> Any:
+    msg = SimpleNamespace(text=text, reply_text=AsyncMock())
+    return SimpleNamespace(
+        effective_user=SimpleNamespace(id="999888"),
+        effective_chat=SimpleNamespace(id="999888"),
+        effective_message=msg,
+        callback_query=None,
+    )
+
+
+def test_full_user_lifecycle_crud_settings_and_search(application):
+    from hydra.core.state_models import NetworkConfig, PluginState, User
+
+    alice = User(email="alice", uuid="uuid-alice-12345678")
+    state = AppState(
+        network=NetworkConfig(sub_domain="sub.example.com"),
+        protocols={"naive": PluginState(enabled=True), "vless_xhttp": PluginState(enabled=True)},
+        users=[alice],
+    )
+    application.admin.load_state.return_value = state
+    application.admin.save_state = MagicMock()
+    application.apply = MagicMock(return_value=True)
+    application.users = SimpleNamespace(
+        list=lambda st: list(st.users),
+        access_status=lambda u: (False, "заблокирован") if u.blocked else (True, "активен"),
+    )
+    application.protocols.inventory = MagicMock(
+        return_value=[
+            {"name": "naive", "display_name": "NaiveProxy", "status": {"enabled": True}},
+            {"name": "vless_xhttp", "display_name": "VLESS XHTTP", "status": {"enabled": True}},
+        ],
+    )
+    application.user_result = MagicMock(return_value=SimpleNamespace(ok=True))
+
+    bot = AdminBot.__new__(AdminBot)
+    bot.admin_chat_id = "999888"
+    bot.application = application
+    bot._show = AsyncMock()
+    ctx = MagicMock()
+    ctx.args = ["alice"]
+
+    # /user <name> direct open
+    asyncio.run(bot.cmd_user_lookup(_msg_update("/user alice"), ctx))
+    assert "alice" in bot._show.await_args.args[1]
+
+    # Add user flow: duplicate / invalid / valid
+    asyncio.run(bot.handle_callback(_cb_update("uact:add:1:_"), ctx))
+    asyncio.run(bot.handle_message(_msg_update(""), ctx))
+    assert "Имя пустое" in bot._show.await_args.args[1]
+    asyncio.run(bot.handle_message(_msg_update("alice"), ctx))
+    assert "уже существует" in bot._show.await_args.args[1]
+    asyncio.run(bot.handle_message(_msg_update("ivan 100 +30d"), ctx))
+    assert application.user_result.call_args.args[:3] == ("add", state, "ivan")
+    created_user = application.user_result.call_args.kwargs["user"]
+    assert created_user.traffic_limit_gb == 100.0
+    assert created_user.expiry_date.endswith("T23:59:59Z")
+
+    # Search flow via pending input
+    asyncio.run(bot.handle_callback(_cb_update("uact:find:1:_"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("alice"), ctx))
+    assert "alice" in bot._show.await_args.args[1]
+
+    # Limit preset & custom text
+    asyncio.run(bot.handle_callback(_cb_update("us:l:50:1:uuid-alice-1234"), ctx))
+    assert alice.traffic_limit_gb == 50.0
+    asyncio.run(bot.handle_callback(_cb_update("uact:limit:1:uuid-alice-1234"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("250"), ctx))
+    assert alice.traffic_limit_gb == 250.0
+
+    # Expiry preset & date text
+    asyncio.run(bot.handle_callback(_cb_update("us:e:30:1:uuid-alice-1234"), ctx))
+    assert alice.expiry_date.endswith("T23:59:59Z")
+    asyncio.run(bot.handle_callback(_cb_update("uact:expiry:1:uuid-alice-1234"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("2028-05-01"), ctx))
+    assert alice.expiry_date == "2028-05-01T23:59:59Z"
+
+    # Devices pending input
+    asyncio.run(bot.handle_callback(_cb_update("uact:devs:1:uuid-alice-1234"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("3"), ctx))
+    assert call("set_device_limit", state, "alice", limit=3) in application.user_result.call_args_list
+
+    # Protocol toggle
+    asyncio.run(bot.handle_callback(_cb_update("us:p:naive:1:uuid-alice-1234"), ctx))
+    assert call("set_protocol_enabled", state, "alice", protocol="naive", enabled=False) in application.user_result.call_args_list
+
+    # Rename & JWE key rotation & Delete confirm + remove
+    asyncio.run(bot.handle_callback(_cb_update("uact:rename:1:uuid-alice-1234"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("alice2"), ctx))
+    assert call("rename", state, "alice", new_email="alice2") in application.user_result.call_args_list
+
+    asyncio.run(bot.handle_callback(_cb_update("uact:rotkey:1:uuid-alice-1234"), ctx))
+    assert call("rotate_hydrabox_key", state, "alice") in application.user_result.call_args_list
+
+    asyncio.run(bot.handle_callback(_cb_update("uact:ask_del:1:uuid-alice-1234"), ctx))
+    assert "Удалить пользователя" in bot._show.await_args.args[1]
+    asyncio.run(bot.handle_callback(_cb_update("uact:del:1:uuid-alice-1234"), ctx))
+    assert call("remove", state, "alice") in application.user_result.call_args_list
+
+
+def test_full_guard_modules_hub_bans_ipban_and_quiet_stay(application):
+    from hydra.core.state_models import PluginState
+    from hydra.services.telegram import guards, navigation
+
+    state = AppState(
+        protocols={
+            "fail2ban": PluginState(enabled=True, config={"whitelist": ["10.0.0.0/24"]}),
+        },
+    )
+    application.admin.load_state.return_value = state
+    application.protocols.status.side_effect = None
+    application.protocols.status.return_value = PluginStatus(installed=True, enabled=True, running=True, port=9999)
+    application.protocols.apply_runtime = MagicMock(return_value=True)
+    application.protocols.install = MagicMock(return_value=True)
+    application.protocols.enable = MagicMock(return_value=True)
+    application.protocols.disable = MagicMock(return_value=True)
+    application.plugin_command = MagicMock(return_value=True)
+    application.plugin_action = MagicMock(return_value=True)
+
+    ad_snap = {
+        "now": 1_800_000_000.0,
+        "ban_rows": [{"ip": "198.51.100.5", "protocol": "https", "remaining_label": "10м", "reason": "scan"}],
+        "whitelist": ["127.0.0.1/32", "192.0.2.0/24"],
+        "events": 5,
+        "counters": {"signals": [], "sources": []},
+    }
+    hp_snap = {
+        "port": 9999,
+        "banned": {"198.51.100.6": {"banned_at": "2026-07-21T10:00:00"}},
+        "whitelist": ["127.0.0.0/8", "198.51.100.77"],
+    }
+    ib_entries = [
+        {"display": "198.51.100.7", "kind": "ip", "cidrs": ["198.51.100.7/32"], "comment": "spam"},
+        {"display": "10.20.0.0/16", "kind": "cidr", "cidrs": ["10.20.0.0/16"], "comment": ""},
+    ]
+    f2_options = {"hydra-sshd": {"enabled": "true", "maxretry": "5", "findtime": "600", "bantime": "3600"}}
+
+    def query_router(plugin, query, **_kwargs):
+        if plugin == "antidpi" and query == "management_snapshot":
+            return ad_snap
+        if plugin == "antidpi" and query == "address_details":
+            return {"valid": True, "tracked": False}
+        if plugin == "honeypot" and query == "management_snapshot":
+            return hp_snap
+        if plugin == "ipban" and query == "list_banned":
+            return ib_entries
+        if plugin == "fail2ban" and query == "jail_options":
+            return f2_options
+        if query == "recent_logs":
+            return ["log line 1"]
+        return {}
+
+    application.plugin_query.side_effect = query_router
+    application.admin.run_command.side_effect = lambda args, **_kw: SimpleNamespace(
+        returncode=0,
+        stdout="Jail list: hydra-sshd"
+        if args == ["fail2ban-client", "status"]
+        else ("Banned IP list: 198.51.100.8\n" if args[:2] == ["fail2ban-client", "status"] else "ok"),
+    )
+
+    hub = guards.security_hub_text(application)
+    assert "AntiDPI" in hub and "Fail2ban" in hub and "Honeypot" in hub and "IPBan" in hub
+
+    with patch("hydra.services.telegram.dashboards._lookup_security_intel", return_value={}):
+        all_view = guards.all_bans_view(application)
+        card = guards.address_card_text(application, "198.51.100.8")
+        card_ib = guards.address_card_text(application, "198.51.100.7")
+    assert all_view.addresses == ("198.51.100.5", "198.51.100.8", "198.51.100.6", "198.51.100.7")
+    assert "Fail2ban: 🔴 бан" in card
+    assert "IPBan: 🔴 бан" in card_ib
+
+    bot = AdminBot.__new__(AdminBot)
+    bot.admin_chat_id = "999888"
+    bot.application = application
+    bot._show = AsyncMock()
+    ctx = MagicMock()
+
+    # AntiDPI sync & whitelist add/remove
+    asyncio.run(bot.handle_callback(_cb_update("g:ad:sync"), ctx))
+    assert call("antidpi", "sync_runtime", state=state) in application.plugin_action.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("g:ad:wa"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("203.0.113.0/24"), ctx))
+    assert call(state, "antidpi", "add_whitelist", network="203.0.113.0/24") in application.plugin_command.call_args_list
+    tok_ad = navigation.item_token("192.0.2.0/24")
+    asyncio.run(bot.handle_callback(_cb_update(f"g:ad:wr:{tok_ad}"), ctx))
+    assert call(state, "antidpi", "remove_whitelist", network="192.0.2.0/24") in application.plugin_command.call_args_list
+
+    # Fail2ban apply, jail toggle, jail options, reset, manual ban, clear_logs
+    asyncio.run(bot.handle_callback(_cb_update("g:f2:app"), ctx))
+    application.protocols.apply_runtime.assert_called_once_with(state, "fail2ban")
+    asyncio.run(bot.handle_callback(_cb_update("g:f2:jt:hydra-sshd"), ctx))
+    assert call(state, "fail2ban", "set_jail_enabled", jail="hydra-sshd", enabled=False) in application.plugin_command.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("g:f2:jo:hydra-sshd"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("3 300 1800"), ctx))
+    assert call(state, "fail2ban", "set_jail_options", jail="hydra-sshd", maxretry="3", findtime="300", bantime="1800") in application.plugin_command.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("g:f2:rst"), ctx))
+    assert call(state, "fail2ban", "reset_jails") in application.plugin_command.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("g:f2:ban"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("198.51.100.30 hydra-sshd"), ctx))
+    assert call(["fail2ban-client", "set", "hydra-sshd", "banip", "198.51.100.30"], timeout=10, text=True) in application.admin.run_command.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("g:f2:clr"), ctx))
+    assert call("fail2ban", "clear_logs") in application.plugin_action.call_args_list
+
+    # Honeypot port change
+    asyncio.run(bot.handle_callback(_cb_update("g:hp:port"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("2222"), ctx))
+    assert call(state, "honeypot", "set_port", port=2222) in application.plugin_command.call_args_list
+
+    # IPBan add, remove, restore, reset
+    asyncio.run(bot.handle_callback(_cb_update("g:ib:add"), ctx))
+    asyncio.run(bot.handle_message(_msg_update("10.10.0.0/16 scan"), ctx))
+    assert call(state, "ipban", "add_ban", raw="10.10.0.0/16", comment="scan") in application.plugin_command.call_args_list
+    tok_ib = navigation.item_token("10.20.0.0/16")
+    asyncio.run(bot.handle_callback(_cb_update(f"g:ib:rm:{tok_ib}"), ctx))
+    assert call(state, "ipban", "remove_ban", display="10.20.0.0/16") in application.plugin_command.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("g:ib:rst"), ctx))
+    assert call(state, "ipban", "restore_bans") in application.plugin_command.call_args_list
+    asyncio.run(bot.handle_callback(_cb_update("g:ib:clr"), ctx))
+    assert call(state, "ipban", "reset_bans") in application.plugin_command.call_args_list
+
+    # Whitelist IP everywhere from card
+    asyncio.run(bot.handle_callback(_cb_update("g:sc:wl:198.51.100.5"), ctx))
+    assert call(state, "honeypot", "add_whitelist", network="198.51.100.5") in application.plugin_command.call_args_list
+
+    # Quiet hours toggle stays on Quiet Hours screen
+    save_state(AppState())
+    bot._show.reset_mock()
+    asyncio.run(
+        bot.handle_callback(
+            _cb_update("notify:quiet_hours_enabled", message_text="Уведомления › Тихие часы"),
+            ctx,
+        ),
+    )
+    assert "Тихие часы" in bot._show.await_args.args[1]
+    assert "Начало" in str([b.text for row in bot._show.await_args.args[2].inline_keyboard for b in row])
+
+    # Every generated keyboard's callbacks fit <= 64 UTF-8 bytes
+    for markup in (
+        _main_keyboard(),
+        security_actions._system_keyboard(application),
+        guards.security_hub_keyboard(application),
+        guards.all_bans_keyboard(all_view),
+        guards._antidpi_keyboard(application),
+        guards._fail2ban_keyboard(application),
+        guards.fail2ban_jails_view(application)[1],
+        guards._honeypot_keyboard(application),
+        guards.ipban_keyboard(application),
+        guards.whitelist_keyboard(guards.antidpi_wl_view(application)),
+        _notification_keyboard(state.telegram),
+        quiet_hours_keyboard("quiet", state.telegram),
+    ):
+        for row in markup.inline_keyboard:
+            for btn in row:
+                if btn.callback_data:
+                    assert len(btn.callback_data.encode("utf-8")) <= 64
