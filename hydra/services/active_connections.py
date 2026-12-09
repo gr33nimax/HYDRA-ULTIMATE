@@ -6,7 +6,7 @@ import time
 from hydra.core.state_models import AppState
 
 
-def traffic_daemon_fresh(state: AppState, max_age: float = 15.0) -> bool:
+def traffic_daemon_fresh(state: AppState, max_age: float = 90.0) -> bool:
     try:
         return time.time() - float(state.install.get("traffic_daemon_last_poll", 0)) <= max_age
     except (TypeError, ValueError):

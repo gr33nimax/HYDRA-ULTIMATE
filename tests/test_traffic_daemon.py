@@ -3,7 +3,7 @@ import json
 import pytest
 from unittest.mock import patch, MagicMock
 
-from hydra.core.state import AppState, User
+from hydra.core.state import AppState, PluginState, User
 from hydra.services.active_connections import tracked_active_connections
 from hydra.services.traffic_daemon import (
     _apply_connection_snapshot, _parse_hysteria2_users, _write_log, run_daemon,
@@ -351,6 +351,7 @@ def test_daemon_collects_traffic_from_clash_api():
          patch("hydra.services.traffic_daemon.update_state", side_effect=mock_update), \
          patch("hydra.services.traffic_daemon.urllib.request.urlopen") as mock_urlopen, \
          patch("hydra.services.traffic_daemon.HOST.run", return_value=MagicMock(returncode=1, stdout="")), \
+         patch("hydra.services.traffic_daemon.time.monotonic", side_effect=[100.0, 121.0, 200.0]), \
          patch("time.sleep", side_effect=mock_sleep), \
          patch("hydra.services.traffic_daemon.Path") as mock_path:
          
@@ -653,13 +654,12 @@ Jul 04 17:13:23 sing-box[222339]: +0300 2026-07-04 17:13:23 INFO [898639574 1ms]
 
 def test_run_daemon_throttles_idle_state_writes():
     from hydra.services import traffic_daemon
-    from hydra.services.traffic_attribution import TrafficEvidence
 
     state = AppState()
     state.network.clash_api_enabled = True
     state.install["traffic_connection_counters"] = {}
 
-    mono_times = iter([100.0, 100.0, 102.0, 102.0, 109.0, 109.0])
+    mono_times = iter([100.0, 120.0, 146.0])
     sleep_calls = 0
 
     def fake_sleep(_secs):
@@ -678,7 +678,7 @@ def test_run_daemon_throttles_idle_state_writes():
     with patch("hydra.services.traffic_daemon.load_state", return_value=state), \
          patch("hydra.services.traffic_daemon.update_state", side_effect=fake_update), \
          patch("hydra.services.traffic_daemon._fetch_connections", return_value=[]), \
-         patch("hydra.services.traffic_daemon.collect_traffic_evidence", return_value=TrafficEvidence()), \
+         patch("hydra.services.traffic_daemon.collect_traffic_evidence") as journal, \
          patch("hydra.services.traffic_daemon.apply_connection_snapshot", return_value=False), \
          patch("hydra.services.traffic_daemon._log_summary"), \
          patch.object(traffic_daemon.time, "monotonic", side_effect=lambda: next(mono_times, 200.0)), \
@@ -686,8 +686,69 @@ def test_run_daemon_throttles_idle_state_writes():
         with pytest.raises(SystemExit):
             run_daemon()
 
-    # Poll at t=100 persists, t=102 skips (idle < 8s), t=109 persists (>= 8s).
+    # Poll at t=100 persists, t=120 skips (idle < 45s), t=146 persists (>= 45s).
     assert update_calls == 2
+    journal.assert_not_called()
+
+
+def test_run_daemon_batches_active_traffic_and_preserves_short_connections():
+    from hydra.services import traffic_daemon
+
+    user = User(email="alice@example.com", uuid="u-alice")
+    state = AppState(users=[user], protocols={"vless": PluginState(enabled=True)})
+    state.network.clash_api_enabled = True
+
+    conn_long_t1 = {
+        "id": "c-long",
+        "metadata": {"user": "alice@example.com", "inboundTag": "vless-in"},
+        "upload": 100,
+        "download": 200,
+    }
+    conn_short_t2 = {
+        "id": "c-short",
+        "metadata": {"user": "alice@example.com", "inboundTag": "vless-in"},
+        "upload": 500,
+        "download": 1500,
+    }
+    conn_long_t3 = {
+        "id": "c-long",
+        "metadata": {"user": "alice@example.com", "inboundTag": "vless-in"},
+        "upload": 400,
+        "download": 600,
+    }
+    snapshots = iter([[conn_long_t1], [conn_long_t1, conn_short_t2], [conn_long_t3]])
+    mono_times = iter([100.0, 102.0, 121.0])
+    sleep_calls = 0
+
+    def fake_sleep(_secs):
+        nonlocal sleep_calls
+        sleep_calls += 1
+        if sleep_calls >= 3:
+            raise SystemExit()
+
+    update_calls = 0
+
+    def fake_update(mutator):
+        nonlocal update_calls
+        update_calls += 1
+        return state, mutator(state)
+
+    with patch("hydra.services.traffic_daemon.load_state", return_value=state), \
+         patch("hydra.services.traffic_daemon.update_state", side_effect=fake_update), \
+         patch("hydra.services.traffic_daemon._fetch_connections", side_effect=lambda *_: next(snapshots)), \
+         patch("hydra.services.traffic_daemon.collect_traffic_evidence") as journal, \
+         patch("hydra.services.traffic_daemon._log_summary"), \
+         patch.object(traffic_daemon.time, "monotonic", side_effect=lambda: next(mono_times, 200.0)), \
+         patch.object(traffic_daemon.time, "sleep", side_effect=fake_sleep):
+        with pytest.raises(SystemExit):
+            run_daemon()
+
+    # t=100 flushes initial poll, t=102 buffers short conn in RAM, t=121 (>= 20s) flushes both.
+    assert update_calls == 2
+    assert user.traffic_used_bytes == 3000
+    assert user.credentials["vless"]["traffic_used_bytes"] == 3000
+    # All connections carried metadata.user, so journalctl did not need to run.
+    journal.assert_not_called()
 
 
 
