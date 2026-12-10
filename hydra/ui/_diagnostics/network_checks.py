@@ -18,7 +18,6 @@ from hydra.ui._diagnostics.network_region_data import (
 )
 from hydra.ui._diagnostics.system_checks import format_row, run_function_with_spinner
 from hydra.ui.tui import (
-    CYAN,
     DIM,
     GREEN,
     NC,

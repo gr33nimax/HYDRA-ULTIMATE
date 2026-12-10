@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 import json
 import re
-from typing import Any
 
 from hydra.services.application import ApplicationService
 from hydra.services.diagnostic_compatibility import (
@@ -20,7 +19,6 @@ from hydra.ui._diagnostics.system_checks import (
     run_with_spinner,
 )
 from hydra.ui.tui import (
-    CYAN,
     DIM,
     GREEN,
     NC,
@@ -33,7 +31,6 @@ from hydra.ui.tui import (
     menu,
     panel,
     prompt,
-    warn,
 )
 
 

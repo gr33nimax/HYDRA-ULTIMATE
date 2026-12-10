@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import json
-import re
 from typing import Any
 
 from hydra.services.application import ApplicationService
@@ -16,7 +15,6 @@ from hydra.services.diagnostics import DiagnosticOperations
 from hydra.ui._diagnostics.network_region_data import get_ip_address
 from hydra.ui._diagnostics.system_checks import format_row, run_function_with_spinner
 from hydra.ui.tui import (
-    CYAN,
     DIM,
     GREEN,
     NC,
@@ -207,12 +205,6 @@ def _create_atlas_measurement(
     ops: DiagnosticOperations,
     api_key: str,
 ) -> tuple[int | None, dict[int, str], str]:
-    probes_spec = [
-        {"requested": req, "type": "asn", "value": asn}
-        for _gname, asns, per_group in _ATLAS_GROUPS
-        for req in [max(1, per_group // len(asns) or 1)]
-        for asn in asns
-    ]
     # Keep total probes reasonable (~28-32)
     probes_payload = []
     probe_group_map: dict[int, str] = {}

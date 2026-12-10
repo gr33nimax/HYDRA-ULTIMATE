@@ -4,9 +4,7 @@ from __future__ import annotations
 from email.message import Message
 import io
 import json
-import shutil
 import socket
-import ssl
 import struct
 import subprocess
 import urllib.error
@@ -30,10 +28,6 @@ from hydra.services.diagnostics import (
 from hydra.services.system_monitoring_infrastructure import HOST_MONITORING
 from hydra.ui import diagnostics
 from hydra.ui._diagnostics import (
-    censorship_checks,
-    censorship_radar,
-    network_checks,
-    network_region_data,
     performance_checks,
     render,
     system_checks,
