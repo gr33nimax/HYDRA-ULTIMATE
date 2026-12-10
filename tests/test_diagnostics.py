@@ -301,8 +301,11 @@ class TestTspuRadarAndRealitySni:
         ]
         radar = diagnostics.run_tspu_radar("203.0.113.2", port=443, sni="cdn.example.com", operations=ops)
         assert radar.ok_probes == 13
-        first_url = ops.request.call_args_list[0].args[0]
-        assert "key=custom-atlas-key" in first_url
+        first_kwargs = ops.request.call_args_list[0].kwargs
+        assert first_kwargs["headers"]["Authorization"] == "Key custom-atlas-key"
+        sent_payload = json.loads(first_kwargs["data"].decode("utf-8"))
+        assert sent_payload["is_oneoff"] is True
+        assert "packets" not in sent_payload["definitions"][0]
 
 
 class TestSpeedAndVpsBenchmarks:

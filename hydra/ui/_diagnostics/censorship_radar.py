@@ -205,16 +205,19 @@ def _create_atlas_measurement(
     ops: DiagnosticOperations,
     api_key: str,
 ) -> tuple[int | None, dict[int, str], str]:
-    # Keep total probes reasonable (~28-32)
     probes_payload = []
     probe_group_map: dict[int, str] = {}
     for gname, asns, cap in _ATLAS_GROUPS:
-        # Request 1-2 probes per ASN up to group cap
         per_asn = 2 if len(asns) <= 4 else 1
         for asn in asns:
-            probes_payload.append({"requested": per_asn, "type": "asn", "value": asn})
+            probes_payload.append({
+                "requested": per_asn,
+                "type": "asn",
+                "value": asn,
+                "tags": {"include": ["system-ipv4-works"]},
+            })
             probe_group_map[asn] = gname
-        _ = cap  # informational reference
+        _ = cap
 
     desc = f"HYDRA TSPU TLS check ({sni})" if sni else "HYDRA TSPU TCP check"
     definition: dict[str, Any] = {
@@ -223,22 +226,29 @@ def _create_atlas_measurement(
         "port": port,
         "type": "sslcert" if sni else "ping",
         "description": desc,
-        "is_oneoff": True,
-        "is_public": False,
-        "packets": 3,
     }
     if sni:
         definition["hostname"] = sni
-    payload = {"definitions": [definition], "probes": probes_payload}
+    else:
+        definition["packets"] = 3
+    payload = {
+        "definitions": [definition],
+        "probes": probes_payload,
+        "is_oneoff": True,
+    }
 
     res = ops.request(
-        f"{_ATLAS_API_URL}?key={api_key}",
+        _ATLAS_API_URL,
         method="POST",
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Key {api_key}",
+        },
         data=json.dumps(payload).encode("utf-8"),
         timeout=8.0,
     )
-    if res.status == 401 or res.status == 403:
+    if res.status in (401, 403):
         return None, probe_group_map, "RIPE Atlas отклонил API-ключ (задайте HYDRA_ATLAS_API_KEY)"
     if res.status == 429:
         return None, probe_group_map, "превышен лимит RIPE Atlas API (HTTP 429)"
@@ -261,8 +271,8 @@ def _probe_asn_map(probe_ids: list[int], ops: DiagnosticOperations, api_key: str
         return {}
     ids_csv = ",".join(str(p) for p in probe_ids[:50])
     res = ops.request(
-        f"https://atlas.ripe.net/api/v2/probes/?id__in={ids_csv}&fields=id,asn_v4&key={api_key}",
-        headers={"Accept": "application/json"},
+        f"https://atlas.ripe.net/api/v2/probes/?id__in={ids_csv}&fields=id,asn_v4",
+        headers={"Accept": "application/json", "Authorization": f"Key {api_key}"},
         timeout=5.0,
     )
     if res.status != 200:
@@ -296,10 +306,14 @@ def run_tspu_radar(
         return TspuRadarReport(target_ip=target_ip, port=port, sni=sni, error=err or "нет ID измерения")
 
     results_list: list[dict[str, Any]] = []
-    result_url = f"{_ATLAS_API_URL}{msm_id}/results/?key={api_key}"
+    result_url = f"{_ATLAS_API_URL}{msm_id}/results/"
     for _ in range(12):
         ops.sleep(2.0)
-        res = ops.request(result_url, headers={"Accept": "application/json"}, timeout=5.0)
+        res = ops.request(
+            result_url,
+            headers={"Accept": "application/json", "Authorization": f"Key {api_key}"},
+            timeout=5.0,
+        )
         if res.status == 200:
             try:
                 parsed = json.loads(res.text())
