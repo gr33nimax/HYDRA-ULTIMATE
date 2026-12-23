@@ -200,3 +200,35 @@ def test_tree_resource_is_recursive_and_excludes_runtime_files(
     assert inspected["files"] == [
         "var/lib/hydra/plugins/example/data.json",
     ]
+
+
+def test_create_backup_does_not_chmod_existing_custom_output_directory(tmp_path, monkeypatch):
+    source = tmp_path / "state.json"
+    source.write_text('{"version": 2}', encoding="utf-8")
+    policy = BackupPolicy((BackupResource(str(source), "file", owner="test"),))
+    shared_dir = tmp_path / "shared_tmp"
+    shared_dir.mkdir()
+    shared_dir.chmod(0o755)
+    monkeypatch.setattr(backup, "BACKUP_DIR", tmp_path / "backups")
+    monkeypatch.setattr(backup, "_archive_path", lambda path: f"var/lib/hydra/{path.name}")
+
+    result = backup.create_backup(output=str(shared_dir / "out.tar.gz"), policy=policy)
+    assert result["ok"] is True
+    assert (shared_dir.stat().st_mode & 0o777) == 0o755
+
+
+def test_inspect_backup_wraps_invalid_state_json_as_restore_error(tmp_path, monkeypatch):
+    state_file = tmp_path / "state.json"
+    state_file.write_text("{not-json", encoding="utf-8")
+    policy = BackupPolicy((BackupResource(str(state_file), "file", owner="test"),))
+    monkeypatch.setattr(backup, "_archive_path", lambda path: "var/lib/hydra/state.json")
+    archive_path = tmp_path / "bad.tar.gz"
+    _write_manifest_archive(
+        archive_path,
+        name="var/lib/hydra/state.json",
+        payload=b"{not-json",
+    )
+
+    with pytest.raises(RestoreError, match="backup archive cannot be read"):
+        backup.inspect_backup(archive_path, policy=policy)
+

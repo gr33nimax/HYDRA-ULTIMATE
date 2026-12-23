@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 
-from hydra.core.state_kernel_models import (
+from hydra.core.state_models import (
     DEFAULT_KERNEL_CHANNEL,
     OFFERED_KERNEL_CHANNELS,
 )
@@ -169,6 +169,14 @@ def _add_user(root: argparse._SubParsersAction) -> None:
     limit.add_argument("email")
     limit.add_argument("limit", type=int)
     limit.add_argument("--reset", action="store_true")
+    remove_device = _command(
+        commands,
+        "remove-device",
+        "Remove a single registered HWID device",
+        "user.remove-device",
+    )
+    remove_device.add_argument("email")
+    remove_device.add_argument("device_id")
     rotate = _command(
         commands,
         "rotate-hydrabox-key",

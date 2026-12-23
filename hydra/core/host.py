@@ -108,17 +108,26 @@ class HostBackend:
         durable: bool = False,
     ) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        pending = path.with_name(f".{path.name}.{os.getpid()}.pending")
-        if isinstance(content, bytes):
-            pending.write_bytes(content)
-        else:
-            pending.write_text(content, encoding="utf-8")
-        pending.chmod(mode)
-        if durable:
-            with pending.open("r+b") as handle:
-                handle.flush()
-                os.fsync(handle.fileno())
-        pending.replace(path)
+        descriptor, pending_name = tempfile.mkstemp(
+            prefix=f".{path.name}.",
+            suffix=".pending",
+            dir=path.parent,
+        )
+        os.close(descriptor)
+        pending = Path(pending_name)
+        try:
+            if isinstance(content, bytes):
+                pending.write_bytes(content)
+            else:
+                pending.write_text(content, encoding="utf-8")
+            pending.chmod(mode)
+            if durable:
+                with pending.open("r+b") as handle:
+                    handle.flush()
+                    os.fsync(handle.fileno())
+            pending.replace(path)
+        finally:
+            pending.unlink(missing_ok=True)
         if durable and os.name != "nt":
             directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
             try:
@@ -183,8 +192,13 @@ class HostBackend:
     ) -> None:
         """Copy one verified artifact into place without exposing a partial file."""
         target.parent.mkdir(parents=True, exist_ok=True)
-        pending = target.with_name(f".{target.name}.{os.getpid()}.pending")
-        pending.unlink(missing_ok=True)
+        descriptor, pending_name = tempfile.mkstemp(
+            prefix=f".{target.name}.",
+            suffix=".pending",
+            dir=target.parent,
+        )
+        os.close(descriptor)
+        pending = Path(pending_name)
         try:
             shutil.copy2(source, pending)
             if mode is not None:

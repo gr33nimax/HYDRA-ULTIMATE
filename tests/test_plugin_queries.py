@@ -4,7 +4,7 @@ from unittest.mock import Mock
 import pytest
 
 from hydra.services.application import ApplicationService
-from hydra.services.plugin_queries import PluginQueryService
+from hydra.services.plugin_operations import PluginQueryService
 
 
 class _Plugin:

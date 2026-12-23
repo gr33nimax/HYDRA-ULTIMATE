@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 from hydra.contracts.managed_node_cascade import CascadeOverlay
+from hydra.contracts.managed_node_common import unique_json_pairs
 from hydra.contracts.managed_node_models import NodeDefinition, NodeDesired, Operation
 from hydra.contracts.managed_node_observations import ConfirmedProfiles, NodeSample
 from hydra.contracts.managed_node_probe import ProbeMaterials
@@ -277,19 +278,10 @@ def _read_response(connection: ssl.SSLSocket, deadline: float) -> tuple[int, obj
             raise ManagedNodeError("invalid_http", "http", "response body is incomplete")
         buffered.extend(chunk)
     try:
-        response = json.loads(bytes(buffered).decode("utf-8"), object_pairs_hook=_unique_pairs)
+        response = json.loads(bytes(buffered).decode("utf-8"), object_pairs_hook=unique_json_pairs)
     except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
         raise ManagedNodeError("invalid_http", "http", "response is not valid JSON") from exc
     return status, response
-
-
-def _unique_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON key")
-        result[key] = value
-    return result
 
 
 def _reason(value: str) -> str:

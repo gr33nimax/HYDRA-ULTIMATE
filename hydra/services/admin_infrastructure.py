@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from hydra.core.host import HOST
+from hydra.core.host import HOST, HostBackend
 from hydra.core.install_layout import project_root, python_executable
 from hydra.core.state import load_state, save_state, update_state
 from hydra.core.state_models import AppState
@@ -19,8 +20,37 @@ from hydra.services.admin import (
     SystemOverview,
     UnitDiagnostics,
 )
+from hydra.services.subscriptions.certificates import find_any_cert
 from hydra.services.sync_ports import SyncOperations
-from hydra.utils.commands import CommandError
+from hydra.utils.commands import CommandError, redact_text
+
+
+def subscription_health(state: AppState, *, host: HostBackend) -> AdminCommandResult:
+    certificate, key = find_any_cert(state)
+    if not certificate or not key:
+        return AdminCommandResult(False, "no_certificate")
+    name = state.network.sub_domain or state.network.domain or state.network.server_ip
+    if not name:
+        return AdminCommandResult(False, "no_host")
+    name = f"[{name}]" if ":" in name and not name.startswith("[") else name
+    ports = (9443, 443) if state.network.sub_domain else (9443,)
+    for port in ports:
+        code = "backend_unavailable" if port == 9443 else "routing_unavailable"
+        try:
+            result = host.run([
+                "curl", "--silent", "--show-error", "--fail", "--noproxy", "*",
+                "--connect-timeout", "1", "--max-time", "3", "--proto", "=https",
+                "--cacert", certificate, "--connect-to", f"{name}:{port}:127.0.0.1:{port}",
+                f"https://{name}:{port}/healthz",
+            ], timeout=4, text=True)
+            if result.returncode != 0:
+                detail = redact_text(str(result.stderr or "HTTPS request failed"))[:256]
+                return AdminCommandResult(False, code, detail=detail)
+            if json.loads(result.stdout) != {"status": "ok"}:
+                return AdminCommandResult(False, code, detail="Unexpected health response")
+        except Exception as exc:
+            return AdminCommandResult(False, code, detail=redact_text(str(exc))[:256])
+    return AdminCommandResult(True, "ready")
 
 
 class AdminInfrastructure:
@@ -120,8 +150,6 @@ WantedBy=multi-user.target
         return find_any_cert(state)
 
     def subscription_health(self, state: AppState) -> AdminCommandResult:
-        from hydra.services.subscription_health import subscription_health
-
         return subscription_health(state, host=HOST)
 
     def subscription_public_host(self, state: AppState) -> str:
@@ -217,38 +245,59 @@ WantedBy=multi-user.target
                     timeout=180,
                 )
             if result.returncode == 0:
-                return AdminCommandResult(True, "obtained")
-            return AdminCommandResult(
-                False,
-                "certbot_failed",
-                detail=str(result.stderr or result.stdout or "").strip(),
-            )
+                outcome = AdminCommandResult(True, "obtained")
+            else:
+                outcome = AdminCommandResult(
+                    False,
+                    "certbot_failed",
+                    detail=str(result.stderr or result.stdout or "").strip(),
+                )
         except (OSError, subprocess.SubprocessError, CommandError) as exc:
-            return AdminCommandResult(False, "certbot_failed", detail=str(exc))
+            outcome = AdminCommandResult(False, "certbot_failed", detail=str(exc))
         finally:
+            restart_failures: list[str] = []
             for service in reversed(was_running):
                 try:
-                    HOST.run(
-                        ["systemctl", "start", service],
-                        capture_output=True,
-                        text=True,
-                    )
+                    restarted = HOST.run(["systemctl", "start", service], capture_output=True, text=True)
+                    if restarted.returncode != 0:
+                        restart_failures.append(service)
                 except (OSError, subprocess.SubprocessError, CommandError):
-                    pass
+                    restart_failures.append(service)
+        if restart_failures:
+            detail = f"Не удалось запустить службы: {', '.join(restart_failures)}"
+            if outcome.ok:
+                return AdminCommandResult(False, "frontend_restart_failed", detail=detail)
+            merged = f"{outcome.detail}; {detail}" if outcome.detail else detail
+            return AdminCommandResult(False, outcome.code, detail=merged)
+        return outcome
 
     def update_subscription_domain(
         self,
         state: AppState,
         domain: str,
     ) -> AdminCommandResult:
+        previous_domain = state.network.sub_domain
         state.network.sub_domain = domain.strip()
-        save_state(state)
-        rebuilt = self.refresh_subscription_routing(state)
-        installed = self.install_subscription_service(state)
-        return AdminCommandResult(
-            rebuilt and installed,
-            "updated" if rebuilt and installed else "partial_update",
-        )
+        try:
+            save_state(state)
+            rebuilt = self.refresh_subscription_routing(state)
+            installed = self.install_subscription_service(state)
+        except Exception:
+            state.network.sub_domain = previous_domain
+            try:
+                save_state(state)
+            except Exception:
+                pass
+            raise
+        if rebuilt and installed:
+            return AdminCommandResult(True, "updated")
+        state.network.sub_domain = previous_domain
+        try:
+            save_state(state)
+            self.refresh_subscription_routing(state)
+        except Exception:
+            pass
+        return AdminCommandResult(False, "partial_update")
 
     def refresh_subscription_routing(self, state: AppState) -> bool:
         from hydra.core import sni_router
@@ -260,29 +309,22 @@ WantedBy=multi-user.target
 
     def install_admin_bot(self, state: AppState) -> AdminCommandResult:
         try:
-            from telegram.ext import Application, CallbackQueryHandler  # noqa: F401
-        except ImportError:
-            installed = HOST.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "pip",
-                    "install",
-                    "--upgrade",
-                    "-q",
-                    "python-telegram-bot[job-queue]==22.8",
-                ],
-                timeout=180,
-                text=True,
-            )
-            if installed.returncode != 0:
-                return AdminCommandResult(False, "dependency_install_failed")
+            try:
+                from telegram.ext import Application, CallbackQueryHandler  # noqa: F401
+            except ImportError:
+                installed = HOST.run(
+                    [sys.executable, "-m", "pip", "install", "--upgrade", "-q", "python-telegram-bot[job-queue]==22.8"],
+                    timeout=180,
+                    text=True,
+                )
+                if installed.returncode != 0:
+                    return AdminCommandResult(False, "dependency_install_failed")
 
-        project_root = self._project_root()
-        interpreter = python_executable(project_root)
-        unit_installed = systemd.install_service(
-            "hydra-tg-admin",
-            f"""[Unit]
+            project_root = self._project_root()
+            interpreter = python_executable(project_root)
+            unit_installed = systemd.install_service(
+                "hydra-tg-admin",
+                f"""[Unit]
 Description=HYDRA Admin Bot (System Info + Security Alerts)
 Wants=network-online.target
 After=network-online.target
@@ -297,22 +339,17 @@ RestartSec=10
 [Install]
 WantedBy=multi-user.target
 """,
-        )
-        started = HOST.run(
-            ["systemctl", "restart", "hydra-tg-admin.service"],
-            timeout=30,
-            text=True,
-        )
-        active = HOST.run(
-            ["systemctl", "is-active", "--quiet", "hydra-tg-admin.service"],
-            timeout=15,
-        )
-        state.telegram.admin_enabled = bool(unit_installed and started.returncode == 0 and active.returncode == 0)
-        save_state(state)
-        return AdminCommandResult(
-            state.telegram.admin_enabled,
-            "started" if state.telegram.admin_enabled else "start_failed",
-        )
+            )
+            started = HOST.run(["systemctl", "restart", "hydra-tg-admin.service"], timeout=30, text=True)
+            active = HOST.run(["systemctl", "is-active", "--quiet", "hydra-tg-admin.service"], timeout=15)
+            state.telegram.admin_enabled = bool(unit_installed and started.returncode == 0 and active.returncode == 0)
+            save_state(state)
+            return AdminCommandResult(
+                state.telegram.admin_enabled,
+                "started" if state.telegram.admin_enabled else "start_failed",
+            )
+        except (OSError, subprocess.SubprocessError, CommandError) as exc:
+            return AdminCommandResult(False, "start_failed", detail=str(exc))
 
     def stop_admin_bot(self, state: AppState) -> AdminCommandResult:
         admin_removed = systemd.remove_unit("hydra-tg-admin")
@@ -399,16 +436,6 @@ WantedBy=timers.target
             config_check_detail=detail,
         )
 
-    def install_singbox(self, *, force: bool = False) -> bool:
-        from hydra.core.singbox import install
-
-        return bool(install(force=force))
-
-    def update_singbox(self) -> tuple[bool, str]:
-        from hydra.core.singbox import update_kernel
-
-        return update_kernel()
-
     def start_singbox(self) -> bool:
         from hydra.core.singbox import start
 
@@ -418,6 +445,11 @@ WantedBy=timers.target
         from hydra.core.singbox import stop
 
         return bool(stop())
+
+    def network_tuning_status(self) -> bool:
+        from hydra.core.network_tuning import tuning_is_applied
+
+        return bool(tuning_is_applied())
 
     def apply_network_tuning(self) -> dict[str, Any]:
         from hydra.core.network_tuning import apply_network_tuning
@@ -435,26 +467,19 @@ WantedBy=timers.target
         return collect_system_overview(state, host=HOST)
 
     def unit_diagnostics(self, unit: str) -> UnitDiagnostics:
-        loaded = HOST.run(
-            ["systemctl", "show", unit, "--property=LoadState", "--value"],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
-        if loaded.returncode != 0 or loaded.stdout.strip() != "loaded":
+        try:
+            loaded = HOST.run(
+                ["systemctl", "show", unit, "--property=LoadState", "--value"],
+                capture_output=True,
+                text=True,
+                timeout=2.0,
+            )
+            if loaded.returncode != 0 or loaded.stdout.strip() != "loaded":
+                return UnitDiagnostics(False)
+            active = HOST.run(["systemctl", "is-active", unit], capture_output=True, text=True, timeout=2.0)
+            enabled = HOST.run(["systemctl", "is-enabled", unit], capture_output=True, text=True, timeout=2.0)
+        except (OSError, subprocess.SubprocessError, CommandError):
             return UnitDiagnostics(False)
-        active = HOST.run(
-            ["systemctl", "is-active", unit],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
-        enabled = HOST.run(
-            ["systemctl", "is-enabled", unit],
-            capture_output=True,
-            text=True,
-            timeout=2.0,
-        )
         return UnitDiagnostics(
             True,
             active=str(active.stdout or "").strip(),

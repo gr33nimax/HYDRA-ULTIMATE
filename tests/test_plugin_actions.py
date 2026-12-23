@@ -3,7 +3,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from hydra.services.plugin_actions import PluginActionService
+from hydra.services.plugin_operations import PluginActionService
 
 
 def _plugin(**handlers):

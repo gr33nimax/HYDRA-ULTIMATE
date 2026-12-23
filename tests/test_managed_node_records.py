@@ -6,8 +6,7 @@ import pytest
 
 from hydra.contracts.managed_node_models import NodeDefinition, Operation
 from hydra.core import state as state_backend
-from hydra.core.state_format import pack_state_document
-from hydra.core.state_models import AppState, User
+from hydra.core.state_models import AppState, User, pack_state_document
 from hydra.services.managed_nodes import records
 
 

@@ -11,9 +11,11 @@ UI_BOUNDARY = (
     ROOT / "hydra" / "ui" / "_menus" / "users.py",
     ROOT / "hydra" / "ui" / "_menus" / "telegram.py",
     ROOT / "hydra" / "ui" / "_menus" / "monitoring.py",
-    ROOT / "hydra" / "ui" / "_diagnostics" / "collectors.py",
-    ROOT / "hydra" / "ui" / "_diagnostics" / "report.py",
     ROOT / "hydra" / "ui" / "_diagnostics" / "render.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "network_checks.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "censorship_checks.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "censorship_radar.py",
+    ROOT / "hydra" / "ui" / "_diagnostics" / "performance_checks.py",
 )
 UI_INFRASTRUCTURE_EXCEPTIONS = {
     UI_ROOT / "tui.py": (
@@ -169,37 +171,3 @@ def test_ui_does_not_use_the_process_global_plugin_invoker() -> None:
                     violations.append(f"{path.relative_to(ROOT)}:{node.lineno}")
 
     assert violations == []
-
-
-def test_diagnostics_is_a_thin_compatibility_facade() -> None:
-    facade = ROOT / "hydra" / "ui" / "diagnostics.py"
-    assert len(facade.read_text(encoding="utf-8").splitlines()) < 300
-    for name in ("collectors.py", "report.py", "render.py"):
-        assert (ROOT / "hydra" / "ui" / "_diagnostics" / name).is_file()
-
-
-def test_diagnostics_public_exports_remain_available() -> None:
-    from hydra.ui import diagnostics
-
-    expected = {
-        "check_system_ipv6",
-        "ensure_packages",
-        "run_with_spinner",
-        "run_function_with_spinner",
-        "make_http_request",
-        "get_ip_address",
-        "query_primary_geoip",
-        "check_custom_service",
-        "check_domain_censor",
-        "run_censorcheck_python",
-        "test_ip_region",
-        "test_censorcheck",
-        "test_iperf3_ru",
-        "test_cpu_sysbench",
-        "test_bench_speedtest",
-        "run_diagnostics_report",
-        "show_live_report",
-        "test_generate_report",
-        "menu_diagnostics",
-    }
-    assert expected <= set(vars(diagnostics))

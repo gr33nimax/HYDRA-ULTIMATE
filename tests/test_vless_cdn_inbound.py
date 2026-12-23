@@ -116,6 +116,7 @@ def test_inbound_carries_the_profile_the_core_expects():
     assert transport["server_max_header_bytes"] == 32768
     assert transport["no_sse_header"] is False
     assert transport["no_grpc_header"] is False
+    assert transport["trusted_x_forwarded_for"] == ["127.0.0.1/32"]
 
 
 def test_values_that_do_not_belong_here_are_not_copied():
@@ -129,6 +130,7 @@ def test_values_that_do_not_belong_here_are_not_copied():
     assert "cwnd" not in transport, "только HTTP/3"
 
     assert "h_keep_alive_period" not in str(transport)
+    assert "trusted_x_forwarded_for" not in xhttp_transport(DEFAULT_XHTTP_PATH, ORIGIN, client=True)
 
 
 def test_client_side_differs_only_by_its_own_fields():

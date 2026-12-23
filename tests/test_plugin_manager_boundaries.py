@@ -8,8 +8,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from hydra.core.state import AppState, PluginState
-from hydra.ui import menus
+from hydra.core.state import AppState
+from hydra.ui._menus import protocols
 
 
 ROOT = Path(__file__).parents[1]
@@ -22,20 +22,6 @@ MANAGERS = (
     "warp",
     "wdtt",
 )
-
-
-@pytest.mark.parametrize("name", MANAGERS)
-def test_legacy_plugin_manager_path_aliases_ui_implementation(name):
-    legacy = __import__(
-        f"hydra.plugins.{name}.manager",
-        fromlist=["manager"],
-    )
-    implementation = __import__(
-        f"hydra.ui.plugin_managers.{name}",
-        fromlist=[name],
-    )
-
-    assert legacy is implementation
 
 
 @pytest.mark.parametrize("name", MANAGERS)
@@ -61,7 +47,7 @@ def test_menu_dispatch_passes_injected_application(name):
     with patch(
         f"hydra.ui.plugin_managers.{name}.menu_{name}",
     ) as manager:
-        menus.menu_plugin(state, plugin, app)  # type: ignore[attr-defined]
+        protocols.menu_plugin(state, plugin, app)
 
     manager.assert_called_once_with(state, app)
 
@@ -169,10 +155,9 @@ def test_plugin_implementations_do_not_import_ui_layer():
     assert violations == []
 
 
-def test_entire_plugin_layer_only_reaches_ui_through_legacy_manager_aliases():
+def test_entire_plugin_layer_never_imports_ui():
     violations: list[str] = []
     plugin_root = ROOT / "hydra" / "plugins"
-    allowed = {plugin_root / name / "manager.py" for name in MANAGERS}
     for path in sorted(plugin_root.rglob("*.py")):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -182,24 +167,8 @@ def test_entire_plugin_layer_only_reaches_ui_through_legacy_manager_aliases():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 modules.append(node.module)
             for module in modules:
-                if (module == "hydra.ui" or module.startswith("hydra.ui.")) and path not in allowed:
+                if module == "hydra.ui" or module.startswith("hydra.ui."):
                     violations.append(
                         f"{path.relative_to(ROOT)}:{getattr(node, 'lineno', 0)} {module}",
                     )
     assert violations == []
-
-
-def test_legacy_manager_files_are_thin_documented_aliases():
-    for name in MANAGERS:
-        path = ROOT / "hydra" / "plugins" / name / "manager.py"
-        source = path.read_text(encoding="utf-8")
-        tree = ast.parse(source)
-
-        assert len(source.splitlines()) < 15
-        assert not any(
-            isinstance(
-                node,
-                (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
-            )
-            for node in tree.body
-        )

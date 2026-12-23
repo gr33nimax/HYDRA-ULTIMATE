@@ -17,7 +17,7 @@ from hydra import __version__
 from hydra.build_info import get_build_info
 
 try:
-    import readline
+    import readline  # noqa: F401
 except ImportError:
     pass
 
@@ -470,11 +470,6 @@ def _bytes_auto(v: int) -> str:
     if v < 1099511627776:
         return f"{v / 1073741824:.2f} GiB"
     return f"{v / 1099511627776:.2f} TiB"
-
-
-def _bytes(v: int) -> str:
-    """Форматирует байты в GB (совместимость)."""
-    return f"{v / 1073741824:.2f} GiB"
 
 
 def _bar(value: float, maximum: float, width: int = 18) -> str:

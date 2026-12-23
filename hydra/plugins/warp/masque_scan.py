@@ -28,6 +28,9 @@ _HEADER = re.compile(r"^# WARP endpoints: (\d+) working / (\d+) probed$")
 
 def _remove_tree(path: Path) -> None:
     try:
+        if path.is_symlink():
+            path.unlink(missing_ok=True)
+            return
         shutil.rmtree(path)
     except FileNotFoundError:
         pass
@@ -141,7 +144,10 @@ class MasqueScannerActions:
 
 
 def set_masque_endpoint(state: PluginStateAccess, *, address: str, port: int) -> bool:
-    config = state.protocols["warp"].config
+    protocol = state.protocols.get("warp")
+    if protocol is None:
+        raise ValueError("WARP не настроен в state.json")
+    config = protocol.config
     if address == "" and port == 0:
         return config.pop("masque_endpoint", None) is not None
     chosen = endpoint_value(address, port)
@@ -164,8 +170,13 @@ def healthcheck(state: PluginStateAccess, host: HostBackend) -> HealthResult:
     if not is_running():
         return HealthResult(False, "Служба Sing-Box не работает", "error")
     selected = state.protocols.get("warp")
-    if not selected or not selected.config.get("masque_endpoint"):
+    if not selected or not selected.enabled:
+        return HealthResult(False, "WARP выключен", "error")
+    endpoint = selected.config.get("masque_endpoint")
+    if endpoint is None:
         return HealthResult(True)
+    if not isinstance(endpoint, dict) or not endpoint:
+        return HealthResult(False, "Некорректный адрес WARP", "error")
     curl = host.which("curl")
     if not curl:
         return HealthResult(False, "Не найден curl для проверки WARP", "error")

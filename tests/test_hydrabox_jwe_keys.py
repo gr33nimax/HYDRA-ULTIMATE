@@ -10,9 +10,8 @@ from hydra.core.hydrabox_keys import (
     generate_hydrabox_jwe_key,
     hydrabox_jwe_kid,
 )
-from hydra.core.state_format import unpack_state_document
 from hydra.core.state_migrations import import_legacy_state
-from hydra.core.state_models import AppState, User
+from hydra.core.state_models import AppState, User, unpack_state_document
 from hydra.plugins.invoker import PluginInvoker
 from hydra.services.user_lifecycle import UserLifecycleOperations
 from hydra.services.subscriptions.jwe import (

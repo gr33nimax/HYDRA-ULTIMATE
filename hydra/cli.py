@@ -19,7 +19,7 @@ from hydra.cli_parser import (
 )
 from hydra.cli_render import render_human
 from hydra.core.errors import normalize_error
-from hydra.core.state import load_state, save_state  # compatibility patch seam
+from hydra.core.state import load_state
 from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
 

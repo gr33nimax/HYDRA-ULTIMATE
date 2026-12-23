@@ -1,6 +1,6 @@
 """tests/test_ipban_plugin.py — Тесты для IPBanPlugin."""
 from pathlib import Path
-from unittest.mock import patch, MagicMock, ANY
+from unittest.mock import patch, MagicMock
 import sys
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -31,8 +31,8 @@ def test_configure_returns_empty_fragment():
 
 def test_ban_ip_single():
     p = IPBanPlugin()
-    with patch.object(IPBanPlugin, "_ensure_sets") as mock_s, \
-         patch.object(IPBanPlugin, "_ensure_iptables_rules") as mock_i, \
+    with patch.object(IPBanPlugin, "_ensure_sets"), \
+         patch.object(IPBanPlugin, "_ensure_iptables_rules"), \
          patch("hydra.plugins.ipban.plugin.host_ip_addresses", return_value=()), \
          patch("subprocess.run") as mock_run, \
          patch.object(IPBanPlugin, "_state_add_entry") as mock_add:
@@ -44,8 +44,8 @@ def test_ban_ip_single():
 
 def test_ban_ip_cidr():
     p = IPBanPlugin()
-    with patch.object(IPBanPlugin, "_ensure_sets") as mock_s, \
-         patch.object(IPBanPlugin, "_ensure_iptables_rules") as mock_i, \
+    with patch.object(IPBanPlugin, "_ensure_sets"), \
+         patch.object(IPBanPlugin, "_ensure_iptables_rules"), \
          patch("hydra.plugins.ipban.plugin.host_ip_addresses", return_value=()), \
          patch("subprocess.run") as mock_run, \
          patch.object(IPBanPlugin, "_state_add_entry") as mock_add:
@@ -80,7 +80,7 @@ def test_unban_ip_success():
         "entries": [{"display": "1.2.3.4", "cidrs": ["1.2.3.4/32"], "kind": "ip"}]
     }), patch.object(IPBanPlugin, "_installed", return_value=True), \
          patch("subprocess.run") as mock_run, \
-         patch.object(IPBanPlugin, "_save_state") as mock_save:
+         patch.object(IPBanPlugin, "_save_state"):
         mock_run.return_value = MagicMock(returncode=0)
         assert p.unban_ip("1.2.3.4") is True
 
@@ -173,3 +173,11 @@ def test_unban_keeps_shared_cidr_until_last_reference():
         assert p.unban_ip("AS1") is True
     run.assert_not_called()
     assert save.call_args.args[0]["entries"][0]["display"] == "1.2.3.0/24"
+
+
+def test_invalid_asn_is_rejected_without_network_call():
+    p = IPBanPlugin()
+    with patch("urllib.request.urlopen") as opened:
+        assert p.add_ban(state=_make_state(), raw="ASfoo") is False
+    opened.assert_not_called()
+

@@ -14,9 +14,7 @@ from typing import Callable, cast
 CREATOR_OPERATION_ERRORS = (OSError, RuntimeError, ValueError)
 
 from hydra.contracts.calls_configuration import (
-    CALL_MODE_VK_PARASITE,
     CALL_COUNT,
-    DEFAULT_CALL_PORT,
     call_mode,
     normalized_listen_port,
     pool_refresh_interval,
@@ -26,8 +24,7 @@ from hydra.contracts.calls_configuration import (
 )
 from hydra.core.calls_credentials import user_password
 from hydra.core.errors import ErrorCode, ServiceResult, failed_result
-from hydra.core.state_kernel_models import KERNEL_HYDRACORE
-from hydra.core.state_models import AppState, get_protocol
+from hydra.core.state_models import KERNEL_HYDRACORE, AppState, get_protocol
 from hydra.services.calls_health import CallsProbeStore, ProbeOutcome
 from hydra.services.calls_native_transition import run_native_transition
 from hydra.services.configuration import restore_state_in_place
@@ -44,11 +41,8 @@ from hydra.services.calls_contracts import (
     UnavailableCallOperations,
 )
 from hydra.services.creator_sessions import (
-    CreatorSessionGroup,
-    CreatorSessionRequest,
     CreatorSessions,
 )
-from hydra.utils.crypto import gen_token
 from hydra.utils.net import public_ip
 
 
@@ -244,8 +238,12 @@ class CallsService:
         state: AppState,
         seconds: int,
     ) -> ServiceResult:
+        lease, failure = self._begin_operation()
+        if failure is not None:
+            return failure
         desired = state.protocols.get("calls")
         if desired is None or not desired.installed:
+            self._end_operation(lease)
             return failed_result(ValueError("native VK Calls are not installed"))
         before = copy.deepcopy(desired.config)
         try:
@@ -256,6 +254,8 @@ class CallsService:
         except Exception as exc:
             desired.config = before
             return failed_result(exc)
+        finally:
+            self._end_operation(lease)
 
     def pool_rotation_due(
         self,

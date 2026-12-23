@@ -6,13 +6,14 @@ test/import surface while delegating to those modules.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 
 import json
+import signal
 import sys
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -20,28 +21,45 @@ from typing import Any
 from hydra.core.host import HOST
 from hydra.core.state import load_state, update_state
 from hydra.core.state_models import AppState
-from hydra.services.device_sessions import (
-    connections_to_close,
-    update_sessions,
-)
 from hydra.services.traffic_accounting import apply_connection_snapshot
 from hydra.services.traffic_attribution import (
     TrafficEvidence,
+    evidence_from_journal,
     parse_hysteria2_users,
 )
-from hydra.services.traffic_daemon_infrastructure import (
-    collect_traffic_evidence,
-)
-from hydra.services.traffic_log import maintain_traffic_log as _maintain_traffic_log
 from hydra.utils.commands import redact_text
 
 
 TRAFFIC_LOG = Path("/var/log/hydra/traffic-daemon.log")
 TRAFFIC_LOG_BACKUP = Path("/var/log/hydra/traffic-daemon.log.1")
 TRAFFIC_LOG_MAX_BYTES = 5 * 1024 * 1024
+JOURNAL_COMMAND = (
+    "journalctl",
+    "-u",
+    "sing-box",
+    "-n",
+    "1000",
+    "--no-pager",
+)
 
 # Historical private import retained for callers and tests.
 _parse_hysteria2_users = parse_hysteria2_users
+
+
+def collect_traffic_evidence(host: Any) -> TrafficEvidence:
+    """Read Sing-box once and build every protocol attribution index."""
+    try:
+        result = host.run(
+            list(JOURNAL_COMMAND),
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+    except Exception:
+        return evidence_from_journal(())
+    if result.returncode != 0:
+        return evidence_from_journal(())
+    return evidence_from_journal(result.stdout.splitlines())
 
 
 def _awg_source_addresses(state: AppState) -> dict[str, str]:
@@ -71,13 +89,28 @@ def _awg_source_addresses(state: AppState) -> dict[str, str]:
     return result
 
 
-def maintain_traffic_log() -> None:
-    """Compatibility wrapper retaining historical monkeypatch seams."""
-    _maintain_traffic_log(
-        TRAFFIC_LOG,
-        TRAFFIC_LOG_BACKUP,
-        TRAFFIC_LOG_MAX_BYTES,
-    )
+def maintain_traffic_log(
+    log: Path | None = None,
+    backup: Path | None = None,
+    max_bytes: int | None = None,
+) -> None:
+    """Compact an oversized log while preserving its recent complete lines."""
+    target_log = TRAFFIC_LOG if log is None else log
+    target_backup = TRAFFIC_LOG_BACKUP if backup is None else backup
+    limit = TRAFFIC_LOG_MAX_BYTES if max_bytes is None else max_bytes
+    try:
+        target_log.parent.mkdir(parents=True, exist_ok=True)
+        if target_log.exists() and target_log.stat().st_size >= limit:
+            with target_log.open("rb") as handle:
+                handle.seek(-min(target_log.stat().st_size, limit), 2)
+                tail = handle.read()
+            newline = tail.find(b"\n")
+            if newline >= 0:
+                tail = tail[newline + 1 :]
+            target_backup.write_bytes(tail)
+            target_log.write_text("", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _write_log(message: str) -> None:
@@ -151,50 +184,6 @@ def _fetch_connections(port: int, secret: str) -> list[dict[str, Any]]:
     return connections if isinstance(connections, list) else []
 
 
-def _close_connection(port: int, secret: str, connection_id: str) -> bool:
-    """Ask Sing-Box to drop one connection through the Clash API."""
-    request = urllib.request.Request(
-        f"http://127.0.0.1:{port}/connections/{urllib.parse.quote(connection_id)}",
-        method="DELETE",
-    )
-    if secret:
-        request.add_header("Authorization", f"Bearer {secret}")
-    try:
-        with urllib.request.urlopen(request, timeout=5) as response:
-            return 200 <= int(response.status or 0) < 300
-    except urllib.error.HTTPError as exc:
-        return exc.code in (204, 404)
-    except Exception:
-        return False
-
-
-def _enforce_device_limits(
-    state: AppState,
-    *,
-    port: int,
-    secret: str,
-) -> int:
-    """Close connections from devices beyond a user's simultaneous limit."""
-    refused = update_sessions(state)
-    if not refused:
-        return 0
-    closed = 0
-    for connection_id in connections_to_close(state, refused):
-        if _close_connection(port, secret, connection_id):
-            closed += 1
-    for user, addresses in sorted(refused.items()):
-        _write_log(
-            f"Device limit for {user}: refusing "
-            + ", ".join(sorted(addresses)),
-        )
-    if not closed:
-        _write_log(
-            "Device limit enforcement could not close connections; "
-            "check that the Clash API allows DELETE /connections",
-        )
-    return closed
-
-
 def _log_summary(
     state: AppState,
     *,
@@ -223,14 +212,181 @@ def _log_summary(
     )
 
 
+_POLL_INTERVAL = 2.0
+_ACTIVE_FLUSH_INTERVAL = 20.0
+_IDLE_HEARTBEAT_INTERVAL = 45.0
+_CONFIG_REFRESH_INTERVAL = 10.0
+_FLUSH_BYTES_THRESHOLD = 100 * 1024 * 1024
+
+
+def _needs_journal_evidence(connections: Sequence[Mapping[str, Any]]) -> bool:
+    return any(
+        not str((conn.get("metadata") or {}).get("user") or "")
+        for conn in connections
+    )
+
+
+def _merge_evidence(
+    items: Sequence[TrafficEvidence],
+    awg_sources: Mapping[str, str],
+) -> TrafficEvidence:
+    if not items:
+        return replace(
+            evidence_from_journal(()),
+            source_addresses={"amneziawg": dict(awg_sources)},
+        )
+    if len(items) == 1:
+        return replace(
+            items[0],
+            source_addresses={"amneziawg": dict(awg_sources)},
+        )
+    source_ports: dict[str, dict[str, str]] = {}
+    sources: dict[str, dict[tuple[str, str], str]] = {}
+    destinations: dict[str, dict[tuple[str, str], str | None]] = {}
+    connection_ids: dict[str, dict[str, str]] = {}
+    for item in items:
+        for proto, port_map in item.source_ports.items():
+            source_ports.setdefault(proto, {}).update(port_map)
+        for proto, src_map in item.sources.items():
+            sources.setdefault(proto, {}).update(src_map)
+        for proto, dst_map in item.destinations.items():
+            destinations.setdefault(proto, {}).update(dst_map)
+        for proto, id_map in item.connection_ids.items():
+            connection_ids.setdefault(proto, {}).update(id_map)
+    return TrafficEvidence(
+        source_ports=source_ports,
+        source_addresses={"amneziawg": dict(awg_sources)},
+        sources=sources,
+        destinations=destinations,
+        connection_ids=connection_ids,
+    )
+
+
+@dataclass
+class _TrafficBuffer:
+    """In-memory connection buffer to avoid disk fsync on every 2s poll."""
+
+    by_id: dict[str, dict[str, Any]] = field(default_factory=dict)
+    archived: list[dict[str, Any]] = field(default_factory=list)
+    evidences: list[TrafficEvidence] = field(default_factory=list)
+    known_totals: dict[str, int] = field(default_factory=dict)
+    approx_delta: int = 0
+
+    def has_pending(self) -> bool:
+        return bool(self.by_id or self.archived or self.approx_delta > 0)
+
+    def record(
+        self,
+        connections: Sequence[dict[str, Any]],
+        evidence: TrafficEvidence | None,
+    ) -> None:
+        if evidence is not None:
+            self.evidences.append(evidence)
+        for conn in connections:
+            cid = str(conn.get("id") or "")
+            if not cid:
+                continue
+            total = max(0, int(conn.get("upload", 0))) + max(
+                0, int(conn.get("download", 0)),
+            )
+            prev = self.by_id.get(cid)
+            if prev is not None:
+                prev_total = max(0, int(prev.get("upload", 0))) + max(
+                    0, int(prev.get("download", 0)),
+                )
+            else:
+                prev_total = self.known_totals.get(cid, 0)
+            if prev is not None and total < prev_total:
+                self.archived.append(prev)
+                self.approx_delta += total
+            elif total > prev_total:
+                self.approx_delta += total - prev_total
+            self.by_id[cid] = dict(conn)
+
+    def flush_into(
+        self,
+        state: AppState,
+        live_connections: Sequence[dict[str, Any]],
+        awg_sources: Mapping[str, str],
+    ) -> bool:
+        live_ids = {
+            str(conn.get("id") or "")
+            for conn in live_connections
+            if conn.get("id")
+        }
+        closed = [
+            *self.archived,
+            *(
+                conn
+                for cid, conn in self.by_id.items()
+                if cid not in live_ids
+            ),
+        ]
+        evidence = _merge_evidence(self.evidences, awg_sources)
+        updated = False
+        if closed:
+            updated = apply_connection_snapshot(state, closed, evidence)
+        if apply_connection_snapshot(state, live_connections, evidence):
+            updated = True
+        self.known_totals = {
+            cid: (
+                max(0, int(conn.get("upload", 0)))
+                + max(0, int(conn.get("download", 0)))
+            )
+            for conn in live_connections
+            if (cid := str(conn.get("id") or ""))
+        }
+        self.by_id.clear()
+        self.archived.clear()
+        self.evidences.clear()
+        self.approx_delta = 0
+        return updated
+
+
+def _install_stop_signals(flag: list[bool]) -> None:
+    def _handle(_signum: int, _frame: Any) -> None:
+        flag[0] = True
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _handle)
+        except (ValueError, OSError):
+            pass
+
+
+def _flush_state(
+    buffer: _TrafficBuffer,
+    connections: Sequence[dict[str, Any]],
+) -> tuple[AppState, bool]:
+    def account(latest: AppState) -> bool:
+        return buffer.flush_into(
+            latest,
+            connections,
+            _awg_source_addresses(latest),
+        )
+
+    return update_state(account)
+
+
 def run_daemon() -> None:
-    """Poll Clash API forever, persisting only monotonic traffic deltas."""
+    """Poll Clash API every 2s, batching disk state writes cleanly."""
+    stop_requested = [False]
+    _install_stop_signals(stop_requested)
+    buffer = _TrafficBuffer()
+    state: AppState | None = None
+    last_config_at = 0.0
     last_summary_at = 0.0
     last_api_error_at = 0.0
+    last_persisted_at: float | None = None
+    counters_updated = False
+    last_connections: list[dict[str, Any]] = []
 
-    while True:
+    while not stop_requested[0]:
         try:
-            state = load_state()
+            now_mono = time.monotonic()
+            if state is None or (now_mono - last_config_at) >= _CONFIG_REFRESH_INTERVAL:
+                state = load_state()
+                last_config_at = now_mono
             if not state.network.clash_api_enabled:
                 time.sleep(15)
                 continue
@@ -240,10 +396,9 @@ def run_daemon() -> None:
                     state.network.clash_api_secret,
                 )
             except urllib.error.URLError as exc:
-                current = time.monotonic()
-                if current - last_api_error_at >= 60:
+                if now_mono - last_api_error_at >= 60:
                     _write_log(f"Clash API unavailable: {exc}")
-                    last_api_error_at = current
+                    last_api_error_at = now_mono
                 time.sleep(10)
                 continue
             except Exception as exc:
@@ -251,35 +406,41 @@ def run_daemon() -> None:
                 time.sleep(10)
                 continue
 
-            evidence = collect_traffic_evidence(HOST)
+            last_connections = connections
+            has_tracked = bool(state.install.get("traffic_connection_counters"))
+            evidence = (
+                collect_traffic_evidence(HOST)
+                if _needs_journal_evidence(connections)
+                else None
+            )
+            buffer.record(connections, evidence)
 
-            def account(latest: AppState) -> bool:
-                updated = apply_connection_snapshot(
-                    latest,
-                    connections,
-                    replace(
-                        evidence,
-                        source_addresses={"amneziawg": _awg_source_addresses(latest)},
-                    ),
-                )
-                _enforce_device_limits(
-                    latest,
-                    port=latest.network.clash_api_port,
-                    secret=latest.network.clash_api_secret,
-                )
-                return updated
+            active_window = bool(connections or has_tracked or buffer.has_pending())
+            interval = _ACTIVE_FLUSH_INTERVAL if active_window else _IDLE_HEARTBEAT_INTERVAL
+            should_flush = (
+                last_persisted_at is None
+                or buffer.approx_delta >= _FLUSH_BYTES_THRESHOLD
+                or (now_mono - last_persisted_at) >= interval
+            )
+            if should_flush:
+                state, counters_updated = _flush_state(buffer, connections)
+                last_persisted_at = now_mono
+                last_config_at = now_mono
+            else:
+                counters_updated = False
 
-            state, counters_updated = update_state(account)
-            current = time.monotonic()
-            if current - last_summary_at >= 300:
-                _log_summary(
-                    state,
-                    counters_updated=counters_updated,
-                )
-                last_summary_at = current
+            if now_mono - last_summary_at >= 300:
+                _log_summary(state, counters_updated=counters_updated)
+                last_summary_at = now_mono
         except Exception as exc:
             _write_log(f"General error: {exc}")
-        time.sleep(2)
+        time.sleep(_POLL_INTERVAL)
+
+    if buffer.has_pending():
+        try:
+            _flush_state(buffer, last_connections)
+        except Exception as exc:
+            _write_log(f"Shutdown flush error: {exc}")
 
 
 if __name__ == "__main__":

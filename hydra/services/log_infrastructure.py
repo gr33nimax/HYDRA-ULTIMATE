@@ -158,11 +158,14 @@ class HostLogOperations(LogOperations):
         self,
         source_type: str,
         source: str,
+        *,
+        tail_lines: int = 15,
     ) -> LogStream:
+        lines_arg = str(max(0, int(tail_lines)))
         if source_type == "file":
             if not Path(source).exists():
                 raise FileNotFoundError(source)
-            command = ["tail", "--follow=name", "--retry", "--lines=0", source]
+            command = ["tail", "--follow=name", "--retry", f"--lines={lines_arg}", source]
         elif source_type == "journal":
             command = [
                 "journalctl",
@@ -170,7 +173,7 @@ class HostLogOperations(LogOperations):
                 source,
                 "-f",
                 "-n",
-                "0",
+                lines_arg,
                 "--no-pager",
                 "-o",
                 "short-iso",

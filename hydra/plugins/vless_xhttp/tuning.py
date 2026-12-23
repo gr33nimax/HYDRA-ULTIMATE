@@ -279,9 +279,7 @@ def transport(
         "path": validate_path(config.get("xhttp_path", DEFAULT_PATH)),
     }
     for field in FIELDS:
-        if field.scope == "transport":
-            block[field.transport] = values[field.key]
-        elif field.scope == "server" and not client:
+        if field.scope == "transport" or (field.scope == "server" and not client):
             block[field.transport] = values[field.key]
     if not client:
         block["trusted_x_forwarded_for"] = []

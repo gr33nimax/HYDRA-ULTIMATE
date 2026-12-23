@@ -8,7 +8,6 @@ from datetime import datetime
 from hydra.core.state_models import AppState, User
 from hydra.services.user_access import (
     access_status as get_user_access_status,
-    entitlement_status as get_user_entitlement_status,
 )
 
 

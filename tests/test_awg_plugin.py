@@ -1,31 +1,20 @@
 """tests/test_awg_plugin.py — Тесты для AmneziaWG plugin v2."""
 
-import base64
 import copy
-import json
-import struct
-import zlib
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from hydra.plugins.amneziawg.plugin import (
-    AWG_CONF,
-    AWG_CONF_1,
-    AmneziaWGPlugin,
-)
-from hydra.plugins.amneziawg.constants import (
+from hydra.plugins.amneziawg.plugin import AmneziaWGPlugin
+from hydra.plugins.amneziawg.endpoints import (
     DEFAULT_OBFUSCATION,
     ENDPOINT_TAG_DESKTOP,
-    ENDPOINT_TAG_MOBILE,
 )
 from hydra.plugins.amneziawg.presets import generate_params, validate_params
-from hydra.plugins.base import PluginCategory, ConfigFragment
+from hydra.plugins.base import PluginCategory
 from hydra.core.state import AppState, PluginState, User
-from hydra.services.plugin_commands import PluginCommandService
 
 
 FAKE_CONF = """[Interface]
@@ -418,7 +407,9 @@ def test_on_user_add_assigns_an_address_and_projects_the_new_peer():
         protocols={"amneziawg": PluginState(enabled=True, config={})},
         users=[existing],
     )
-    plugin.on_enable(state)
+    with patch("hydra.utils.firewall.open_udp") as mock_open:
+        plugin.on_enable(state)
+        mock_open.assert_called_once_with(51820, "amneziawg")
     new_user = _make_user("new@example.com", uuid="new")
     state.users.append(new_user)
 
@@ -640,3 +631,121 @@ def test_every_awg_link_a_node_exports_satisfies_the_export_contract():
         ).validate()
         assert not any(character.isspace() for character in link)
     assert any(link.endswith("#alice%40example.com%20AWG%20Desktop") for link in links)
+
+
+def test_rotate_obfuscation_preserves_31_generation_material():
+    from hydra.plugins.amneziawg.endpoints import generate_private_key
+
+    plugin = AmneziaWGPlugin()
+    state = AppState(
+        protocols={
+            "amneziawg": PluginState(
+                installed=True,
+                enabled=True,
+                config={
+                    "protocol_mode": "3.1",
+                    "profiles": {
+                        "desktop": {
+                            "interface": ENDPOINT_TAG_DESKTOP,
+                            "port": 51820,
+                            "network": "10.67.67.0/24",
+                            "server_private_key": generate_private_key(),
+                            "preset": "wired",
+                            "obfuscation": dict(DEFAULT_OBFUSCATION),
+                            "generation": {
+                                "HeaderProtectionKey": "k" * 44,
+                                "ContentPaddingAddition": 100,
+                                "RekeyAfterTime": 120,
+                                "RekeyTimeout": 5,
+                                "RejectAfterTime": 180,
+                                "KeepaliveTimeout": 10,
+                                "RandomTrailers": True,
+                                "DisableCookies": True,
+                            },
+                        },
+                    },
+                },
+            ),
+        },
+        users=[_make_user("a@example.com", uuid="u1")],
+    )
+    _set_keys(state.users[0])
+    state.users[0].credentials["amneziawg"]["address_octet"] = "3"
+
+    assert plugin.rotate_obfuscation(state, profile="desktop", preset="stealth") is True
+    endpoints = plugin.server_endpoints(state)
+    assert endpoints[0]["amnezia"]["header_protection_key"] == "k" * 44
+
+
+def test_first_free_raises_when_subnet_exhausted():
+    import pytest
+
+    used = {str(i) for i in range(2, 255)}
+    with pytest.raises(ValueError, match="закончились свободные адреса"):
+        AmneziaWGPlugin._first_free(used)
+
+
+def test_ipv6_endpoint_is_bracketed_in_config_and_wg_link():
+    from hydra.plugins.amneziawg.endpoints import generate_private_key
+
+    plugin = AmneziaWGPlugin()
+    state = AppState(
+        protocols={
+            "amneziawg": PluginState(
+                installed=True,
+                enabled=True,
+                config={
+                    "profiles": {
+                        "desktop": {
+                            "interface": ENDPOINT_TAG_DESKTOP,
+                            "port": 51820,
+                            "network": "10.67.67.0/24",
+                            "server_private_key": generate_private_key(),
+                            "preset": "wired",
+                            "obfuscation": dict(DEFAULT_OBFUSCATION),
+                        },
+                    },
+                },
+            ),
+        },
+        users=[_make_user("a@example.com", uuid="u1")],
+    )
+    state.network.server_ip = "2001:db8::1"
+    _set_keys(state.users[0])
+    state.users[0].credentials["amneziawg"]["address_octet"] = "3"
+
+    cfg = plugin.generate_client_config(state.users[0], state)
+    link = plugin.client_link(state.users[0], state)
+    assert "Endpoint = [2001:db8::1]:51820" in cfg
+    assert link.startswith("wg://[2001:db8::1]:51820?")
+
+
+def test_the_plugin_owns_no_host_side_apply_and_no_configuration_file():
+    """Removal fence: the core serves the tunnel, so nothing here writes a host file or drives a unit."""
+    import ast
+    import inspect
+    import textwrap
+
+    methods: dict[str, ast.FunctionDef] = {}
+    for cls in AmneziaWGPlugin.__mro__:
+        if not cls.__module__.startswith("hydra.plugins.amneziawg"):
+            continue
+        tree = ast.parse(textwrap.dedent(inspect.getsource(cls)))
+        cls_node = next(n for n in tree.body if isinstance(n, ast.ClassDef))
+        for item in cls_node.body:
+            if isinstance(item, ast.FunctionDef) and item.name not in methods:
+                methods[item.name] = item
+
+    assert "apply" not in methods
+    assert "_generate_config_for_iface" not in methods
+    for method_name, tree in methods.items():
+        literals = {
+            node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        }
+        assert "awg-quick" not in literals, method_name
+        assert "amneziawg-install" not in literals, method_name
+        assert "systemctl" not in literals, method_name
+    fragment = AmneziaWGPlugin().configure(AppState())
+    assert fragment.endpoints == []
+    assert fragment.nft_tproxy_ifaces == []
+

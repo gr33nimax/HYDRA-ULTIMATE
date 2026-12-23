@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import enum
+import inspect
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from typing import Any, cast
@@ -378,7 +379,10 @@ class BasePlugin(ABC):
 
     def generate_singbox_client_profile(self, user: User, state: PluginStateAccess, profile: str) -> str:
         """Render one advertised variant without exporting its siblings."""
-        return self.generate_client_config(user, state, profile=profile)
+        if "profile" in inspect.signature(self.generate_client_config).parameters:
+            return self.generate_client_config(user, state, profile=profile)  # type: ignore[call-arg]
+        del profile
+        return self.generate_singbox_client_config(user, state)
 
     def client_links(
         self,

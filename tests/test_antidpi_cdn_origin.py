@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from hydra.plugins.antidpi import normalization
+from hydra.plugins.antidpi import model as normalization
 
 
 RECORD = {"request": {"remote_ip": "198.51.100.7", "uri": "/.env"}}

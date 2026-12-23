@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import ipaddress
+from typing import Any
 
 from hydra.contracts import ConfigFragment
 from hydra.core.state_models import AppState
@@ -229,11 +230,20 @@ def _listeners_overlap(first: object, second: object) -> bool:
     return first_scope == second_scope and first_value == second_value
 
 
+def _inbound_networks(item: dict) -> set[str]:
+    network = item.get("network")
+    if isinstance(network, str) and network.strip().lower() in {"tcp", "udp"}:
+        return {network.strip().lower()}
+    if str(item.get("type", "")).strip().lower() in {"hysteria2", "hysteria", "tuic"}:
+        return {"udp"}
+    return {"tcp", "udp"}
+
+
 def preflight_conflicts(config: dict) -> list[str]:
     """Return conflicts that are not reliably caught by Sing-Box's schema."""
     errors: list[str] = []
     tags: dict[str, str] = {}
-    listeners: list[tuple[str, int, str]] = []
+    listeners: list[tuple[str, int, set[str], str]] = []
     snis: dict[str, str] = {}
 
     for section in ("inbounds", "outbounds", "endpoints"):
@@ -266,12 +276,17 @@ def preflight_conflicts(config: dict) -> list[str]:
                 continue
 
             listen = str(item.get("listen", "0.0.0.0"))
-            for previous_listen, previous_port, previous_owner in listeners:
-                if previous_port == port and _listeners_overlap(previous_listen, listen):
+            networks = _inbound_networks(item)
+            for previous_listen, previous_port, previous_networks, previous_owner in listeners:
+                if (
+                    previous_port == port
+                    and _listeners_overlap(previous_listen, listen)
+                    and (previous_networks & networks)
+                ):
                     errors.append(
                         f"порт {port} на {listen} пересекается с {previous_listen} ({previous_owner} и {port_owner})",
                     )
-            listeners.append((listen, port, port_owner))
+            listeners.append((listen, port, networks, port_owner))
 
             tls = item.get("tls")
             if not isinstance(tls, dict):
@@ -291,10 +306,33 @@ def preflight_conflicts(config: dict) -> list[str]:
     return errors
 
 
+_SENSITIVE_CONFIG_KEYS = frozenset({"cookies", "join_link"})
+
+
+def redacted_debug_config(config: dict[str, Any]) -> dict[str, Any]:
+    """Return a diagnostic copy without call credentials or shared links."""
+    redacted = copy.deepcopy(config)
+
+    def visit(value: object) -> None:
+        if isinstance(value, dict):
+            for key, nested in value.items():
+                if key in _SENSITIVE_CONFIG_KEYS:
+                    value[key] = "<redacted>"
+                else:
+                    visit(nested)
+        elif isinstance(value, list):
+            for nested in value:
+                visit(nested)
+
+    visit(redacted)
+    return redacted
+
+
 __all__ = [
     "base_config",
     "default_dns_config",
     "generate_config",
     "migrate_legacy_default_dns",
     "preflight_conflicts",
+    "redacted_debug_config",
 ]

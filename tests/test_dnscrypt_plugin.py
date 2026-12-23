@@ -1,7 +1,6 @@
 """tests/test_dnscrypt_plugin.py — Тесты для плагина DNSCrypt."""
 from pathlib import Path
 import sys
-from types import SimpleNamespace
 from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -85,19 +84,20 @@ def test_dnscrypt_status(mock_conf, mock_host, mock_installed):
     assert status.installed is False
     assert status.running is False
 
-    # 2. Установлен, но не запущен
+    # 2. Установлен, но не запущен и выключен в systemd
     mock_installed.return_value = True
     mock_conf.exists.return_value = True
     mock_host.systemd.return_value = MagicMock(returncode=1)
     status = p.status()
     assert status.installed is True
-    assert status.enabled is True
+    assert status.enabled is False
     assert status.running is False
 
-    # 3. Установлен и запущен
+    # 3. Установлен, включён и запущен
     mock_host.systemd.return_value = MagicMock(returncode=0)
     status = p.status()
     assert status.installed is True
+    assert status.enabled is True
     assert status.running is True
 
 
@@ -242,4 +242,31 @@ def test_apply_server_names_rolls_back_when_validation_fails(tmp_path):
 
     assert host.atomic_write.call_args_list[-1].args[1] == original
     host.systemd.assert_not_called()
+
+
+def test_resolution_probe_requires_noerror_and_returncode():
+    host = MagicMock()
+    host.run.side_effect = [
+        MagicMock(
+            returncode=0,
+            stdout=";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1\n;; Query time: 18 msec\n",
+        ),
+        MagicMock(
+            returncode=0,
+            stdout=";; ->>HEADER<<- opcode: QUERY, status: SERVFAIL, id: 2\n;; Query time: 4 msec\n",
+        ),
+        MagicMock(
+            returncode=1,
+            stdout=";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 3\n;; Query time: 5 msec\n",
+        ),
+    ]
+    with patch("hydra.plugins.dnscrypt.plugin.HOST", host):
+        results = DNSCryptPlugin.resolution_probe(
+            domains=("ok.example", "servfail.example", "failrc.example"),
+        )
+    assert results == [
+        ("ok.example", 18),
+        ("servfail.example", None),
+        ("failrc.example", None),
+    ]
 

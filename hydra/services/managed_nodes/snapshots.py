@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from hydra.core.host import HostBackend
-from hydra.core.state_snapshots import deserialize_state_snapshot, serialize_state_snapshot
+from hydra.core.state import deserialize_state_snapshot, serialize_state_snapshot
 from hydra.core.state_models import AppState
 
 _OPERATION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")

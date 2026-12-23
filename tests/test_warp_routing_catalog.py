@@ -8,8 +8,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from hydra.core.state_migrations import _normalize_warp_sources
-from hydra.plugins.warp import catalog, routing_catalog, rules
-from hydra.plugins.warp.routing_catalog import (
+from hydra.plugins.warp import routing
+from hydra.plugins.warp.routing import (
     build_routing_catalog,
     category_menu,
     category_target,
@@ -189,13 +189,13 @@ def test_reachability_lists_leave_the_russian_services_category() -> None:
 def test_cached_catalogue_drops_rollups_before_display_or_download(tmp_path: Path) -> None:
     cache = tmp_path / "catalog.json"
     cache.write_text(json.dumps({"sources": _catalog()}), encoding="utf-8")
-    assert set(catalog.load_sources(cache)) == {"category-ru", "youtube", "netflix"}
+    assert set(routing.load_sources(cache)) == {"category-ru", "youtube", "netflix"}
 
 
 def test_cached_service_catalogue_still_exposes_russian_rollup(tmp_path: Path) -> None:
     cache = tmp_path / "catalog.json"
     cache.write_text(json.dumps({"sources": {"youtube": _catalog()["youtube"]}}), encoding="utf-8")
-    assert set(catalog.load_sources(cache)) == {"category-ru", "youtube"}
+    assert set(routing.load_sources(cache)) == {"category-ru", "youtube"}
 
 
 def test_stale_aggregate_only_catalogue_needs_refresh(tmp_path: Path) -> None:
@@ -206,23 +206,23 @@ def test_stale_aggregate_only_catalogue_needs_refresh(tmp_path: Path) -> None:
         json.dumps({"updated_at": datetime.now().isoformat(), "sources": {"category-ai": _catalog()["category-ai"]}}),
         encoding="utf-8",
     )
-    assert catalog.refresh_due(cache) is True
+    assert routing.refresh_due(cache) is True
     cache.write_text(json.dumps({"updated_at": datetime.now().isoformat(), "sources": ["youtube"]}), encoding="utf-8")
-    assert catalog.refresh_due(cache) is True
+    assert routing.refresh_due(cache) is True
 
 
 def test_catalogue_cache_falls_back_when_absent_or_malformed(tmp_path: Path) -> None:
-    missing = catalog.load_sources(tmp_path / "absent.json")
+    missing = routing.load_sources(tmp_path / "absent.json")
     assert set(missing) == {"category-ru"}  # only the explicitly supported rollup works offline
 
     broken = tmp_path / "broken.json"
     broken.write_text("{not json", encoding="utf-8")
-    assert catalog.load_sources(broken) == missing
-    assert set(catalog.load_sources(broken, fallback=_catalog())) == {"category-ru", "youtube", "netflix"}
+    assert routing.load_sources(broken) == missing
+    assert set(routing.load_sources(broken, fallback=_catalog())) == {"category-ru", "youtube", "netflix"}
 
     empty = tmp_path / "empty.json"
     empty.write_text(json.dumps({"sources": {}}), encoding="utf-8")
-    assert catalog.load_sources(empty) == missing
+    assert routing.load_sources(empty) == missing
 
 
 def test_catalogue_cache_round_trips_through_a_refresh(tmp_path: Path) -> None:
@@ -232,13 +232,13 @@ def test_catalogue_cache_round_trips_through_a_refresh(tmp_path: Path) -> None:
         atomic_write=lambda path, text, mode: written.append((path, text, mode)),
     )
 
-    assert catalog.refresh_due(cache) is True
+    assert routing.refresh_due(cache) is True
     with patch.object(
-        catalog,
+        routing,
         "fetch_sources",
         return_value={"youtube": {"name": "YouTube", "url": "u", "desc": "d", "group": "media"}},
     ):
-        ok, message = catalog.refresh_sources(cache, host=host)
+        ok, message = routing.refresh_sources(cache, host=host)
 
     assert ok is True
     assert "1 источников" in message
@@ -246,8 +246,8 @@ def test_catalogue_cache_round_trips_through_a_refresh(tmp_path: Path) -> None:
     assert written[0][2] == 0o600
 
     cache.write_text(written[0][1], encoding="utf-8")
-    assert catalog.refresh_due(cache) is False
-    loaded = catalog.load_sources(cache)
+    assert routing.refresh_due(cache) is False
+    loaded = routing.load_sources(cache)
     assert set(loaded) == {"category-ru", "youtube"}
     assert loaded["youtube"] == {"name": "YouTube", "url": "u", "desc": "d", "group": "media"}
     assert loaded["category-ru"]["group"] == "ru"
@@ -257,12 +257,12 @@ def test_catalogue_refresh_failure_is_reported_not_raised(tmp_path: Path) -> Non
     cache = tmp_path / "catalog.json"
     host = SimpleNamespace(atomic_write=lambda *args, **kwargs: None)
 
-    with patch.object(catalog, "fetch_sources", side_effect=OSError("no network")):
-        ok, message = catalog.refresh_sources(cache, host=host)
+    with patch.object(routing, "fetch_sources", side_effect=OSError("no network")):
+        ok, message = routing.refresh_sources(cache, host=host)
 
     assert ok is False
     assert "no network" in message
-    assert set(catalog.load_sources(cache)) == {"category-ru"}  # sole broad fallback
+    assert set(routing.load_sources(cache)) == {"category-ru"}  # sole broad fallback
 
 
 def test_legacy_source_keys_are_renamed_and_kept_idempotent() -> None:
@@ -318,7 +318,7 @@ def test_an_existing_catalogue_key_wins_over_the_legacy_one() -> None:
 def test_russian_service_category_does_not_claim_direct_is_a_russian_exit() -> None:
     categories = build_routing_catalog({"yandex": {"name": "Yandex", "group": "ru"}}, {})
     assert categories[0].direction == ""
-    assert routing_catalog.DEFAULT_LOCAL_LIST == "default"
+    assert routing.DEFAULT_LOCAL_LIST == "default"
 
 
 class _FetchResponse:
@@ -350,8 +350,8 @@ def test_fetch_sources_folds_every_russian_category_into_the_umbrella() -> None:
             ],
         }
     ).encode("utf-8")
-    with patch.object(catalog.urllib.request, "urlopen", return_value=_FetchResponse(payload)):
-        sources = catalog.fetch_sources()
+    with patch.object(routing.urllib.request, "urlopen", return_value=_FetchResponse(payload)):
+        sources = routing.fetch_sources()
 
     # aggregate rollups are not selectable on their own
     assert "category-bank-ru" not in sources
@@ -383,8 +383,8 @@ def test_download_rule_lists_unions_every_url_of_the_umbrella() -> None:
     def fake_urlopen(request, timeout=30):
         return _FetchResponse(contents[request.full_url].encode("utf-8"))
 
-    with patch.object(rules.urllib.request, "urlopen", side_effect=fake_urlopen):
-        downloaded, errors = rules.download_rule_lists(
+    with patch.object(routing.urllib.request, "urlopen", side_effect=fake_urlopen):
+        downloaded, errors = routing.download_rule_lists(
             ["category-ru"],
             cat,
             validate_ip=lambda token: False,

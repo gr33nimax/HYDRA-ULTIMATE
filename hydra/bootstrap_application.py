@@ -23,8 +23,6 @@ from hydra.services.kernel_infrastructure import KernelInfrastructure
 from hydra.services.maintenance import MaintenanceService
 from hydra.services.sync_agent import run_sync
 from hydra.services.sync_ports import default_sync_operations, subscription_certificate_renewal
-from hydra.services.plugin_actions import PluginActionService
-from hydra.services.plugin_queries import PluginQueryService
 from hydra.services.orchestration_service import OrchestrationService
 
 

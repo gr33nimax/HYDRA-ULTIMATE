@@ -55,7 +55,7 @@ python - <<'PY'
 import json
 from pathlib import Path
 
-from hydra.core.state_format import STATE_FORMAT_VERSION
+from hydra.core.state_models import STATE_FORMAT_VERSION
 
 state = json.loads(Path("/var/lib/hydra/state.json").read_text(encoding="utf-8"))
 assert state["format_version"] == STATE_FORMAT_VERSION

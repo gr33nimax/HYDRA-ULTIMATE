@@ -14,15 +14,19 @@ from typing import Callable, Protocol
 from hydra.core.state import update_state
 from hydra.core.state_models import AppState, User, find_user
 from hydra.services.managed_nodes.accounting import (
+    local_traffic_for_user_readonly,
     recompute_user_traffic_totals,
+    remote_traffic_for_user,
     reset_managed_node_traffic,
     sync_local_traffic_from_credentials,
+    total_remote_traffic,
 )
 from hydra.services.traffic_accounting import (
     _legacy_protocol_totals,
     ensure_report_totals,
     record_report_delta,
 )
+from hydra.services.traffic_history import record_history_delta
 
 
 class TrafficProtocolAccess(Protocol):
@@ -204,6 +208,17 @@ def refresh_user_traffic(
     cursor_root = state.install.setdefault("traffic_log_cursors", {})
     for protocol in sorted(enabled_names):
         before = _protocol_total(state, protocol)
+        before_users = {
+            user.uuid: _as_non_negative_int(stats.get("traffic_used_bytes", 0))
+            for user in state.users
+            if isinstance((stats := user.credentials.get(protocol)), dict)
+        }
+        agg_stats = state.install.get("protocol_traffic_totals", {}).get(protocol)
+        before_agg = (
+            _as_non_negative_int(agg_stats.get("traffic_used_bytes", 0))
+            if isinstance(agg_stats, dict)
+            else 0
+        )
         try:
             protocols.ingest_traffic(
                 state,
@@ -231,6 +246,28 @@ def refresh_user_traffic(
             # Preserve the last good aggregate when the interface disappears
             # briefly during a service restart.
             pass
+        for user in state.users:
+            stats = user.credentials.get(protocol)
+            if not isinstance(stats, dict):
+                continue
+            after_user = _as_non_negative_int(stats.get("traffic_used_bytes", 0))
+            user_delta = after_user - before_users.get(user.uuid, 0)
+            if user_delta > 0:
+                record_history_delta(
+                    state,
+                    delta=user_delta,
+                    protocol=protocol,
+                    user_uuid=user.uuid,
+                )
+        agg_after_stats = state.install.get("protocol_traffic_totals", {}).get(protocol)
+        after_agg = (
+            _as_non_negative_int(agg_after_stats.get("traffic_used_bytes", 0))
+            if isinstance(agg_after_stats, dict)
+            else 0
+        )
+        agg_delta = after_agg - before_agg
+        if agg_delta > 0:
+            record_history_delta(state, delta=agg_delta, protocol=protocol)
         record_report_delta(
             state,
             protocol,
@@ -264,15 +301,6 @@ def collect_traffic(
     return {user.email: user.traffic_used_bytes for user in state.users}
 
 
-def update_user_traffic(
-    state: AppState,
-    *,
-    protocols: TrafficProtocolAccess,
-) -> None:
-    """Backward-compatible in-memory refresh."""
-    refresh_user_traffic(state, protocols=protocols)
-
-
 def protocol_totals(state: AppState) -> dict[str, int]:
     reports = state.install.get("traffic_report_totals")
     if isinstance(reports, dict):
@@ -284,6 +312,14 @@ def _protocol_total(state: AppState, protocol: str) -> int:
     return _legacy_protocol_totals(state).get(protocol, 0)
 
 
+def _user_attributed_bytes(user: User) -> int:
+    return sum(
+        _as_non_negative_int(stats.get("traffic_used_bytes", 0))
+        for stats in user.credentials.values()
+        if isinstance(stats, dict)
+    )
+
+
 def reset_global_report_traffic(state: AppState) -> None:
     """Start a new global reporting period without touching user quotas."""
     reports = ensure_report_totals(state)
@@ -293,6 +329,10 @@ def reset_global_report_traffic(state: AppState) -> None:
         stats = state.install.get("protocol_traffic_totals", {}).get(protocol)
         if isinstance(stats, dict):
             stats["traffic_used_bytes"] = 0
+    local_user_total = sum(local_traffic_for_user_readonly(state, user) for user in state.users)
+    attributed_user_total = sum(_user_attributed_bytes(user) for user in state.users)
+    state.install["traffic_report_remote_baseline"] = total_remote_traffic(state)
+    state.install["traffic_report_legacy_baseline"] = max(0, local_user_total - attributed_user_total)
 
 
 def reset_global_report_state() -> AppState:
@@ -307,6 +347,8 @@ def reset_user_traffic(state: AppState, email: str) -> User:
     if user is None:
         raise ValueError(f"user not found: {email}")
     ensure_report_totals(state)
+    prev_remote = remote_traffic_for_user(state, user)
+    prev_legacy = max(0, local_traffic_for_user_readonly(state, user) - _user_attributed_bytes(user))
     user.traffic_used_bytes = 0
     for stats in user.credentials.values():
         if not isinstance(stats, dict):
@@ -323,6 +365,14 @@ def reset_user_traffic(state: AppState, email: str) -> User:
         raise ValueError("traffic reset epoch state is invalid")
     reset_epochs[user.uuid] = current_epoch + 1
     reset_managed_node_traffic(state, user)
+    if "traffic_report_remote_baseline" in state.install:
+        state.install["traffic_report_remote_baseline"] = max(
+            0, _as_non_negative_int(state.install.get("traffic_report_remote_baseline", 0)) - prev_remote,
+        )
+    if "traffic_report_legacy_baseline" in state.install:
+        state.install["traffic_report_legacy_baseline"] = max(
+            0, _as_non_negative_int(state.install.get("traffic_report_legacy_baseline", 0)) - prev_legacy,
+        )
     return user
 
 

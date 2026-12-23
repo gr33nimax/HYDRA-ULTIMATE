@@ -30,7 +30,10 @@ def test_resource_defaults_are_idempotent_and_used_by_install_and_upgrade() -> N
     assert "cmp -s" in policy
     assert "/etc/systemd/journald.conf.d/90-hydra-journald.conf" in policy
     assert "/etc/systemd/system/sing-box.service.d/90-hydra-memory.conf" in policy
-    assert 'journalctl --rotate --vacuum-size=128M' in policy
+    assert 'journalctl --rotate --vacuum-size=128M --quiet >/dev/null 2>&1' in policy
+    assert policy.index("if ((journal_changed)); then") < policy.index(
+        "journalctl --rotate --vacuum-size=128M"
+    )
     assert 'systemctl try-restart sing-box.service' in policy
     invocation = 'bash "$INSTALL_DIR/deploy/apply-resource-defaults.sh"'
     assert invocation in bootstrap

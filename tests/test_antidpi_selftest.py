@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 import subprocess
 import tarfile
-from pathlib import Path
 from unittest.mock import patch
 
 from hydra.core.state import AppState, PluginState, TelegramConfig, User

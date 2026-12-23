@@ -12,7 +12,7 @@ from typing import Any
 
 from hydra.services.application import ApplicationService
 from hydra.ui.protocol_ui import protocol_label, protocol_status_panel, status_badge
-from hydra.ui.tui import BOLD, DIM, GREEN, NC, RED, YELLOW
+from hydra.ui.tui import DIM, GREEN, NC, RED, YELLOW
 
 
 def transport_summary_lines(plugins: Iterable[Any], statuses: Mapping[str, Mapping[str, Any]]) -> list[str]:

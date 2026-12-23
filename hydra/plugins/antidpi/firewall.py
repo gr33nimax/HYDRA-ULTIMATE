@@ -1,17 +1,26 @@
-"""Privileged AntiDPI firewall adapter over an injected command runner."""
+"""Privileged AntiDPI firewall rules and adapter over an injected runner."""
 
 from __future__ import annotations
 
 import shlex
 from collections.abc import Callable
 
-from hydra.plugins.antidpi.firewall_rules import (
-    OBSOLETE_LOG_PREFIXES,
-    OBSOLETE_RULE_COMMENTS,
-    OBSOLETE_UDP_PROBE_CHAIN,
-    RULE_COMMENT,
-    SET_V4,
-    SET_V6,
+SET_V4, SET_V6 = "hydra_antidpi", "hydra_antidpi6"
+RULE_COMMENT = "hydra-antidpi"
+
+# Obsolete AntiDPI-owned telemetry. Reconciliation deletes any rule carrying
+# these comments or prefixes so the contraction actually reaches the host.
+OBSOLETE_RULE_COMMENTS = (
+    "hydra-antidpi-scan",
+    "hydra-antidpi-udp-probes",
+    "hydra-antidpi-mieru-probes",
+)
+OBSOLETE_UDP_PROBE_CHAIN = "HYDRA_ANTIDPI_UDP"
+OBSOLETE_LOG_PREFIXES = (
+    "HYDRA_SCAN_TCP ",
+    "HYDRA_SCAN_UDP ",
+    "HYDRA_UDP_PROBE ",
+    "HYDRA_MIERU_SHORT ",
 )
 
 CommandRunner = Callable[..., object]
@@ -114,29 +123,41 @@ class FirewallAdapter:
                 "DROP",
             ]
             for _ in range(32):
-                if getattr(self.run(check), "returncode", 1) != 0:
+                checked = self.run(check, text=True)
+                rc = getattr(checked, "returncode", 1)
+                if rc != 0:
+                    detail = str(
+                        getattr(checked, "stderr", "") or getattr(checked, "stdout", "") or "",
+                    ).lower()
+                    if rc != 1 or any(
+                        token in detail
+                        for token in (
+                            "permission denied",
+                            "operation not permitted",
+                            "cap_net_raw",
+                            "could not acquire",
+                            "another app is currently holding",
+                        )
+                    ):
+                        self.fail(self.result_error(checked, f"проверка правила {binary} для {name}"))
+                        ok = False
                     break
-                if (
-                    getattr(
-                        self.run([binary, "-D", *check[2:]]),
-                        "returncode",
-                        1,
-                    )
-                    != 0
-                ):
+                deleted = self.run([binary, "-D", *check[2:]], text=True)
+                if getattr(deleted, "returncode", 1) != 0:
+                    self.fail(self.result_error(deleted, f"удаление правила {binary} для {name}"))
                     ok = False
                     break
         return ok
 
     def remove_obsolete_telemetry(self) -> bool:
-        """Delete scan/UDP/Mieru telemetry rules owned by earlier versions.
-
-        The contraction removed every observation that consumed this
-        telemetry, so an upgraded host must not keep logging rules for it.
-        """
+        """Delete scan/UDP/Mieru telemetry rules owned by earlier versions."""
         ok = True
         for binary in ("iptables", "ip6tables"):
-            for spec in self._obsolete_input_rules(binary):
+            specs = self._obsolete_input_rules(binary)
+            if specs is None:
+                ok = False
+                specs = []
+            for spec in specs:
                 for _ in range(32):
                     if (
                         getattr(
@@ -158,7 +179,7 @@ class FirewallAdapter:
                         ok = False
                         break
             self.run([binary, "-F", OBSOLETE_UDP_PROBE_CHAIN])
-            result = self.run([binary, "-X", OBSOLETE_UDP_PROBE_CHAIN])
+            result = self.run([binary, "-X", OBSOLETE_UDP_PROBE_CHAIN], text=True)
             if getattr(result, "returncode", 1) != 0:
                 detail = str(
                     getattr(result, "stderr", "") or getattr(result, "stdout", "") or "",
@@ -167,11 +188,11 @@ class FirewallAdapter:
                     ok = False
         return ok
 
-    def _obsolete_input_rules(self, binary: str) -> list[list[str]]:
+    def _obsolete_input_rules(self, binary: str) -> list[list[str]] | None:
         """Return INPUT rule specs whose markers belong to obsolete telemetry."""
         result = self.run([binary, "-S", "INPUT"], text=True)
         if getattr(result, "returncode", 1) != 0:
-            return []
+            return None
         markers = (*OBSOLETE_RULE_COMMENTS, *OBSOLETE_LOG_PREFIXES)
         specs: list[list[str]] = []
         for line in str(getattr(result, "stdout", "") or "").splitlines():
@@ -223,4 +244,5 @@ class FirewallAdapter:
         return getattr(self.run(command), "returncode", 1) == 0
 
     def _obsolete_telemetry_absent(self, binary: str) -> bool:
-        return not self._obsolete_input_rules(binary)
+        specs = self._obsolete_input_rules(binary)
+        return specs is not None and not specs

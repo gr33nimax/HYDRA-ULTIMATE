@@ -3,7 +3,6 @@
 import json
 import time
 from pathlib import Path
-from contextlib import nullcontext
 from unittest.mock import patch, MagicMock
 import sys
 
@@ -12,8 +11,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.plugins.naive.access_logs import ingest_access_logs
-from hydra.plugins.naive.plugin import NaivePlugin, CADDYFILE
-from hydra.plugins.naive.profiles import derive_username
+from hydra.plugins.naive.configuration import derive_username
+from hydra.plugins.naive.plugin import NaivePlugin
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, User, PluginState
 
@@ -183,6 +182,7 @@ def test_generate_client_config_contains_server():
     assert naive_out[0]["tag"] == "naive-tcp-a"
     assert "network" not in naive_out[0]
     assert naive_out[0]["quic"] is False
+    assert naive_out[0]["udp_over_tcp"] == {"enabled": True, "version": 2}
 
 
 def test_generate_client_config_empty_without_domain():
@@ -309,7 +309,7 @@ def test_on_disable_closes_firewall():
     """on_disable() закрывает порт 443."""
     p = NaivePlugin()
     state = _make_state([_make_user("a@x.com", uuid="uuid-a")])
-    with patch("hydra.utils.firewall.close_tcp") as mock_close, patch("subprocess.run") as mock_run:
+    with patch("hydra.utils.firewall.close_tcp") as mock_close, patch("subprocess.run"):
         p.on_disable(state)
         mock_close.assert_called_once_with(443, "naive")
 
@@ -493,6 +493,7 @@ def test_generate_client_config_quic():
     assert "network" not in naive_outs[0]
     assert naive_outs[0]["quic"] is True
     assert "alpn" not in naive_outs[0].get("tls", {})
+    assert naive_outs[0]["udp_over_tcp"] == {"enabled": True, "version": 2}
 
 
 def test_generate_client_config_both():
@@ -504,6 +505,18 @@ def test_generate_client_config_both():
     naive_outs = [o for o in cfg["outbounds"] if o["type"] == "naive"]
     assert len(naive_outs) == 2
     assert {o["quic"] for o in naive_outs} == {False, True}
+    assert all(o["udp_over_tcp"] == {"enabled": True, "version": 2} for o in naive_outs)
+
+
+def test_generate_client_config_omits_udp_over_tcp_when_disabled():
+    p = NaivePlugin()
+    user = _make_user("a@x.com", uuid="uuid-a")
+    state = _make_state_with_network([user], network="both")
+    state.protocols["naive"].config["uot"] = False
+    cfg = json.loads(p.generate_client_config(user, state))
+    naive_outs = [o for o in cfg["outbounds"] if o["type"] == "naive"]
+    assert len(naive_outs) == 2
+    assert all("udp_over_tcp" not in o for o in naive_outs)
 
 
 def test_set_transport_rejects_trusttunnel_quic_conflict_without_mutation():
@@ -632,3 +645,77 @@ def test_apply_rebuilds_the_binary_when_the_setting_and_the_build_disagree(tmp_p
 
     # The fork is installed but UoT is off: only a rebuild removes that path.
     assert rebuild.call_args.kwargs == {"uot": False}
+
+
+def test_naive_status_respects_disabled_state_and_apply_skips_rebuild_on_syntax_error(tmp_path):
+    p = NaivePlugin()
+    state = _make_state([_make_user("a@x.com", uuid="uuid-a")])
+    state.protocols["naive"].enabled = False
+    caddyfile = tmp_path / "Caddyfile"
+    caddyfile.write_text("existing", encoding="utf-8")
+
+    with (
+        patch.object(NaivePlugin, "_installed", return_value=True),
+        patch("hydra.plugins.naive.plugin.CADDYFILE", caddyfile),
+        patch("subprocess.run", return_value=MagicMock(stdout="inactive\n", returncode=3)),
+    ):
+        assert p.status(state).enabled is False
+
+    config_dir = tmp_path / "config"
+    log_dir = tmp_path / "logs"
+    data_dir = tmp_path / "data"
+    fake_bin = tmp_path / "caddy-naive"
+    fake_bin.write_text("bin", encoding="utf-8")
+    p._pending_cfg = ""
+    with (
+        patch("hydra.plugins.naive.plugin.CFG_DIR", config_dir),
+        patch("hydra.plugins.naive.plugin.LOG_DIR", log_dir),
+        patch("hydra.plugins.naive.plugin.CADDYFILE", config_dir / "Caddyfile"),
+        patch("hydra.plugins.naive.plugin.DATA_DIR", data_dir),
+        patch("hydra.plugins.naive.plugin.BIN_PATH", fake_bin),
+        patch.object(p, "_resolve_certs", return_value=("/cert.pem", "/key.pem")),
+        patch.object(p, "_create_fake_site"),
+        patch.object(p, "_built_for_uot", return_value=True),
+        patch.object(p, "_validate_caddy", return_value="syntax error on line 3"),
+        patch.object(p, "_download_binary") as rebuild,
+    ):
+        assert p.apply(state) is False
+
+    rebuild.assert_not_called()
+
+
+def test_naive_traffic_prefers_stored_credentials_after_refresh():
+    p = NaivePlugin()
+    user_a = _make_user("a@x.com", uuid="uuid-a")
+    user_b = _make_user("b@x.com", uuid="uuid-b")
+    user_a.credentials["naive"] = {"traffic_used_bytes": 0}
+    user_b.credentials["naive"] = {"traffic_used_bytes": 2048}
+    state = _make_state([user_a, user_b])
+
+    with patch("hydra.plugins.naive.access_logs.read_traffic") as legacy_reader:
+        assert p.traffic(state) == {"b@x.com": 2048}
+
+    legacy_reader.assert_not_called()
+
+
+def test_recent_connections_skips_stale_gz_archives_by_mtime(tmp_path):
+    import os
+    from hydra.plugins.naive.access_logs import recent_connections
+
+    p = NaivePlugin()
+    user = _make_user("a@x.com", uuid="uuid-a")
+    state = _make_state([user])
+    stale_gz = tmp_path / "access.log.1.gz"
+    stale_gz.write_bytes(b"not-even-valid-gzip")
+    old_ts = 1_000_000.0
+    os.utime(stale_gz, (old_ts, old_ts))
+
+    rows = recent_connections(
+        state,
+        log_dir=tmp_path,
+        derive_username=p._derive_username,
+        now=old_ts + 1000,
+        window_seconds=300,
+    )
+    assert rows == []
+

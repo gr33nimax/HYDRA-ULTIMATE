@@ -10,7 +10,6 @@ import json
 import os
 import platform
 import socket
-import subprocess
 from functools import lru_cache
 
 
@@ -98,12 +97,6 @@ def detect_arch() -> str:
         return "arm64"
     # Fallback — возвращаем как есть (для нестандартных arch)
     return machine
-
-
-def command_exists(cmd: str) -> bool:
-    """Проверяет, доступна ли команда."""
-    import shutil
-    return shutil.which(cmd) is not None
 
 
 # ── Совместимость ──────────────────────────────────────────────────────────

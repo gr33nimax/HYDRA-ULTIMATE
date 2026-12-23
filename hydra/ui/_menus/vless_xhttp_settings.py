@@ -1,5 +1,7 @@
-"""TUI adapter for VLESS/XHTTP desired settings."""
+"""TUI adapter for VLESS/XHTTP desired settings, profiles, tuning, and lifecycle."""
 from __future__ import annotations
+
+from collections.abc import Callable
 
 from hydra.core.errors import StateConflictError
 from hydra.core.state_models import AppState, PluginState
@@ -13,9 +15,20 @@ from hydra.plugins.vless_xhttp.security import (
     security_mode,
 )
 from hydra.services.application import ApplicationService
+from hydra.ui._menus.client_status import _application, _apply_error_text
 from hydra.ui._menus.decoy_theme import open_decoy_menu, theme_label
-from hydra.ui._menus.vless_xhttp_tuning import open_menu as open_tuning_menu
-from hydra.ui.tui import error, menu, prompt, success
+from hydra.ui.tui import (
+    BOLD,
+    CYAN,
+    NC,
+    clear,
+    error,
+    info,
+    menu,
+    panel,
+    prompt,
+    success,
+)
 
 
 _MODE_HINTS = {
@@ -296,4 +309,233 @@ def _change_fingerprint(
     )
 
 
-__all__ = ["open_menu", "option"]
+def open_profiles_menu(
+    state: AppState,
+    app: ApplicationService | None = None,
+) -> None:
+    """Select one coherent XHTTP transport profile."""
+    app = _application(app)
+    available = list(presets.PRESETS.values())
+
+    while True:
+        state = app.admin.load_state()
+        current = app.plugin_query(
+            "vless",
+            "get_tuning",
+            state=state,
+        )
+        current_name = (
+            str(current.get("preset", "custom"))
+            if isinstance(current, dict)
+            else "custom"
+        )
+        current_label = presets.preset_label(current_name)
+        clear()
+        panel(
+            "🌐 ПРОФИЛЬ ТРАНСПОРТА VLESS XHTTP",
+            [
+                f"Текущий профиль: {BOLD}{CYAN}{current_label}{NC}",
+                "",
+                "Профиль выставляет режим XHTTP, паддинг, размер и число",
+                "upload-запросов и время жизни потока одной транзакцией.",
+                "Клиенты получают новые параметры через подписку или ссылку.",
+            ],
+        )
+        print()
+        options = [
+            (
+                str(index),
+                ("• " if item.name == current_name else "  ") + item.label,
+                item.description,
+            )
+            for index, item in enumerate(available, start=1)
+        ]
+        options.append(("0", "↩ Назад", ""))
+        choice = menu(options, "ПРОФИЛИ VLESS XHTTP")
+        if choice == "0":
+            return
+        if not choice.isdigit():
+            continue
+        index = int(choice) - 1
+        if not 0 <= index < len(available):
+            continue
+        selected = available[index]
+        if selected.name == current_name:
+            info("Этот профиль уже выбран")
+        elif app.plugin_command(
+            state,
+            "vless",
+            "set_preset",
+            preset=selected.name,
+        ):
+            success(f"Профиль {selected.label} применён")
+        else:
+            error(
+                _apply_error_text(
+                    "Не удалось применить профиль XHTTP",
+                    app,
+                ),
+            )
+        prompt("Нажмите Enter")
+
+
+def _tuning_values(config: dict) -> dict[str, object]:
+    """Return effective tuning values, tolerating an invalid stored config."""
+    try:
+        return tuning.effective(config)
+    except ValueError:
+        return {
+            field.key: config.get(field.key, field.default)
+            for field in tuning.FIELDS
+        }
+
+
+def _tuning_display(field: tuning.TuningField, value: object) -> str:
+    if isinstance(field.default, bool):
+        return "включено" if value else "выключено"
+    if isinstance(field.default, dict):
+        headers = value if isinstance(value, dict) else {}
+        return ", ".join(sorted(headers)) if headers else "не заданы"
+    return str(value)
+
+
+def open_tuning_menu(
+    state: AppState,
+    app: ApplicationService,
+) -> None:
+    """Edit every XHTTP knob through transactional plugin commands."""
+    while True:
+        state = app.admin.load_state()
+        desired = state.protocols.get("vless") or PluginState()
+        values = _tuning_values(desired.config)
+        items = [
+            (
+                str(index),
+                field.label,
+                f"{_tuning_display(field, values[field.key])} · {field.hint}",
+            )
+            for index, field in enumerate(tuning.FIELDS, start=1)
+        ]
+        choice = menu(
+            [*items, ("0", "← Назад", "")],
+            "ТОНКАЯ НАСТРОЙКА XHTTP",
+        )
+        if choice == "0":
+            return
+        try:
+            index = int(choice) - 1
+        except ValueError:
+            continue
+        if not 0 <= index < len(tuning.FIELDS):
+            continue
+        field = tuning.FIELDS[index]
+        try:
+            changed = _change_tuning(field, values[field.key], state, app)
+            if changed is None:
+                continue
+            if changed:
+                success(f"{field.label}: настройка обновлена")
+            else:
+                error("Не удалось применить настройки XHTTP")
+        except (TypeError, ValueError) as exc:
+            error(str(exc))
+        prompt("Нажмите Enter")
+
+
+def _change_tuning(
+    field: tuning.TuningField,
+    current: object,
+    state: AppState,
+    app: ApplicationService,
+) -> bool | None:
+    if isinstance(field.default, dict):
+        return _change_tuning_headers(current, state, app)
+    if isinstance(field.default, bool):
+        value: object = not current
+    else:
+        raw = prompt(f"{field.label} ({field.hint})", default=str(current))
+        if not raw.strip():
+            return None
+        value = raw.strip()
+    return app.plugin_command(
+        state,
+        "vless",
+        "set_tuning",
+        **{field.param: value},
+    )
+
+
+def _change_tuning_headers(
+    current: object,
+    state: AppState,
+    app: ApplicationService,
+) -> bool | None:
+    headers = dict(current) if isinstance(current, dict) else {}
+    action = menu(
+        [
+            ("1", "Добавить или изменить", "имя и значение заголовка"),
+            ("2", "Удалить заголовок", "по имени"),
+            ("3", "Очистить все", "вернуть пустой набор"),
+            ("0", "Отмена", ""),
+        ],
+        "HTTP-ЗАГОЛОВКИ XHTTP",
+    )
+    if action == "1":
+        name = prompt("Имя заголовка").strip()
+        if not name:
+            return None
+        value = prompt("Значение заголовка", default=headers.get(name, ""))
+        if not value.strip():
+            return None
+        headers[name] = value.strip()
+    elif action == "2":
+        name = prompt("Имя заголовка").strip()
+        if not name:
+            return None
+        if name not in headers:
+            raise ValueError(f"Заголовок {name} не задан")
+        headers.pop(name)
+    elif action == "3":
+        headers = {}
+    else:
+        return None
+    return app.plugin_command(
+        state,
+        "vless",
+        "set_tuning",
+        headers=headers,
+    )
+
+
+def reinstall(
+    state: AppState,
+    plugin: object,
+    app: ApplicationService,
+    *,
+    ask: Callable[..., bool],
+    report_error: Callable[[str], None],
+    report_success: Callable[[str], None],
+    pause: Callable[[str], str],
+) -> None:
+    """Reinstall VLESS while keeping lifecycle failures inside the TUI."""
+    if not ask("Переустановить VLESS + XHTTP?", default=False):
+        return
+    try:
+        reinstalled = app.protocols.reinstall(state, plugin.meta.name)
+    except Exception as exc:
+        report_error(f"Ошибка переустановки VLESS: {exc}")
+    else:
+        if reinstalled:
+            report_success("Переустановлено!")
+        else:
+            report_error(app.apply_error() or "Ошибка переустановки")
+    pause("Нажмите Enter")
+
+
+__all__ = [
+    "open_menu",
+    "open_profiles_menu",
+    "open_tuning_menu",
+    "option",
+    "reinstall",
+]

@@ -6,11 +6,11 @@ from unittest.mock import patch
 import main
 from hydra.core.state_models import AppState
 from hydra.services.application import ApplicationService
-from hydra.ui._menus.node_emergency import _runtime_lines
+from hydra.ui._menus.managed_nodes import _runtime_lines
 
 
 def test_managed_node_role_selects_local_diagnostics_before_base_management(monkeypatch):
-    menu = __import__("hydra.ui._menus.node_emergency", fromlist=["run_node_emergency_menu"])
+    menu = __import__("hydra.ui._menus.managed_nodes", fromlist=["run_node_emergency_menu"])
     monkeypatch.setattr(main, "_is_managed_node_install", lambda: True)
     monkeypatch.setattr(sys, "argv", ["hydra"])
     with (

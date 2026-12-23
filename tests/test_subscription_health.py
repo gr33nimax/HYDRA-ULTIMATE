@@ -6,13 +6,13 @@ import pytest
 
 from hydra.core.state_models import AppState
 from hydra.services.admin import AdminCommandResult
-from hydra.services.subscription_health import subscription_health
+from hydra.services.admin_infrastructure import subscription_health
 from hydra.ui._menus import users_subscription
 
 
 @pytest.mark.parametrize("route_ok", [True, False])
 def test_health_checks_backend_then_actual_local_sni_route(monkeypatch, route_ok):
-    monkeypatch.setattr("hydra.services.subscription_health.find_any_cert", lambda state: ("/cert.pem", "/key.pem"))
+    monkeypatch.setattr("hydra.services.admin_infrastructure.find_any_cert", lambda state: ("/cert.pem", "/key.pem"))
     state = AppState()
     state.network.sub_domain = "sub.example.test"
     commands = []
@@ -37,7 +37,7 @@ def test_health_checks_backend_then_actual_local_sni_route(monkeypatch, route_ok
 
 @pytest.mark.parametrize("stdout", ["not JSON", '{"status":"other"}'])
 def test_an_unrelated_listener_cannot_produce_a_green_status(monkeypatch, stdout):
-    monkeypatch.setattr("hydra.services.subscription_health.find_any_cert", lambda state: ("/cert.pem", "/key.pem"))
+    monkeypatch.setattr("hydra.services.admin_infrastructure.find_any_cert", lambda state: ("/cert.pem", "/key.pem"))
     state = AppState()
     state.network.domain = "sub.example.test"
     host = SimpleNamespace(run=lambda args, **kwargs: CompletedProcess(args, 0, stdout, ""))

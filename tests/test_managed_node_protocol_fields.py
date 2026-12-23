@@ -8,7 +8,7 @@ from hydra.contracts.managed_node_models import ProtocolAssignment
 from hydra.core.state_models import AppState, PluginState
 from hydra.plugins.base import PluginCategory
 from hydra.plugins.defaults import default_plugins
-from hydra.ui._menus import node_protocol_fields as fields
+from hydra.ui._menus import node_protocols as fields
 
 
 def test_offered_transports_have_specific_public_parameter_definitions():

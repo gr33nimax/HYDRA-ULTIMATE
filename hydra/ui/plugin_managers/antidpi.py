@@ -30,6 +30,7 @@ from hydra.ui.tui import (
     success,
     warn,
 )
+from hydra.contracts.coercion import as_int as _as_int
 
 BAN_ERRORS = {
     "invalid_ip": "Некорректный IP-адрес",
@@ -38,23 +39,6 @@ BAN_ERRORS = {
 }
 
 BAN_PAGE_SIZE = 10
-
-
-def _as_int(value: object, default: int = 0) -> int:
-    """Return an integer from operator input, or ``default``."""
-    if isinstance(value, bool):
-        return default
-    if isinstance(value, (int, float)):
-        try:
-            return int(value)
-        except (TypeError, ValueError, OverflowError):
-            return default
-    if isinstance(value, str):
-        try:
-            return int(value.strip())
-        except (TypeError, ValueError):
-            return default
-    return default
 
 
 def _snapshot(app: ApplicationService) -> dict:
@@ -82,8 +66,12 @@ def _resolve_targets(raw: str, addresses: list[str]) -> list[str]:
         if 1 <= index <= len(addresses):
             targets.append(addresses[index - 1])
             continue
+        clean = token.strip("[]")
+        if "." not in clean and ":" not in clean:
+            warn(f"Не распознано: {token}")
+            continue
         try:
-            targets.append(ipaddress.ip_address(token.strip("[]")).compressed)
+            targets.append(ipaddress.ip_address(clean).compressed)
         except ValueError:
             warn(f"Не распознано: {token}")
     return list(dict.fromkeys(targets))

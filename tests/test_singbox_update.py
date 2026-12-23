@@ -5,14 +5,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from hydra.core import singbox, singbox_units
-from hydra.core.singbox import (
-    parse_version,
-    update_kernel,
-    SINGBOX_BIN,
-    SINGBOX_CONFIG,
-)
-from hydra.core.singbox_upgrade import newer_release_available
+from hydra.core import singbox
+from hydra.core.singbox import update_kernel
+from hydra.core.singbox_upgrade import newer_release_available, parse_version
 from hydra.core.state import AppState
 
 
@@ -54,6 +49,11 @@ def test_parse_version():
         is False
     )
     assert newer_release_available(None, "v1.13.16-extended-hydracore.7") is False
+    assert newer_release_available("hydracore-sbe-1.14.0", "hydracore-sbe-1.14.0-rc-1") is False
+    assert newer_release_available("hydracore-sbe-1.14.0", "hydracore-sbe-1.14.0-debug-1") is False
+    assert newer_release_available("hydracore-sbe-1.14.0-debug-1", "hydracore-sbe-1.14.0-rc-1") is True
+    assert newer_release_available("hydracore-sbe-1.14.0-rc-1", "hydracore-sbe-1.14.0") is True
+    assert newer_release_available("1.14.0-extended-2.7.1-hydracore.12", "hydracore-sbe-1.14.0") is True
 
 
 def test_get_version_accepts_hydracore_v_prefixed_token(tmp_path) -> None:
@@ -235,11 +235,11 @@ def test_service_unit_drift_detects_legacy_capability_set(tmp_path):
     service_path = tmp_path / "sing-box.service"
     binary_path = tmp_path / "sing-box"
     config_path = tmp_path / "config.json"
-    current = singbox_units.render_service_unit(binary_path, config_path)
+    current = singbox.render_service_unit(binary_path, config_path)
 
     service_path.write_text(current, encoding="utf-8")
     assert (
-        singbox_units.service_unit_needs_update(
+        singbox.service_unit_needs_update(
             service_path,
             binary_path,
             config_path,
@@ -252,7 +252,7 @@ def test_service_unit_drift_detects_legacy_capability_set(tmp_path):
         encoding="utf-8",
     )
     assert (
-        singbox_units.service_unit_needs_update(
+        singbox.service_unit_needs_update(
             service_path,
             binary_path,
             config_path,
@@ -265,7 +265,7 @@ def test_service_unit_has_no_reload_hook():
     # `ExecReload` у sing-box означает «убить ядро»: SIGHUP он обрабатывает как остановку,
     # а не как перечитку конфига. Хука быть не должно — иначе ручной `systemctl reload`
     # молча роняет сервис, и он поднимается только через RestartSec.
-    unit = singbox_units.render_service_unit(
+    unit = singbox.render_service_unit(
         Path("/usr/local/bin/sing-box"),
         Path("/etc/sing-box/config.json"),
     )
@@ -326,7 +326,7 @@ def test_update_kernel_success(mock_singbox_paths):
 
     with (
         patch("hydra.core.singbox.is_running", return_value=True),
-        patch("hydra.core.singbox.install", side_effect=mock_install_success) as mock_install,
+        patch("hydra.core.singbox.install", side_effect=mock_install_success),
         patch("hydra.core.singbox.get_version", return_value="1.19.0"),
         patch("hydra.core.singbox._run") as mock_run,
         patch("hydra.core.singbox.start", return_value=True) as mock_start,
@@ -456,7 +456,7 @@ def test_update_kernel_fail_installation(mock_singbox_paths):
     with (
         patch("hydra.core.singbox.is_running", return_value=True),
         patch("hydra.core.singbox.install", side_effect=mock_install_fail),
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start") as mock_start,
     ):
         success, msg = update_kernel()
@@ -501,7 +501,7 @@ def test_update_kernel_fail_verification(mock_singbox_paths):
         patch("hydra.core.singbox.is_running", return_value=True),
         patch("hydra.core.singbox.install", side_effect=mock_install_succ),
         patch("hydra.core.singbox.get_version", return_value=None),
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start") as mock_start,
     ):
         success, msg = update_kernel()
@@ -548,7 +548,7 @@ def test_update_kernel_fail_config_check(mock_singbox_paths):
         patch("hydra.core.singbox.install", side_effect=mock_install_succ),
         patch("hydra.core.singbox.get_version", return_value="1.19.0"),
         patch("hydra.core.singbox._run") as mock_run,
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start") as mock_start,
     ):
         run_result = MagicMock()
@@ -599,7 +599,7 @@ def test_update_kernel_fail_service_start(mock_singbox_paths):
         patch("hydra.core.singbox.install", side_effect=mock_install_succ),
         patch("hydra.core.singbox.get_version", return_value="1.19.0"),
         patch("hydra.core.singbox._run") as mock_run,
-        patch("hydra.core.singbox.stop") as mock_stop,
+        patch("hydra.core.singbox.stop"),
         patch("hydra.core.singbox.start", side_effect=[False, True]) as mock_start,
     ):  # first start fails, second rollback start succeeds
         run_result = MagicMock()

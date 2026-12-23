@@ -66,7 +66,11 @@ def test_management_adapters_use_the_application_boundary_for_lifecycle():
         "disable",
     }
     violations: list[str] = []
-    for relative in ("hydra/ui/menus.py", "hydra/services/telegram/bot.py"):
+    for relative in (
+        "hydra/ui/menus.py",
+        "hydra/services/telegram/controller.py",
+        "hydra/services/telegram/security.py",
+    ):
         path = ROOT / relative
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -124,9 +128,7 @@ def test_production_code_has_no_default_plugin_invoker_singleton():
 
 
 def test_global_plugin_registry_is_confined_to_compatibility_facade():
-    allowed = {
-        Path("hydra/services/orchestration.py"),
-    }
+    allowed: set[Path] = set()
     violations: list[str] = []
     for path in sorted((ROOT / "hydra").rglob("*.py")):
         relative = path.relative_to(ROOT)
@@ -190,23 +192,8 @@ def test_application_facade_does_not_assemble_production_dependencies():
     )
 
 
-def test_core_orchestrator_is_a_thin_module_alias():
-    path = ROOT / "hydra" / "core" / "orchestrator.py"
-    source = path.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-
-    assert len(source.splitlines()) < 20
-    assert not any(isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for node in tree.body)
-
-    from hydra.core import orchestrator as compatibility_orchestrator
-    from hydra.services import orchestration
-
-    assert compatibility_orchestrator is orchestration
-
-
 def test_core_dependency_boundary_has_no_upward_imports():
     forbidden_layers = {"plugins", "services", "ui"}
-    shim = Path("hydra/core/orchestrator.py")
     violations: list[str] = []
 
     for path in sorted((ROOT / "hydra" / "core").rglob("*.py")):
@@ -219,15 +206,6 @@ def test_core_dependency_boundary_has_no_upward_imports():
             elif isinstance(node, ast.ImportFrom) and node.module:
                 imported.append(node.module)
             else:
-                continue
-
-            compatibility_alias = (
-                relative == shim
-                and isinstance(node, ast.ImportFrom)
-                and node.module == "hydra.services"
-                and [alias.name for alias in node.names] == ["orchestration"]
-            )
-            if compatibility_alias:
                 continue
 
             for module in imported:
@@ -252,52 +230,12 @@ def test_plugin_state_port_does_not_expose_unrelated_application_state():
     }
 
 
-def test_registry_roles_remain_split_behind_the_compatibility_facade():
-    registry = ROOT / "hydra" / "plugins" / "registry.py"
-    assert len(registry.read_text(encoding="utf-8").splitlines()) < 140
+def test_plugin_roles_remain_split_without_registry_facade():
+    assert not (ROOT / "hydra" / "plugins" / "registry.py").exists()
     assert (ROOT / "hydra" / "plugins" / "catalog.py").is_file()
     assert (ROOT / "hydra" / "plugins" / "defaults.py").is_file()
     assert (ROOT / "hydra" / "plugins" / "executor.py").is_file()
     assert (ROOT / "hydra" / "plugins" / "invoker.py").is_file()
-
-
-def test_menu_facade_is_decomposed_into_domain_controllers():
-    facade = ROOT / "hydra" / "ui" / "menus.py"
-    source = facade.read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    assert len(source.splitlines()) < 250
-    assert {node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))} == {
-        "_application",
-        "_apply_error_text",
-        "_bind_controller",
-        "_make_binder",
-        "_make_forwarder",
-        "_open_diagnostics",
-        "main_menu",
-    }
-
-    menu_root = ROOT / "hydra" / "ui" / "_menus"
-    limits = {
-        "client_status.py": 150,
-        "core.py": 350,
-        "extended_protocols.py": 950,
-        "facade_contract.py": 250,
-        "monitoring.py": 1000,
-        "plugin_dispatch.py": 100,
-        "protocols.py": 550,
-        "root.py": 250,
-        "security.py": 250,
-        "telegram.py": 100,
-        "users.py": 1000,
-    }
-    assert set(limits) <= {path.name for path in menu_root.glob("*.py")}
-    for name, limit in limits.items():
-        assert (
-            len(
-                (menu_root / name).read_text(encoding="utf-8").splitlines(),
-            )
-            < limit
-        )
 
 
 def test_menu_layers_have_one_composition_root_and_no_hidden_host_access():
@@ -402,27 +340,13 @@ def test_core_uses_neutral_configuration_contracts_not_plugin_facades():
     assert violations == [], "core imports plugin-owned contracts: " + ", ".join(violations)
 
 
-def test_telegram_admin_adapter_is_split_behind_a_thin_facade():
-    telegram_root = ROOT / "hydra" / "services" / "telegram"
-    limits = {
-        "bot.py": 350,
-        "controller.py": 700,
-        "dashboards.py": 800,
-        "security_actions.py": 650,
-        "sdk.py": 100,
-    }
-    for name, limit in limits.items():
-        path = telegram_root / name
-        assert path.is_file()
-        assert len(path.read_text(encoding="utf-8").splitlines()) < limit
-
-
 def test_telegram_admin_adapter_has_one_explicit_composition_root():
     telegram_root = ROOT / "hydra" / "services" / "telegram"
     internal_modules = (
         telegram_root / "controller.py",
         telegram_root / "dashboards.py",
-        telegram_root / "security_actions.py",
+        telegram_root / "navigation.py",
+        telegram_root / "security.py",
     )
     violations: list[str] = []
     for path in internal_modules:
@@ -449,26 +373,6 @@ def test_telegram_admin_adapter_has_one_explicit_composition_root():
             ):
                 violations.append(f"{path.name}:{node.lineno} direct plugin status()")
 
-    facade_tree = ast.parse((telegram_root / "bot.py").read_text(encoding="utf-8"))
-    top_level_functions = {
-        node.name: node for node in facade_tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
-    removed_dependency_free_shims = {
-        "_fail2ban_monitor_worker",
-        "_recent_fail2ban_bans",
-    }
-    exports_node = next(
-        node
-        for node in facade_tree.body
-        if isinstance(node, ast.Assign)
-        and any(isinstance(target, ast.Name) and target.id == "__all__" for target in node.targets)
-    )
-    facade_exports = set(ast.literal_eval(exports_node.value))
-    production_calls = [
-        node
-        for node in ast.walk(facade_tree)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "production_application"
-    ]
     entrypoint_tree = ast.parse(
         (telegram_root / "admin_bot_entrypoint.py").read_text(
             encoding="utf-8",
@@ -480,10 +384,9 @@ def test_telegram_admin_adapter_has_one_explicit_composition_root():
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "production_application"
     ]
 
+    assert not (telegram_root / "bot.py").exists()
+    assert not (telegram_root / "security_actions.py").exists()
     assert violations == [], ", ".join(violations)
-    assert removed_dependency_free_shims.isdisjoint(top_level_functions)
-    assert removed_dependency_free_shims.isdisjoint(facade_exports)
-    assert production_calls == []
     assert len(entrypoint_calls) == 1
 
 
@@ -492,7 +395,6 @@ def test_all_telegram_internals_use_application_boundaries():
     composition_modules = {
         "__init__.py",
         "admin_bot_entrypoint.py",
-        "bot.py",
     }
     internal_modules = sorted(path for path in telegram_root.rglob("*.py") if path.name not in composition_modules)
     violations: list[str] = []

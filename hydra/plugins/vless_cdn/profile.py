@@ -119,6 +119,7 @@ def xhttp_transport(
     transport["sc_max_buffered_posts"] = SC_MAX_BUFFERED_POSTS
     transport["sc_min_posts_interval_ms"] = SC_MIN_POSTS_INTERVAL_MS
     transport["server_max_header_bytes"] = SERVER_MAX_HEADER_BYTES
+    transport["trusted_x_forwarded_for"] = ["127.0.0.1/32"]
     return transport
 
 

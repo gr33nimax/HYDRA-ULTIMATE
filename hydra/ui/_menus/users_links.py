@@ -1,18 +1,19 @@
-"""Subscription links and contract-driven client artifact views."""
-
+"""Subscription links, client artifacts, and user device management views."""
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 
-from hydra.core.state_models import AppState, User
+from hydra.core.state_models import AppState, User, find_user
 from hydra.plugins.base import PluginCategory
 from hydra.services.application import ApplicationService
+from hydra.services.subscriptions.devices import user_hwid_devices
 from hydra.services.subscriptions.links import tag_client_link
+from hydra.services.subscriptions.metadata import get_subscription_urls
 from hydra.services.subscriptions.node_exports import node_profiles_for_user
-from hydra.services.subscriptions.generator import get_subscription_urls
 from hydra.services.user_access import access_status as get_user_access_status
-from hydra.ui._menus.users_common import _application
+from hydra.ui._menus.device_formatting import address_label, device_title, source_label
 from hydra.ui.protocol_ui import protocol_label
 from hydra.ui.tui import (
     BOLD,
@@ -22,13 +23,24 @@ from hydra.ui.tui import (
     NC,
     PANEL_W,
     RED,
+    WHITE,
     clear,
+    confirm,
+    error,
     kv,
+    menu,
     panel,
     prompt,
+    success,
     title,
     warn,
 )
+
+
+def _application(app: ApplicationService | None = None) -> ApplicationService:
+    if app is None:
+        raise ValueError("ApplicationService must be injected by the UI facade")
+    return app
 
 
 @dataclass(frozen=True)
@@ -237,26 +249,6 @@ def _clear_artifact_history() -> None:
     clear()
 
 
-def _user_links(
-    state: AppState,
-    user: User,
-    app: ApplicationService | None = None,
-) -> None:
-    """Show every per-user client artifact through the plugin contract."""
-    app = _application(app)
-    clear()
-    print(
-        f"\n  {CYAN}Конфиги и ссылки для {BOLD}{user.email}{NC}\n",
-    )
-    artifacts = _client_artifacts(state, user, app)
-    if not artifacts:
-        warn("Нет доступных клиентских конфигураций.")
-    for artifact in artifacts:
-        _render_inline_artifact(artifact, state, user, app)
-    prompt("Нажмите Enter")
-    _clear_artifact_history()
-
-
 def _show_subscription_links(
     state: AppState,
     user: User,
@@ -264,21 +256,28 @@ def _show_subscription_links(
 ) -> None:
     """Show canonical subscription endpoints separately from raw artifacts."""
     app = _application(app)
-    clear()
-    title(f"Подписка: {user.email}")
-    if not app.admin.unit_active("hydra-sub"):
-        warn(
-            "Сервер подписок не запущен. Включите его в меню «Сервер подписок», затем повторите попытку.",
-        )
-        prompt("Нажмите Enter")
-        return
-    cert_file, key_file = app.admin.subscription_certificate(state)
-    if not cert_file or not key_file:
-        warn(
-            "Сервер подписок не готов: HTTPS-сертификат отсутствует.",
-        )
-        prompt("Нажмите Enter")
-        return
+    while True:
+        clear()
+        title(f"Подписка: {user.email}")
+        unit_active = app.admin.unit_active("hydra-sub")
+        cert_file, key_file = app.admin.subscription_certificate(state)
+        if not unit_active or not cert_file or not key_file:
+            if not unit_active:
+                warn(
+                    "Сервер подписок не запущен. Включите его в меню «Сервер подписок», затем повторите попытку.",
+                )
+            else:
+                warn(
+                    "Сервер подписок не готов: HTTPS-сертификат отсутствует.",
+                )
+            if confirm("Открыть настройки сервера подписок сейчас?", default=True):
+                from hydra.ui._menus.users_subscription import menu_subscription_server
+
+                menu_subscription_server(state, app)
+                continue
+            prompt("Нажмите Enter")
+            return
+        break
     urls = get_subscription_urls(user, state)
     available, reason = get_user_access_status(user)
     panel(
@@ -312,7 +311,8 @@ def _show_subscription_links(
     print(
         f"\n  {DIM}Ссылка содержит секретный токен — передавайте её только владельцу.{NC}",
     )
-    prompt("Нажмите Enter")
+    prompt("Нажмите Enter (экран и история терминала будут очищены)")
+    _clear_artifact_history()
 
 
 def _user_configs(
@@ -332,5 +332,207 @@ def _user_configs(
     for artifact in artifacts:
         _render_inline_artifact(artifact, state, user, app)
     print()
-    prompt("Нажмите Enter")
+    prompt("Нажмите Enter (экран и история терминала будут очищены)")
     _clear_artifact_history()
+
+
+def _timestamp(value: str) -> str:
+    """Render a stored ISO timestamp compactly, leaving junk untouched."""
+    try:
+        return datetime.fromisoformat(value).strftime("%d.%m %H:%M")
+    except (TypeError, ValueError):
+        return value[:16] if value else "—"
+
+
+def _sorted_hwid_devices(user: User) -> list[tuple[str, dict]]:
+    return sorted(
+        user_hwid_devices(user).items(),
+        key=lambda item: str(item[1].get("last_seen", "")),
+        reverse=True,
+    )
+
+
+def device_lines(state: AppState, user: User) -> list[str]:
+    """Build the HWID device report shown in the user's device screen."""
+    del state
+    limit = int(getattr(user, "device_limit", 0) or 0)
+    entries = _sorted_hwid_devices(user)
+    lines = [
+        f"  {DIM}Лимит HWID:{NC} "
+        + (
+            f"{BOLD}{len(entries)} / {limit}{NC} устр. (по подписке)"
+            if limit
+            else f"{BOLD}выключен{NC} (привязано: {len(entries)})"
+        ),
+    ]
+    if limit:
+        lines.append(
+            f"  {DIM}Клиенты без заголовка X-HWID при обновлении подписки отклоняются.{NC}",
+        )
+    lines.extend(["", f"{BOLD}{WHITE}Привязанные устройства:{NC}"])
+    if not entries:
+        lines.append(f"  {DIM}HWID-устройств пока нет{NC}")
+    name_width = min(34, max(16, PANEL_W - 36))
+    meta_budget = max(24, PANEL_W - 26)
+    for index, (device_id, record) in enumerate(entries, 1):
+        name = device_title(record)
+        if len(name) > name_width:
+            name = name[: name_width - 1] + "…"
+        lines.append(
+            f"  {DIM}{index:>2}.{NC} {BOLD}{name:<{name_width}}{NC}  "
+            f"{CYAN}{device_id[:12]}{NC}  {_timestamp(str(record.get('last_seen', '')))}",
+        )
+        client = str(record.get("user_agent", "")).strip()
+        src = source_label(str(record.get("source", "")), client)
+        addr = address_label(str(record.get("address", "")))
+        first = _timestamp(str(record.get("first_seen", "")))
+        parts = [src]
+        if client and client != name:
+            parts.append(client[:14])
+        parts.append(addr)
+        meta_line = " · ".join(parts)
+        if len(meta_line) > meta_budget and len(parts) == 3:
+            meta_line = f"{src} · {addr}"
+        if len(meta_line) > meta_budget:
+            meta_line = meta_line[: meta_budget - 1] + "…"
+        lines.append(f"      {DIM}{meta_line} · с {first}{NC}")
+    return lines
+
+
+def _reload_user_state(
+    state: AppState,
+    user: User,
+    app: ApplicationService,
+) -> tuple[AppState, User]:
+    try:
+        loaded = app.admin.load_state()
+    except Exception:
+        loaded = None
+    if isinstance(loaded, AppState):
+        refreshed = find_user(loaded, user.email)
+        return loaded, refreshed if refreshed is not None else user
+    return state, user
+
+
+def _change_limit(
+    state: AppState,
+    user: User,
+    app: ApplicationService,
+) -> None:
+    raw_limit = prompt(
+        "Лимит HWID-устройств по подписке (0 = выключить)",
+        default=str(user.device_limit),
+    )
+    try:
+        limit = int(raw_limit)
+        if limit < 0:
+            raise ValueError
+    except ValueError:
+        error("Лимит должен быть целым неотрицательным числом.")
+        prompt("Нажмите Enter")
+        return
+    try:
+        state, user = _reload_user_state(state, user, app)
+        app.set_user_device_limit(state, user.email, limit, reset=False)
+        user.device_limit = limit
+        success(
+            "Лимит HWID-устройств: "
+            + (str(limit) if limit else "выключен (без лимита)"),
+        )
+    except Exception as exc:
+        error(f"Не удалось обновить лимит устройств: {exc}")
+    prompt("Нажмите Enter")
+
+
+def _remove_one_device(
+    state: AppState,
+    user: User,
+    app: ApplicationService,
+) -> None:
+    entries = _sorted_hwid_devices(user)
+    if not entries:
+        warn("У пользователя нет привязанных HWID-устройств.")
+        prompt("Нажмите Enter")
+        return
+    raw_index = prompt(
+        f"Номер устройства для удаления (1-{len(entries)})",
+    ).strip()
+    if not raw_index:
+        return
+    try:
+        index = int(raw_index)
+        if not 1 <= index <= len(entries):
+            raise ValueError
+    except ValueError:
+        error("Введите корректный номер устройства из списка.")
+        prompt("Нажмите Enter")
+        return
+    device_id, record = entries[index - 1]
+    label = f"{device_title(record)} [{device_id[:12]}]"
+    if not confirm(f"Удалить устройство {label}?", default=False):
+        return
+    try:
+        state, user = _reload_user_state(state, user, app)
+        app.remove_user_device(state, user.email, device_id)
+        user.devices.pop(device_id, None)
+        success(f"Устройство {device_id[:12]} отвязано; слот освобождён.")
+    except Exception as exc:
+        error(f"Не удалось удалить устройство: {exc}")
+    prompt("Нажмите Enter")
+
+
+def _reset_devices(
+    state: AppState,
+    user: User,
+    app: ApplicationService,
+) -> None:
+    if not confirm("Отвязать все HWID-устройства пользователя?", default=False):
+        return
+    try:
+        state, user = _reload_user_state(state, user, app)
+        app.set_user_device_limit(
+            state,
+            user.email,
+            user.device_limit,
+            reset=True,
+        )
+        user.devices.clear()
+        success("Все привязки HWID сброшены; слоты свободны.")
+    except Exception as exc:
+        error(f"Не удалось сбросить привязки устройств: {exc}")
+    prompt("Нажмите Enter")
+
+
+def open_device_menu(
+    state: AppState,
+    user: User,
+    app: ApplicationService,
+) -> None:
+    """Show bound HWID devices and let the operator manage limits and slots."""
+    while True:
+        state, user = _reload_user_state(state, user, app)
+
+        clear()
+        panel(f"📱  HWID-УСТРОЙСТВА: {user.email}", device_lines(state, user))
+        print()
+        choice = menu(
+            [
+                ("1", "Изменить лимит HWID", "Сколько устройств могут получать подписку (0 = без лимита)"),
+                ("2", "Удалить устройство", "Освободить один слот по номеру"),
+                ("3", "Сбросить все привязки", "Отвязать все устройства пользователя"),
+                ("R", "🔄 Обновить", ""),
+                ("0", "↩ Назад", ""),
+            ],
+            f"УСТРОЙСТВА {user.email}",
+        )
+        if choice == "0":
+            return
+        if choice == "1":
+            _change_limit(state, user, app)
+        elif choice == "2":
+            _remove_one_device(state, user, app)
+        elif choice == "3":
+            _reset_devices(state, user, app)
+
+
+open_menu = open_device_menu

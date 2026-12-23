@@ -1,8 +1,7 @@
 """Transactional user lifecycle use-cases.
 
 This module owns the fan-out from one user mutation to all enabled transport
-plugins.  It intentionally receives infrastructure callbacks so the legacy
-``hydra.core.orchestrator`` module can remain a patchable compatibility facade.
+plugins via explicit dependency callbacks injected by OrchestrationService.
 """
 
 from __future__ import annotations
@@ -13,14 +12,14 @@ from typing import Callable, Iterable
 
 from hydra.core.apply_transaction import ApplyTransaction
 from hydra.core.hydrabox_keys import generate_hydrabox_jwe_key
-from hydra.core.state_validation import supports_personal_protocol_access
 from hydra.core.state_models import (
     AppState,
     User,
     add_user as append_user,
     find_user,
+    supports_personal_protocol_access,
 )
-from hydra.core.transaction_helpers import state_transaction
+from hydra.core.transaction_helpers import persisted_state_transaction
 from hydra.plugins.base import BasePlugin
 from hydra.plugins.invoker import PluginInvoker
 from hydra.services.configuration import restore_state_in_place
@@ -49,7 +48,7 @@ class UserLifecycleOperations:
                     user,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_add(plugin, user, state)
@@ -93,7 +92,7 @@ class UserLifecycleOperations:
                             old_user,
                             state,
                         ),
-                        priority=10 - index,
+                        priority=50 - index,
                     )
                     try:
                         self.invoker.user_remove(plugin, old_user, state)
@@ -110,7 +109,7 @@ class UserLifecycleOperations:
                             old_user,
                             user,
                         ),
-                        priority=10 - index,
+                        priority=50 - index,
                     )
                     try:
                         self.invoker.user_remove(plugin, old_user, state)
@@ -135,7 +134,7 @@ class UserLifecycleOperations:
                     transaction.add_rollback(
                         f"update {user.email} plugin {name}",
                         rollback,
-                        priority=10 - index,
+                        priority=50 - index,
                     )
                     try:
                         if user.blocked and not old_user.blocked:
@@ -168,7 +167,7 @@ class UserLifecycleOperations:
         transaction.add_rollback(
             f"user {user.email} plugin {plugin.meta.name}",
             lambda plugin=plugin, user=user: self.invoker.user_remove(plugin, user, state),
-            priority=10 - index,
+            priority=50 - index,
         )
 
     @staticmethod
@@ -198,7 +197,7 @@ class UserLifecycleOperations:
                     user,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_remove(plugin, user, state)
@@ -213,17 +212,18 @@ class UserLifecycleOperations:
         if not user:
             return
         snapshot = copy.deepcopy(state)
+        previous = copy.deepcopy(user)
         user.blocked = True
         transaction = self._new_transaction(state, snapshot)
         for index, plugin in self._enabled_transports(state):
             transaction.add_rollback(
-                f"block {user.email} plugin {plugin.meta.name}",
+                f"block {previous.email} plugin {plugin.meta.name}",
                 lambda plugin=plugin: self.invoker.user_add(
                     plugin,
-                    user,
+                    previous,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_block(plugin, user, state)
@@ -237,17 +237,18 @@ class UserLifecycleOperations:
         if not user:
             return
         snapshot = copy.deepcopy(state)
+        previous = copy.deepcopy(user)
         user.blocked = False
         transaction = self._new_transaction(state, snapshot)
         for index, plugin in self._enabled_transports(state):
             transaction.add_rollback(
-                f"unblock {user.email} plugin {plugin.meta.name}",
+                f"unblock {previous.email} plugin {plugin.meta.name}",
                 lambda plugin=plugin: self.invoker.user_block(
                     plugin,
-                    user,
+                    previous,
                     state,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_add(plugin, user, state)
@@ -287,7 +288,7 @@ class UserLifecycleOperations:
                     previous,
                     renamed,
                 ),
-                priority=10 - index,
+                priority=50 - index,
             )
             try:
                 self.invoker.user_remove(plugin, previous, state)
@@ -319,18 +320,29 @@ class UserLifecycleOperations:
         if was_enabled == enabled:
             return
         snapshot = copy.deepcopy(state)
+        previous = copy.deepcopy(user)
+        transaction = self._new_transaction(state, snapshot)
         if enabled:
             user.disabled_protocols.remove(name)
             if not user.blocked:
                 plugin = next(plugin for _, plugin in self._enabled_transports(state) if plugin.meta.name == name)
+                transaction.add_rollback(
+                    f"user_protocol {previous.email} plugin {plugin.meta.name}",
+                    lambda plugin=plugin: self.invoker.user_remove(
+                        plugin,
+                        previous,
+                        state,
+                    ),
+                    priority=50,
+                )
                 try:
                     self.invoker.user_add(plugin, user, state)
                 except Exception:
-                    self._restore_and_save(state, snapshot)
+                    transaction.rollback(self.log_rollback_error)
                     raise
         else:
             user.disabled_protocols.append(name)
-        self._commit(state, self._new_transaction(state, snapshot))
+        self._commit(state, transaction)
 
     def set_device_limit(
         self,
@@ -344,16 +356,51 @@ class UserLifecycleOperations:
         user = find_user(state, email)
         if not user:
             raise ValueError(f"User {email} not found")
-        if not isinstance(limit, int) or limit < 0:
+        if type(limit) is not int or limit < 0:
             raise ValueError("Device limit must be a non-negative integer")
 
+        snapshot = copy.deepcopy(state)
         user.device_limit = limit
         if reset:
             user.devices.clear()
             state.install.setdefault("_device_binding_resets", []).append(
                 user.uuid,
             )
-        self.save_state(state)
+        try:
+            self.save_state(state)
+        except Exception:
+            restore_state_in_place(state, snapshot)
+            raise
+
+    def remove_device(self, state: AppState, email: str, device_id: str) -> str:
+        """Remove one registered HWID device by full ID or unique prefix."""
+        user = find_user(state, email)
+        if not user:
+            raise ValueError(f"User {email} not found")
+        target = str(device_id or "").strip()
+        if not target:
+            raise ValueError("Device ID is required")
+        if target in user.devices:
+            matched_id = target
+        else:
+            matches = [known for known in user.devices if known.startswith(target)]
+            if not matches:
+                raise ValueError(f"Device {target} not found for {email}")
+            if len(matches) > 1:
+                raise ValueError(f"Device prefix {target} matches multiple devices")
+            matched_id = matches[0]
+
+        snapshot = copy.deepcopy(state)
+        user.devices.pop(matched_id, None)
+        state.install.setdefault("_device_binding_removals", {}).setdefault(
+            user.uuid, []
+        ).append(matched_id)
+        try:
+            self.save_state(state)
+        except Exception:
+            restore_state_in_place(state, snapshot)
+            raise
+        return matched_id
 
     def rotate_hydrabox_key(self, state: AppState, email: str) -> None:
         """Atomically replace the private key, invalidating every old link."""
@@ -383,9 +430,10 @@ class UserLifecycleOperations:
         state: AppState,
         snapshot: AppState,
     ) -> ApplyTransaction:
-        return state_transaction(
-            lambda: self._restore_and_save(state, snapshot),
-            lambda: self._reapply_restored_state(state),
+        return persisted_state_transaction(
+            lambda: (restore_state_in_place(state, snapshot), self.save_state(state), None)[2],
+            lambda: self.apply_config(state),
+            self.last_apply_error,
         )
 
     def _commit(self, state: AppState, transaction: ApplyTransaction) -> None:
@@ -399,15 +447,6 @@ class UserLifecycleOperations:
             transaction.rollback(self.log_rollback_error)
             raise RuntimeError("Configuration apply failed; user change was rolled back")
         transaction.commit()
-
-    def _restore_and_save(self, state: AppState, snapshot: AppState) -> None:
-        restore_state_in_place(state, snapshot)
-        self.save_state(state)
-
-    def _reapply_restored_state(self, state: AppState) -> None:
-        if not self.apply_config(state):
-            detail = self.last_apply_error() or "restored configuration apply failed"
-            raise RuntimeError(detail)
 
     def _restore_plugin_identity(
         self,

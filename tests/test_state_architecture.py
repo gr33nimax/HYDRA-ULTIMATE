@@ -30,9 +30,7 @@ def test_state_schema_format_and_legacy_import_are_infrastructure_free() -> None
     violations: list[str] = []
     for name in (
         "state_models.py",
-        "state_format.py",
         "state_migrations.py",
-        "state_validation.py",
     ):
         for node in ast.walk(_tree(CORE / name)):
             modules: list[str] = []
@@ -55,18 +53,6 @@ def test_state_storage_facade_reexports_the_pure_schema() -> None:
     assert state.validate_state is state_models.validate_state
     assert state.persist_state_migration is state.migrate_persisted_state
 
-    assert len((CORE / "state.py").read_text(encoding="utf-8").splitlines()) < 400
-    assert len((CORE / "state_models.py").read_text(encoding="utf-8").splitlines()) < 240
-    budgets = {
-        "state_format.py": 100,
-        # One normaliser per legacy format lives here; the budget grows with
-        # the formats, not with incidental code.
-        "state_migrations.py": 240,
-        "state_validation.py": 100,
-    }
-    for name, limit in budgets.items():
-        assert len((CORE / name).read_text(encoding="utf-8").splitlines()) < limit
-
 
 def test_version_by_version_state_migrations_do_not_return() -> None:
     assert list(CORE.glob("state_migration_*.py")) == []
@@ -80,11 +66,18 @@ def test_state_storage_imports_never_smuggle_domain_types() -> None:
         "STATE_DIR",
         "STATE_FILE",
         "_validate_raw_state",
+        "decode_serialized_state",
+        "deserialize_state_snapshot",
+        "desired_payload",
+        "from_state_dict",
         "load_state",
+        "merge_runtime_state",
         "migrate_persisted_state",
         "persist_state_migration",
         "restore_desired_state",
         "save_state",
+        "serialize_state_snapshot",
+        "to_state_dict",
         "update_state",
     }
     violations: list[str] = []

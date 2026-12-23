@@ -1,32 +1,66 @@
-"""Compatibility facade for decomposed diagnostic UI layers."""
+"""Public entrypoints and exports for diagnostic UI modules."""
 from __future__ import annotations
 
 from hydra.services.application import ApplicationService
-from hydra.services.diagnostic_compatibility import (
-    compatibility_dependency,
-    operations_from_application,
-)
+from hydra.services.diagnostic_compatibility import operations_from_application
 from hydra.services.diagnostics import diagnostic_scope
-from hydra.ui import tui as _tui
-from hydra.ui._diagnostics import collectors as _collectors
-from hydra.ui._diagnostics import render as _render
-from hydra.ui._diagnostics import report as _report
-
-DEFAULT_TIMEOUT = _collectors.DEFAULT_TIMEOUT
-_thread_local = _collectors._thread_local
-original_getaddrinfo = _collectors.original_getaddrinfo
-
-DPI_BLOCKED_SITES = _collectors.DPI_BLOCKED_SITES
-GEO_BLOCKED_SITES = _collectors.GEO_BLOCKED_SITES
-GEOBLOCK_INSPECT_DOMAINS = _collectors.GEOBLOCK_INSPECT_DOMAINS
-RKN_STUB_IPS = _collectors.RKN_STUB_IPS
-
-for _name in (
-    "clear", "title", "info", "success", "warn", "error", "menu", "prompt",
-    "panel", "kv", "confirm", "_bytes_auto", "_bar", "_ok", "GREEN", "CYAN",
-    "YELLOW", "RED", "BOLD", "DIM", "WHITE", "NC", "PANEL_W",
-):
-    globals()[_name] = getattr(_tui, _name)
+from hydra.ui._diagnostics.censorship_checks import (
+    CDN_16K_TARGETS,
+    DPI_DOMAINS,
+    FOREIGN_DOMAINS,
+    RKN_STUB_IPS,
+    TELEGRAM_DCS,
+    check_dns_integrity,
+    check_telegram_dcs,
+    classify_dpi_probe,
+    collect_censorship_report,
+    test_censorcheck as _test_censorcheck,
+)
+from hydra.ui._diagnostics.censorship_radar import (
+    CANDIDATE_SNIS,
+    check_sni_candidate,
+    extract_reality_targets,
+    run_tspu_radar,
+    test_tspu_and_sni as _test_tspu_and_sni,
+)
+from hydra.ui._diagnostics.network_checks import (
+    check_service,
+    get_ip_address,
+    probe_http,
+    query_geoip_source,
+    test_ip_region as _test_ip_region,
+)
+from hydra.ui._diagnostics.network_region_data import (
+    GEOIP_SOURCES,
+    SERVICE_PROBES,
+    collect_region_data,
+)
+from hydra.ui._diagnostics.performance_checks import (
+    DEFAULT_RU_NODES,
+    GLOBAL_CDN_NODES,
+    collect_vps_benchmark,
+    fetch_ru_iperf_nodes,
+    parse_itdog_list_yml,
+    run_global_cdn_suite,
+    run_ru_iperf_suite,
+    test_network_speed as _test_network_speed,
+    test_vps_resources as _test_vps_resources,
+)
+from hydra.ui._diagnostics.render import menu_diagnostics as _menu_diagnostics
+from hydra.ui._diagnostics.system_checks import (
+    DEFAULT_TIMEOUT,
+    _command_argv,
+    _thread_local,
+    check_system_ipv6,
+    ensure_packages as _ensure_packages,
+    filtered_getaddrinfo,
+    format_row,
+    original_getaddrinfo,
+    pad_vis,
+    run_direct_cmd as _run_direct_cmd,
+    run_function_with_spinner,
+    run_with_spinner as _run_with_spinner,
+)
 
 
 def _application(app: ApplicationService | None = None) -> ApplicationService:
@@ -35,234 +69,104 @@ def _application(app: ApplicationService | None = None) -> ApplicationService:
     return app
 
 
-_COLLECTOR_NAMES = (
-    "filtered_getaddrinfo",
-    "check_system_ipv6",
-    "ensure_packages",
+def ensure_packages(pkgs: list[str], app: ApplicationService | None = None) -> bool:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        return _ensure_packages(pkgs, application)
+
+
+def run_with_spinner(title_text, cmd, app: ApplicationService | None = None, **kwargs):
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        return _run_with_spinner(title_text, cmd, application, **kwargs)
+
+
+def run_direct_cmd(title_text, cmd, app: ApplicationService | None = None) -> None:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        _run_direct_cmd(title_text, cmd, application)
+
+
+def test_ip_region(app: ApplicationService | None = None) -> None:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        _test_ip_region(application)
+
+
+def test_censorcheck(app: ApplicationService | None = None, *, ip_version: int = 4) -> None:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        _test_censorcheck(application, ip_version=ip_version)
+
+
+def test_tspu_and_sni(app: ApplicationService | None = None) -> None:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        _test_tspu_and_sni(application)
+
+
+def test_network_speed(app: ApplicationService | None = None) -> None:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        _test_network_speed(application)
+
+
+def test_vps_resources(app: ApplicationService | None = None) -> None:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        _test_vps_resources(application)
+
+
+def menu_diagnostics(state, app: ApplicationService | None = None) -> None:
+    application = _application(app)
+    with diagnostic_scope(operations_from_application(application)):
+        _menu_diagnostics(state, application)
+
+
+__all__ = [
+    "CANDIDATE_SNIS",
+    "CDN_16K_TARGETS",
+    "DEFAULT_RU_NODES",
+    "DEFAULT_TIMEOUT",
+    "DPI_DOMAINS",
+    "FOREIGN_DOMAINS",
+    "GEOIP_SOURCES",
+    "GLOBAL_CDN_NODES",
+    "RKN_STUB_IPS",
+    "SERVICE_PROBES",
+    "TELEGRAM_DCS",
     "_command_argv",
-    "run_with_spinner",
-    "run_function_with_spinner",
-    "run_streaming_cmd",
-    "run_direct_cmd",
-    "make_http_request",
-    "get_ip_address",
-    "query_primary_geoip",
-    "check_custom_service",
-    "check_domain_censor",
-    "run_censorcheck_python",
-    "classify_censor_status",
-    "test_ip_region",
-    "is_port_listening",
-    "get_reality_sni",
-    "run_tspu_radar",
-    "test_censorcheck",
-    "test_iperf3_ru",
-    "test_cpu_sysbench",
-    "run_parallel_pings",
-    "run_http_speed",
-    "test_bench_speedtest",
-)
-_COLLECTOR_IMPLS = {
-    name: getattr(_collectors, name)
-    for name in _COLLECTOR_NAMES
-}
-_APP_COLLECTORS = {
+    "_thread_local",
+    "check_dns_integrity",
+    "check_service",
+    "check_sni_candidate",
+    "check_system_ipv6",
+    "check_telegram_dcs",
+    "classify_dpi_probe",
+    "collect_censorship_report",
+    "collect_region_data",
+    "collect_vps_benchmark",
     "ensure_packages",
-    "run_with_spinner",
-    "run_streaming_cmd",
+    "extract_reality_targets",
+    "fetch_ru_iperf_nodes",
+    "filtered_getaddrinfo",
+    "format_row",
+    "get_ip_address",
+    "menu_diagnostics",
+    "original_getaddrinfo",
+    "pad_vis",
+    "parse_itdog_list_yml",
+    "probe_http",
+    "query_geoip_source",
     "run_direct_cmd",
-    "test_iperf3_ru",
-    "test_cpu_sysbench",
-    "run_parallel_pings",
-    "test_bench_speedtest",
-}
-
-
-def _bind_collectors() -> None:
-    facade = globals()
-    for name in _COLLECTOR_NAMES:
-        setattr(_collectors, name, facade[name])
-    for name in (
-        "DEFAULT_TIMEOUT", "original_getaddrinfo", "clear", "title", "info",
-        "success", "warn", "error", "menu", "prompt", "panel", "kv",
-        "confirm", "_bytes_auto", "_bar", "_ok", "GREEN", "CYAN", "YELLOW",
-        "RED", "BOLD", "DIM", "WHITE", "NC", "PANEL_W",
-        "DPI_BLOCKED_SITES", "GEO_BLOCKED_SITES",
-        "GEOBLOCK_INSPECT_DOMAINS", "RKN_STUB_IPS",
-    ):
-        setattr(_collectors, name, facade[name])
-
-
-def _call_collector(
-    name: str,
-    *args,
-    app: ApplicationService | None = None,
-    **kwargs,
-):
-    _bind_collectors()
-    implementation = _COLLECTOR_IMPLS[name]
-    if name in _APP_COLLECTORS:
-        application = _application(app)
-        with diagnostic_scope(operations_from_application(application)):
-            return implementation(*args, application, **kwargs)
-    return implementation(*args, **kwargs)
-
-
-def filtered_getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
-    return _call_collector(
-        "filtered_getaddrinfo", host, port, family, type, proto, flags,
-    )
-
-
-def check_system_ipv6() -> bool:
-    return _call_collector("check_system_ipv6")
-
-
-def ensure_packages(
-    pkgs: list[str],
-    app: ApplicationService | None = None,
-) -> bool:
-    return _call_collector("ensure_packages", pkgs, app=app)
-
-
-def _command_argv(cmd):
-    return _call_collector("_command_argv", cmd)
-
-
-def run_with_spinner(title_text, cmd, app: ApplicationService | None = None):
-    return _call_collector("run_with_spinner", title_text, cmd, app=app)
-
-
-def run_function_with_spinner(title_text, func, *args, **kwargs):
-    return _call_collector(
-        "run_function_with_spinner", title_text, func, *args, **kwargs,
-    )
-
-
-def run_streaming_cmd(title_text, cmd, app: ApplicationService | None = None):
-    return _call_collector("run_streaming_cmd", title_text, cmd, app=app)
-
-
-def run_direct_cmd(title_text, cmd, app: ApplicationService | None = None):
-    return _call_collector("run_direct_cmd", title_text, cmd, app=app)
-
-
-def make_http_request(*args, **kwargs):
-    return _call_collector("make_http_request", *args, **kwargs)
-
-
-def get_ip_address(version: int = 4) -> str:
-    return _call_collector("get_ip_address", version)
-
-
-def query_primary_geoip(ip: str, service: str) -> str:
-    return _call_collector("query_primary_geoip", ip, service)
-
-
-def check_custom_service(*args, **kwargs):
-    return _call_collector("check_custom_service", *args, **kwargs)
-
-
-def check_domain_censor(*args, **kwargs):
-    return _call_collector("check_domain_censor", *args, **kwargs)
-
-
-def run_censorcheck_python(mode: str) -> dict:
-    return _call_collector("run_censorcheck_python", mode)
-
-
-def classify_censor_status(*args, **kwargs):
-    return _call_collector("classify_censor_status", *args, **kwargs)
-
-
-def test_ip_region():
-    return _call_collector("test_ip_region")
-
-
-def is_port_listening(port: int) -> bool:
-    return _call_collector("is_port_listening", port)
-
-
-def get_reality_sni() -> str:
-    return _call_collector("get_reality_sni")
-
-
-def run_tspu_radar(*args, **kwargs):
-    return _call_collector("run_tspu_radar", *args, **kwargs)
-
-
-def test_censorcheck(mode: str):
-    return _call_collector("test_censorcheck", mode)
-
-
-def test_iperf3_ru(app: ApplicationService | None = None):
-    return _call_collector("test_iperf3_ru", app=app)
-
-
-def test_cpu_sysbench(app: ApplicationService | None = None):
-    return _call_collector("test_cpu_sysbench", app=app)
-
-
-def run_parallel_pings(nodes, app: ApplicationService | None = None):
-    return _call_collector("run_parallel_pings", nodes, app=app)
-
-
-def run_http_speed(url):
-    return _call_collector("run_http_speed", url)
-
-
-def test_bench_speedtest(app: ApplicationService | None = None):
-    return _call_collector("test_bench_speedtest", app=app)
-
-
-def run_diagnostics_report(
-    app: ApplicationService | None = None,
-) -> str:
-    application = _application(app)
-    with diagnostic_scope(operations_from_application(application)):
-        return _report.run_diagnostics_report(application)
-
-
-_RENDER_IMPLS = {
-    "show_live_report": _render.show_live_report,
-    "menu_diagnostics": _render.menu_diagnostics,
-}
-
-
-def _bind_render() -> None:
-    facade = globals()
-    for name in (
-        "clear", "title", "error", "kv", "menu", "panel", "prompt",
-        "run_function_with_spinner", "run_diagnostics_report",
-        "test_bench_speedtest", "test_censorcheck", "test_cpu_sysbench",
-        "test_ip_region", "test_iperf3_ru", "test_generate_report",
-    ):
-        setattr(_render, name, facade[name])
-
-
-def show_live_report(app: ApplicationService | None = None):
-    _bind_render()
-    application = _application(app)
-    with diagnostic_scope(operations_from_application(application)):
-        return _RENDER_IMPLS["show_live_report"](application)
-
-
-test_generate_report = show_live_report
-
-
-def menu_diagnostics(
-    state,
-    app: ApplicationService | None = None,
-):
-    _bind_render()
-    application = _application(app)
-    with diagnostic_scope(operations_from_application(application)):
-        return _RENDER_IMPLS["menu_diagnostics"](state, application)
-
-
-def __getattr__(name: str):
-    """Resolve historical monkeypatch modules from the infrastructure adapter."""
-
-    if name in {"os", "shutil", "socket", "subprocess", "time", "urllib"}:
-        return compatibility_dependency(name)
-    raise AttributeError(name)
+    "run_function_with_spinner",
+    "run_global_cdn_suite",
+    "run_ru_iperf_suite",
+    "run_tspu_radar",
+    "run_with_spinner",
+    "test_censorcheck",
+    "test_ip_region",
+    "test_network_speed",
+    "test_tspu_and_sni",
+    "test_vps_resources",
+]

@@ -107,7 +107,6 @@ def test_get_protocol_creates():
 
 def test_save_and_load():
     """Сохранение и загрузка состояния."""
-    import os
 
     state = AppState()
     user = User(email="test@example.com", uuid="test-uuid", traffic_limit_gb=25)
@@ -200,6 +199,34 @@ def test_stale_save_cannot_restore_a_reset_traffic_quota(tmp_path):
         user = load_state().users[0]
         assert user.traffic_used_bytes == 0
         assert user.credentials["anytls"]["traffic_used_bytes"] == 0
+    finally:
+        state_mod.STATE_FILE, state_mod.STATE_DIR = original_file, original_dir
+
+
+def test_post_reset_traffic_increments_are_preserved_across_saves(tmp_path):
+    import hydra.core.state as state_mod
+
+    original_file, original_dir = state_mod.STATE_FILE, state_mod.STATE_DIR
+    try:
+        state_mod.STATE_FILE = tmp_path / "state.json"
+        state_mod.STATE_DIR = tmp_path
+        initial = AppState(users=[User(
+            email="u@example.com",
+            uuid="u1",
+            traffic_used_bytes=500,
+            credentials={"anytls": {"traffic_used_bytes": 500}},
+        )])
+        save_state(initial)
+        update_state(lambda current: reset_user_traffic(current, "u@example.com"))
+
+        loaded = load_state()
+        loaded.users[0].traffic_used_bytes = 900
+        loaded.users[0].credentials["anytls"]["traffic_used_bytes"] = 900
+        save_state(loaded)
+
+        persisted = load_state().users[0]
+        assert persisted.traffic_used_bytes == 900
+        assert persisted.credentials["anytls"]["traffic_used_bytes"] == 900
     finally:
         state_mod.STATE_FILE, state_mod.STATE_DIR = original_file, original_dir
 

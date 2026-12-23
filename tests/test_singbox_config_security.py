@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from hydra.core.singbox_config_security import redacted_debug_config
+from hydra.core.singbox_config import redacted_debug_config
 
 
 def test_call_secrets_are_removed_from_singbox_debug_config() -> None:

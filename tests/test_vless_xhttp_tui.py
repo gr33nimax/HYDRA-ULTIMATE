@@ -6,7 +6,7 @@ from unittest.mock import ANY, MagicMock, patch
 from hydra.core.state_models import AppState, PluginState
 from hydra.plugins.base import PluginStatus
 from hydra.plugins.vless_xhttp import presets
-from hydra.ui._menus import extended_protocol_vless, vless_xhttp_profiles
+from hydra.ui._menus import extended_protocols, vless_xhttp_settings
 from hydra.ui._menus.plugin_dispatch import SPECIAL_PLUGIN_MENUS
 
 
@@ -64,15 +64,15 @@ def test_vless_uses_a_specialised_anytls_style_menu():
         captured["title"] = title
         return "0"
 
-    with patch.object(extended_protocol_vless, "clear"), patch.object(
-        extended_protocol_vless,
+    with patch.object(extended_protocols, "clear"), patch.object(
+        extended_protocols,
         "protocol_status_panel",
     ) as status_panel, patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "menu",
         side_effect=choose,
     ):
-        extended_protocol_vless._menu_vless(state, _plugin(), app)
+        extended_protocols._menu_vless(state, _plugin(), app)
 
     assert "vless" in SPECIAL_PLUGIN_MENUS
     labels = [row[1] for row in captured["options"]]
@@ -101,21 +101,21 @@ def test_vless_profile_menu_applies_a_named_profile_directly():
     app = _app(state)
 
     with patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "clear",
     ), patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "panel",
     ) as profile_panel, patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "menu",
         side_effect=["2", "0"],
     ), patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "prompt",
         return_value="",
     ):
-        vless_xhttp_profiles.open_menu(state, app)
+        vless_xhttp_settings.open_profiles_menu(state, app)
 
     profile_panel.assert_called()
     app.plugin_command.assert_called_once_with(
@@ -133,24 +133,24 @@ def test_vless_profile_menu_reports_transaction_failure():
     app.apply_error.return_value = "применение откатилось"
 
     with patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "clear",
     ), patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "panel",
     ), patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "menu",
         side_effect=["2", "0"],
     ), patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "prompt",
         return_value="",
     ), patch.object(
-        vless_xhttp_profiles,
+        vless_xhttp_settings,
         "error",
     ) as report_error:
-        vless_xhttp_profiles.open_menu(state, app)
+        vless_xhttp_settings.open_profiles_menu(state, app)
 
     report_error.assert_called_once_with("применение откатилось")
 
@@ -160,20 +160,20 @@ def test_vless_specialised_menu_opens_profiles_directly():
     app = _app(state)
 
     with patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "clear",
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "protocol_status_panel",
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "menu",
         side_effect=["3", "0"],
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "open_profiles_menu",
     ) as open_profiles:
-        extended_protocol_vless._menu_vless(state, _plugin(), app)
+        extended_protocols._menu_vless(state, _plugin(), app)
 
     open_profiles.assert_called_once_with(state, app)
 
@@ -184,20 +184,20 @@ def test_vless_specialised_menu_keeps_advanced_settings_available():
     plugin = _plugin()
 
     with patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "clear",
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "protocol_status_panel",
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "menu",
         side_effect=["4", "0"],
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "open_settings_menu",
     ) as open_settings:
-        extended_protocol_vless._menu_vless(state, plugin, app)
+        extended_protocols._menu_vless(state, plugin, app)
 
     open_settings.assert_called_once_with(state, plugin, app)
 
@@ -208,27 +208,27 @@ def test_vless_reinstall_failure_is_reported_without_leaving_the_tui():
     app.protocols.reinstall.side_effect = ValueError("public IP is unknown")
 
     with patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "clear",
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "protocol_status_panel",
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "menu",
         side_effect=["8", "0"],
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "confirm",
         return_value=True,
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "prompt",
     ), patch.object(
-        extended_protocol_vless,
+        extended_protocols,
         "error",
     ) as report_error:
-        extended_protocol_vless._menu_vless(state, _plugin(), app)
+        extended_protocols._menu_vless(state, _plugin(), app)
 
     report_error.assert_called_once_with(
         "Ошибка переустановки VLESS: public IP is unknown",

@@ -8,8 +8,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from hydra.services.headless_creator_infrastructure import extract_vk_join_link
-from hydra.services.headless_creator_release import extract_call_hash
+from hydra.services.headless_creator_infrastructure import (
+    extract_call_hash,
+    extract_vk_join_link,
+)
 
 
 @dataclass

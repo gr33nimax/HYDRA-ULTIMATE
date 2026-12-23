@@ -94,7 +94,7 @@ def test_collector_has_no_text_tail_or_kernel_normalizer():
     outside the evidence allowlist, so wiring it up would silently disable
     enforcement instead of failing loudly.
     """
-    from hydra.plugins.antidpi import agent, adapters
+    from hydra.plugins.antidpi import agent, model as adapters
 
     assert not hasattr(agent, "TextTail")
     assert not hasattr(agent, "_attribute_udp_protocol")

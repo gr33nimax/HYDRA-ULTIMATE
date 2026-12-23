@@ -9,7 +9,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from hydra.plugins.anytls.plugin import AnyTLSPlugin, DEFAULT_PADDING_SCHEME
+from hydra.plugins.anytls.plugin import AnyTLSPlugin
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, User, PluginState
 
@@ -258,8 +258,8 @@ def test_domain_conflict_check():
     # Пытаемся включить anytls с тем же доменом conflict.com
     state.protocols["anytls"].config["domain"] = "conflict.com"
     
-    with patch("hydra.core.sni_router.rebuild") as mock_rebuild, \
-         patch("hydra.utils.firewall.open_tcp") as mock_open:
+    with patch("hydra.core.sni_router.rebuild"), \
+         patch("hydra.utils.firewall.open_tcp"):
         with pytest.raises(ValueError) as excinfo:
             p.on_enable(state)
         assert "уже используется NaiveProxy" in str(excinfo.value)
@@ -274,7 +274,7 @@ def test_on_enable_opens_firewall():
     with patch("hydra.core.sni_router.rebuild") as mock_rebuild, \
          patch("hydra.utils.firewall.open_tcp") as mock_open, \
          patch.object(p, "_resolve_certs", return_value=("/cert.pem", "/key.pem")), \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         p.on_enable(state)
         mock_open.assert_called_once_with(443, "anytls")
         mock_rebuild.assert_not_called()
@@ -286,7 +286,7 @@ def test_on_disable_defers_rebuild_to_orchestrator():
     state = _state()
     
     with patch("hydra.core.sni_router.rebuild") as mock_rebuild, \
-         patch("subprocess.run") as mock_run:
+         patch("subprocess.run"):
         p.on_disable(state)
         mock_rebuild.assert_not_called()
         # Lifecycle state belongs to PluginLifecycleOperations.
@@ -324,3 +324,30 @@ def test_status_does_not_treat_shared_singbox_as_anytls_install():
     assert status.installed is False
     assert status.enabled is False
     assert status.running is False
+
+
+def test_generate_singbox_client_profile_and_muxed_accounting():
+    p = AnyTLSPlugin()
+    state = _state()
+    user = _user("a@x.com", uuid="uuid-a")
+    assert p.generate_singbox_client_profile(user, state, "desktop") == p.generate_client_config(user, state)
+
+    with patch("hydra.utils.firewall.close_tcp") as mock_close:
+        p.on_disable(state)
+    mock_close.assert_called_once_with(443, "anytls")
+
+    ss_output = (
+        "0 0 10.0.0.1:443 198.51.100.1:50000\n"
+        "0 0 127.0.0.1:20444 198.51.100.2:50001\n"
+    )
+    with (
+        patch("shutil.which", return_value="/usr/bin/ss"),
+        patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ss_output)),
+    ):
+        clients = p.connected_clients(state)
+
+    assert len(clients) == 1
+    assert "198.51.100.2" in clients[0]["email"]
+    assert clients[0]["rx"] == 0
+    assert clients[0]["tx"] == 0
+

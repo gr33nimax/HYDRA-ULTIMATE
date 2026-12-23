@@ -60,7 +60,7 @@ def main() -> None:
     if _is_managed_node_install():
         from hydra.bootstrap import production_application
         from hydra.core.state import load_state
-        from hydra.ui._menus.node_emergency import run_node_emergency_menu
+        from hydra.ui._menus.managed_nodes import run_node_emergency_menu
 
         run_node_emergency_menu(load_state(), production_application())
         return
@@ -89,7 +89,7 @@ def main() -> None:
     try:
         main_menu(state, application)
     except KeyboardInterrupt:
-        print(f"\nДо свидания! 👋")
+        print("\nДо свидания! 👋")
         sys.exit(0)
     except Exception as e:
         print(f"\n[CRITICAL] Неожиданная ошибка: {e}", file=sys.stderr)

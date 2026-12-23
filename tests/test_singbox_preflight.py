@@ -195,3 +195,42 @@ def test_start_stops_when_managed_unit_cannot_be_installed(tmp_path):
         ["systemctl", "stop", "sing-box"],
         capture=False,
     )
+
+
+def test_preflight_allows_tcp_and_udp_on_same_port_for_trusttunnel_both():
+    config = {
+        "inbounds": [
+            {
+                "type": "trusttunnel",
+                "tag": "trusttunnel-in",
+                "listen": "127.0.0.1",
+                "listen_port": 20445,
+                "network": "tcp",
+                "tls": {"server_name": "tt.example.com"},
+            },
+            {
+                "type": "trusttunnel",
+                "tag": "trusttunnel-quic-in",
+                "listen": "127.0.0.1",
+                "listen_port": 20445,
+                "network": "udp",
+                "tls": {"server_name": "tt.example.com"},
+            },
+        ],
+    }
+    assert _preflight_conflicts(config) == []
+
+    duplicate_tcp = {
+        "inbounds": [
+            config["inbounds"][0],
+            {
+                "type": "trojan",
+                "tag": "trojan-in",
+                "listen": "127.0.0.1",
+                "listen_port": 20445,
+                "network": "tcp",
+            },
+        ],
+    }
+    assert any("порт 20445" in err for err in _preflight_conflicts(duplicate_tcp))
+

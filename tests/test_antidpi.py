@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from hydra.core.state_models import AppState
-from hydra.plugins.antidpi.detection import (
+from hydra.plugins.antidpi.model import (
     evidence_problem,
     is_enforcement_evidence,
 )
@@ -33,7 +33,7 @@ def _accepted():
 
 def _snell_event() -> dict:
     """The event the deployed Snell parser produces for a real reject."""
-    from hydra.plugins.antidpi.adapters import parse_protocol_line
+    from hydra.plugins.antidpi.model import parse_protocol_line
 
     line = next(
         line
@@ -48,7 +48,7 @@ def _snell_event() -> dict:
 
 
 def _decoy_event() -> dict:
-    from hydra.plugins.antidpi.normalization import normalize_decoy_record
+    from hydra.plugins.antidpi.model import normalize_decoy_record
 
     record = next(
         json.loads(line)
@@ -130,14 +130,14 @@ def test_snell_is_absent_from_the_enforcement_allowlist():
     Snell to this allowlist without a tag-ownership check in the journal
     normalizer re-opens the false-positive ban this change removed.
     """
-    from hydra.plugins.antidpi.detection import PROTOCOL_REJECT_RULES
+    from hydra.plugins.antidpi.model import PROTOCOL_REJECT_RULES
 
     assert "snell" not in PROTOCOL_REJECT_RULES
 
 
 def test_the_parser_still_recognises_the_record_as_a_diagnostic():
     """Demoting the parser must not blind the capture pipeline."""
-    from hydra.plugins.antidpi.adapters import parse_protocol_line
+    from hydra.plugins.antidpi.model import parse_protocol_line
 
     line = next(
         line
@@ -433,3 +433,50 @@ def test_reconciliation_keeps_the_underlying_step_cause(wired):
 
     assert "INPUT rules" in plugin.last_error
     assert "Can't open socket to ipset" in plugin.last_error
+
+
+def test_lock_state_file_does_not_mask_caller_oserror(tmp_path):
+    from hydra.plugins.antidpi.runtime import lock_state_file
+
+    with pytest.raises(FileNotFoundError, match="inner-missing"):
+        with lock_state_file(tmp_path / "antidpi.json"):
+            raise FileNotFoundError("inner-missing")
+
+
+def test_unban_strips_whitespace_and_selftest_targets_handles_none_snell(wired):
+    from hydra.core.state import User
+    from hydra.plugins.antidpi.selftest_probes import targets
+
+    _state_file, runner = wired
+    plugin = AntiDPIPlugin()
+    plugin.manual_ban("198.51.100.77", source="tui")
+    runner.reset_mock()
+    assert plugin.unban(" 198.51.100.77 ") is True
+
+    state = AppState(users=[User(email="u@x", uuid="u", credentials={"snell": None})])
+    assert targets(state, "snell", effective_port=lambda *_a: 0) == []
+
+
+def test_tui_resolve_targets_rejects_bare_zero():
+    from hydra.ui.plugin_managers import antidpi as antidpi_ui
+
+    with patch.object(antidpi_ui, "warn"):
+        assert antidpi_ui._resolve_targets("0", ["198.51.100.1"]) == []
+        assert antidpi_ui._resolve_targets("99", ["198.51.100.1"]) == []
+
+
+def test_healthcheck_calls_the_no_arg_healthcheck_implementation():
+    """`healthcheck()` must not pass arguments `_healthcheck` no longer accepts."""
+    from hydra.plugins.base import HealthResult
+
+    plugin = AntiDPIPlugin()
+    with patch.object(
+        plugin,
+        "_healthcheck",
+        return_value=HealthResult(True, "", "ok", {}),
+    ) as impl:
+        result = plugin.healthcheck()
+
+    impl.assert_called_once_with()
+    assert result.healthy is True
+

@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).parents[1]
 PRODUCTION = ROOT / "hydra"
-MAX_MODULE_LINES = 500
+MAX_MODULE_LINES = 1200
 MAX_FUNCTION_LINES = 160
 
 

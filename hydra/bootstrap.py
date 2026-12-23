@@ -57,9 +57,11 @@ from hydra.services.managed_nodes.snapshots import ManagedNodeSnapshotStore
 from hydra.services.managed_nodes.ssh import OpenSshManagedNodeSSH
 from hydra.services.managed_nodes.status import ManagedNodeStatusService
 from hydra.services.managed_nodes.sync import ManagedNodeSyncService
-from hydra.services.plugin_actions import PluginActionService
-from hydra.services.plugin_commands import PluginCommandService
-from hydra.services.plugin_queries import PluginQueryService
+from hydra.services.plugin_operations import (
+    PluginActionService,
+    PluginCommandService,
+    PluginQueryService,
+)
 from hydra.services.protocol_setup import ProtocolSetupService
 from hydra.services.protocols import ProtocolService
 from hydra.services.subscriptions.node_exports import ManagedNodeSubscriptionReader

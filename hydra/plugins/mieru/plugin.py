@@ -167,6 +167,7 @@ class MieruPlugin(BasePlugin):
         username = urllib.parse.quote(self._derive_username(user), safe="")
         password = urllib.parse.quote(self._derive_password(user.uuid), safe="")
         server_ip = state.network.server_ip or public_ip()
+        host = f"[{server_ip}]" if ":" in server_ip and not server_ip.startswith("[") else server_ip
         pattern = self._get_traffic_pattern(state)
         port = (
             str(DEFAULT_PORT_START)
@@ -175,7 +176,7 @@ class MieruPlugin(BasePlugin):
         )
 
         return (
-            f"mierus://{username}:{password}@{server_ip}"
+            f"mierus://{username}:{password}@{host}"
             f"?profile=default&port={port}&protocol={DEFAULT_PROTOCOL}"
             f"&multiplexing=MULTIPLEXING_HIGH"
             f"&traffic-pattern={urllib.parse.quote(pattern, safe='')}"
@@ -187,7 +188,6 @@ class MieruPlugin(BasePlugin):
 
     def _get_total_traffic(self) -> int:
         """Считает суммарный трафик на портах Mieru через iptables accounting."""
-        import subprocess
         total_bytes = 0
         for chain in ("INPUT", "OUTPUT"):
             r = HOST.run(
@@ -250,7 +250,6 @@ class MieruPlugin(BasePlugin):
     def connected_clients(self, state: PluginStateAccess | None = None) -> list[dict]:
         """Получает список подключённых клиентов через утилиту ss с группировкой по IP."""
         import shutil
-        import subprocess
         import time
         if not shutil.which("ss"):
             return []
@@ -322,7 +321,6 @@ class MieruPlugin(BasePlugin):
         open_range("tcp", DEFAULT_PORT_START, DEFAULT_PORT_END, "mieru")
         
         # Добавляем iptables правила для подсчёта трафика
-        import subprocess
         self._remove_iptables_rules()
         for p in range(DEFAULT_PORT_START, DEFAULT_PORT_END + 1):
             HOST.run([
@@ -344,7 +342,6 @@ class MieruPlugin(BasePlugin):
     # ═══════════════════════════════════════════════════════════════════
 
     def _remove_iptables_rules(self) -> None:
-        import subprocess
         for chain in ("INPUT", "OUTPUT"):
             r = HOST.run(["iptables", "-S", chain], capture_output=True, text=True)
             if r.returncode != 0:

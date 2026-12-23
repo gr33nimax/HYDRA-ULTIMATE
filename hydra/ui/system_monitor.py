@@ -4,9 +4,6 @@ from __future__ import annotations
 from typing import Callable
 
 from hydra.services.system_monitoring import SystemMonitoring
-from hydra.services.system_monitoring_compatibility import (
-    legacy_system_monitoring,
-)
 from hydra.ui.tui import (
     BOLD,
     CYAN,
@@ -22,41 +19,18 @@ from hydra.ui.tui import (
 )
 
 
-def read_proc_cpu(stat_path: object | None = None) -> tuple[float, float]:
-    """Compatibility wrapper for the host monitoring adapter."""
-
-    return legacy_system_monitoring().cpu_counters(stat_path)
-
-
-def read_proc_mem(
-    meminfo_path: object | None = None,
-) -> tuple[int, int, float]:
-    """Compatibility wrapper for the host monitoring adapter."""
-
-    return legacy_system_monitoring().memory_usage(meminfo_path)
-
-
-def read_proc_net(
-    route_path: object | None = None,
-    dev_path: object | None = None,
-) -> tuple[int, int]:
-    """Compatibility wrapper for the host monitoring adapter."""
-
-    return legacy_system_monitoring().network_counters(route_path, dev_path)
-
-
 def show_realtime(
     *,
     enter_pressed: Callable[[], bool],
     bytes_auto: Callable[[int], str],
-    monitoring: SystemMonitoring | None = None,
+    monitoring: SystemMonitoring,
     read_cpu: Callable[[], tuple[float, float]] | None = None,
     read_mem: Callable[[], tuple[int, int, float]] | None = None,
     read_net: Callable[[], tuple[int, int]] | None = None,
 ) -> None:
     """Render realtime host metrics until Enter is pressed."""
 
-    operations = monitoring or legacy_system_monitoring()
+    operations = monitoring
     cpu_reader = read_cpu or operations.cpu_counters
     memory_reader = read_mem or operations.memory_usage
     network_reader = read_net or operations.network_counters
@@ -64,11 +38,11 @@ def show_realtime(
     clear()
     print(f"\n  {BOLD}{CYAN}▸ Запуск живого мониторинга...{NC}")
     print(f"  {DIM}Нажмите [Enter] для возврата в меню.{NC}\n")
-    operations.sleep(0.5)
 
     previous_network = network_reader()
     previous_idle, previous_total = cpu_reader()
     previous_time = operations.now()
+    operations.sleep(0.5)
 
     while True:
         try:
@@ -113,7 +87,7 @@ def show_realtime(
 
             current_network = network_reader()
             current_time = operations.now()
-            elapsed = max(current_time - previous_time, 1.0)
+            elapsed = max(current_time - previous_time, 0.1)
             receive_speed = max(
                 0.0,
                 (current_network[0] - previous_network[0]) / elapsed,

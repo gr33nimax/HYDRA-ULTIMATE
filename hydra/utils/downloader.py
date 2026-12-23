@@ -478,5 +478,5 @@ def extract_tarball(archive: Path, dest: Path) -> Path:
                 raise ValueError(f"Unsafe path in archive: {member.name}") from exc
             if member.issym() or member.islnk() or member.isdev():
                 raise ValueError(f"Unsafe archive member: {member.name}")
-        tar.extractall(path=str(destination), members=members)
+        tar.extractall(path=str(destination), members=members, filter="data")
     return dest

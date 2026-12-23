@@ -312,18 +312,21 @@ class DNSCryptPlugin(BasePlugin):
                         "+time=3",
                         "+tries=1",
                         "+noall",
+                        "+comments",
                         "+stats",
                     ],
                     text=True,
                     timeout=5,
                 )
-                match = re.search(
-                    r"Query time:\s*(\d+)\s*msec",
-                    str(response.stdout or ""),
+                out = str(response.stdout or "")
+                match = re.search(r"Query time:\s*(\d+)\s*msec", out)
+                noerror = bool(re.search(r"status:\s*NOERROR\b", out))
+                latency = (
+                    int(match.group(1))
+                    if getattr(response, "returncode", 0) == 0 and noerror and match
+                    else None
                 )
-                results.append(
-                    (domain, int(match.group(1)) if match else None),
-                )
+                results.append((domain, latency))
             except Exception:
                 results.append((domain, None))
         return results
@@ -346,8 +349,8 @@ class DNSCryptPlugin(BasePlugin):
         return service.returncode == 0
 
     def uninstall(self) -> bool:
-        HOST.systemd("stop", "dnscrypt-proxy")
-        HOST.systemd("disable", "dnscrypt-proxy")
+        stopped = HOST.systemd("stop", "dnscrypt-proxy")
+        disabled = HOST.systemd("disable", "dnscrypt-proxy")
         removed = HOST.run(
             ["apt-get", "remove", "-y", "-qq", "dnscrypt-proxy"], timeout=60,
         )
@@ -355,7 +358,12 @@ class DNSCryptPlugin(BasePlugin):
             return False
         if DNSCRYPT_CONF.exists():
             DNSCRYPT_CONF.unlink(missing_ok=True)
-        return True
+        cache_dir = Path("/var/cache/dnscrypt-proxy")
+        if cache_dir.exists():
+            import shutil
+
+            shutil.rmtree(cache_dir, ignore_errors=True)
+        return stopped.returncode == 0 or disabled.returncode == 0 or not self._installed()
 
     def repair_installation(self, *, enabled: bool) -> bool:
         """Reinstall the package while retaining HYDRA and user settings."""
@@ -372,10 +380,10 @@ class DNSCryptPlugin(BasePlugin):
             HOST.atomic_write(DNSCRYPT_CONF, previous)
         else:
             self._write_default_config()
-        action = [
-            "systemctl", "enable" if enabled else "disable", "--now", "dnscrypt-proxy",
-        ]
-        return HOST.run(action).returncode == 0
+        if enabled:
+            HOST.run(["systemctl", "restart", "dnscrypt-proxy"])
+            return HOST.run(["systemctl", "enable", "--now", "dnscrypt-proxy"]).returncode == 0
+        return HOST.run(["systemctl", "disable", "--now", "dnscrypt-proxy"]).returncode == 0
 
     def snapshot(self, state: PluginStateAccess):
         runtime = HOST.systemd("is-active", "dnscrypt-proxy")
@@ -445,7 +453,12 @@ use_syslog = true
         installed = self._installed()
         running = False
         plugin_state = state.protocols.get(self.meta.name) if state else None
-        enabled = plugin_state.enabled if plugin_state else DNSCRYPT_CONF.exists()
+        if plugin_state is not None:
+            enabled = plugin_state.enabled
+        elif installed:
+            enabled = HOST.systemd("is-enabled", "dnscrypt-proxy").returncode == 0
+        else:
+            enabled = False
         if installed:
             r = HOST.systemd("is-active", "dnscrypt-proxy")
             running = r.returncode == 0

@@ -20,7 +20,7 @@ from hydra.services.subscriptions.hydrabox import generate_hydrabox_subscription
 from hydra.services.subscriptions.links import generate_base64_sub
 from hydra.services.subscriptions.node_exports import _profiles_for_bundle, _tag_link, node_profile_name_key
 from hydra.ui._menus.users_links import _artifact_name_key, _client_artifacts, _render_inline_artifact
-from hydra.ui._menus.users_names import edit_configuration_name
+from hydra.ui._menus.users import edit_configuration_name
 
 
 @pytest.fixture
@@ -103,9 +103,9 @@ def test_node_profiles_are_editable_with_stable_keys_and_node_scoped_menu(export
     artifacts = _client_artifacts(state, state.users[0], app)
     assert [_artifact_name_key(item) for item in artifacts] == [profile.name_key for profile in profiles]
     choices = []
-    monkeypatch.setattr("hydra.ui._menus.users_names.menu", lambda options, title: choices.extend(options) or "1")
-    monkeypatch.setattr("hydra.ui._menus.users_names.prompt", lambda *args, **kwargs: "🇬🇧 UK VPN")
-    monkeypatch.setattr("hydra.ui._menus.users_names.success", lambda *args: None)
+    monkeypatch.setattr("hydra.ui._menus.users.menu", lambda options, title: choices.extend(options) or "1")
+    monkeypatch.setattr("hydra.ui._menus.users.prompt", lambda *args, **kwargs: "🇬🇧 UK VPN")
+    monkeypatch.setattr("hydra.ui._menus.users.success", lambda *args: None)
     edit_configuration_name(state, state.users[0], app, global_scope=True, node_id="uk-1")
     assert len(choices) == 3
     assert state.configuration_names == {profiles[0].name_key: "🇬🇧 UK VPN"}
@@ -156,7 +156,7 @@ def test_protocol_name_editor_excludes_other_protocols_on_the_same_node(exported
     app = SimpleNamespace(protocols=protocols, nodes=SimpleNamespace(profiles_for_user=lambda user, state: (*awg, other)),
                           configuration_names=ConfigurationNameService(), admin=MagicMock())
     shown = []
-    monkeypatch.setattr("hydra.ui._menus.users_names.menu", lambda options, title: shown.extend(options) or "0")
+    monkeypatch.setattr("hydra.ui._menus.users.menu", lambda options, title: shown.extend(options) or "0")
     edit_configuration_name(state, state.users[0], app, global_scope=True, node_id="uk-1", protocol_name="amneziawg")
     assert len(shown) == 3
     assert "UK AnyTLS" not in str(shown)

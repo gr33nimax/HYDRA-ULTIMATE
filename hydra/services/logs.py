@@ -54,6 +54,8 @@ class LogOperations(Protocol):
         self,
         source_type: str,
         source: str,
+        *,
+        tail_lines: int = 15,
     ) -> LogStream: ...
 
 

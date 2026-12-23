@@ -9,9 +9,8 @@ from pathlib import Path
 import pytest
 
 from hydra.core import state as state_module
-from hydra.core.state_format import unpack_state_document
 from hydra.core.state_migrations import import_legacy_state
-from hydra.core.state_models import UnsupportedStateVersion
+from hydra.core.state_models import UnsupportedStateVersion, unpack_state_document
 
 
 def _runtime_payload(legacy: dict) -> dict:

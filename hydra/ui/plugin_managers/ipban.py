@@ -29,12 +29,13 @@ def _ipban_status_lines(
 
 def _ipban_options(
     installed: bool,
+    enabled: bool = True,
 ) -> list[tuple[str, str, str]]:
-    if not installed:
+    if not installed or not enabled:
         options = [
             (
                 "1",
-                "🔧 Установить ipset и правила",
+                "🔧 Установить ipset и правила" if not installed else "▶️  Включить ipban и правила",
                 "Необходим пакет ipset и iptables правила",
             ),
         ]
@@ -124,9 +125,8 @@ def _add_ipban(
         except Exception as exc:
             error(f"Не удалось разобрать '{token}': {exc}")
             continue
-        info("Разрешено в 1 CIDR...")
         if changed:
-            success(f"Заблокировано: {token} (desired) — 1 CIDR")
+            success(f"Заблокировано: {token}")
         else:
             error(f"Не удалось заблокировать: {token}")
     prompt("Нажмите Enter для продолжения")
@@ -308,6 +308,8 @@ def menu_ipban(state: AppState, app: ApplicationService) -> None:
     while True:
         clear()
         status = app.protocols.status("ipban")
+        proto = state.protocols.get("ipban")
+        enabled = bool(proto and proto.enabled)
         entries = app.plugin_query("ipban", "list_banned")
         cidrs_v4 = int(status.info.get("cidrs_v4", 0))
         cidrs_v6 = int(status.info.get("cidrs_v6", 0))
@@ -322,12 +324,12 @@ def menu_ipban(state: AppState, app: ApplicationService) -> None:
             ),
         )
         choice = menu(
-            _ipban_options(status.installed),
+            _ipban_options(status.installed, enabled),
             "УПРАВЛЕНИЕ IP-БАНАМИ",
         )
         if choice == "0":
             return
-        if not status.installed:
+        if not status.installed or not enabled:
             if choice == "1":
                 _install_ipban(state, app)
             continue

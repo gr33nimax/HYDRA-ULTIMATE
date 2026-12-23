@@ -93,9 +93,9 @@ def test_plugin_on_enable_disable():
 
 def test_status_all_returns_all_plugins():
     """status_all возвращает статусы всех зарегистрированных плагинов."""
-    from hydra.plugins.registry import status_all
-    with patch("hydra.plugins.registry._PLUGINS", [MockPlugin()]):
-        result = status_all()
+    from hydra.plugins.catalog import PluginCatalog
+
+    result = PluginCatalog([MockPlugin()]).status_all()
     assert isinstance(result, dict)
     assert "mock" in result
     assert result["mock"]["running"] is True
@@ -103,7 +103,7 @@ def test_status_all_returns_all_plugins():
 
 
 def test_status_all_separates_desired_state_from_runtime():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
 
     plugin = MockPlugin()
     plugin.status = MagicMock(
@@ -111,8 +111,7 @@ def test_status_all_separates_desired_state_from_runtime():
     )
     state = AppState(protocols={"mock": PluginState(enabled=True)})
 
-    with patch.object(registry, "_PLUGINS", [plugin]):
-        result = registry.status_all(state)["mock"]
+    result = PluginCatalog([plugin]).status_all(state)["mock"]
 
     assert result["desired_enabled"] is True
     assert result["actual_state"] == "stopped"
@@ -122,15 +121,14 @@ def test_status_all_separates_desired_state_from_runtime():
 
 def test_status_all_isolates_broken_plugin():
     """Ошибка одного status() не должна скрывать остальные протоколы."""
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
 
     healthy = MockPlugin()
     broken = MockPlugin()
     broken.meta = PluginMeta(name="broken", description="broken")
     broken.status = MagicMock(side_effect=RuntimeError("service unavailable"))
 
-    with patch.object(registry, "_PLUGINS", [broken, healthy]):
-        result = registry.status_all()
+    result = PluginCatalog([broken, healthy]).status_all()
 
     assert result["broken"]["running"] is False
     assert result["broken"]["error"] == "service unavailable"
@@ -146,26 +144,32 @@ def test_config_fragment_empty():
 
 
 def test_collect_fragments_fails_closed_for_enabled_plugin():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginConfigurationError, PluginExecutor
+
     plugin = MockPlugin()
     plugin.configure = MagicMock(side_effect=ValueError("invalid config"))
     state = AppState(protocols={"mock": PluginState(enabled=True)})
+    executor = PluginExecutor(PluginCatalog([plugin]))
 
-    with patch("hydra.plugins.registry._PLUGINS", [plugin]), \
-         pytest.raises(registry.PluginConfigurationError, match="mock"):
-        registry.collect_fragments(state)
+    with pytest.raises(PluginConfigurationError, match="mock"):
+        executor.collect_fragments(state, log_error=lambda _msg: None)
 
 
 def test_collect_fragments_keeps_endpoint_only_fragment():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
+
     plugin = MockPlugin()
     plugin.configure = MagicMock(
         return_value=ConfigFragment(endpoints=[{"type": "wireguard", "tag": "ep"}])
     )
     state = AppState(protocols={"mock": PluginState(enabled=True)})
 
-    with patch("hydra.plugins.registry._PLUGINS", [plugin]):
-        fragments = registry.collect_fragments(state)
+    fragments = PluginExecutor(PluginCatalog([plugin])).collect_fragments(
+        state,
+        log_error=lambda _msg: None,
+    )
 
     assert "mock" in fragments
     assert fragments["mock"].endpoints[0]["tag"] == "ep"
@@ -181,32 +185,38 @@ def test_collect_fragments_keeps_endpoint_only_fragment():
     ],
 )
 def test_collect_fragments_rejects_invalid_plugin_output(fragment):
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginConfigurationError, PluginExecutor
 
     state = AppState(protocols={"mock": PluginState(enabled=True)})
     plugin = MockPlugin()
+    executor = PluginExecutor(PluginCatalog([plugin]))
 
-    with patch.object(registry, "_PLUGINS", [plugin]), \
-         patch.object(plugin, "configure", return_value=fragment), \
-         pytest.raises(registry.PluginConfigurationError, match="mock"):
-        registry.collect_fragments(state)
+    with patch.object(plugin, "configure", return_value=fragment), \
+         pytest.raises(PluginConfigurationError, match="mock"):
+        executor.collect_fragments(state, log_error=lambda _msg: None)
 
 
 def test_central_apply_preserves_wdtt_legacy_lifecycle():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
+
     plugin = MockPlugin()
     plugin.meta = PluginMeta(name="wdtt", description="legacy")
     plugin.apply = MagicMock(return_value=True)
     state = AppState(protocols={"wdtt": PluginState(enabled=True)})
 
-    with patch("hydra.plugins.registry._PLUGINS", [plugin]):
-        registry.apply_enabled(state)
+    PluginExecutor(PluginCatalog([plugin])).apply_enabled(
+        state,
+        log_error=lambda _msg: None,
+    )
 
     plugin.apply.assert_not_called()
 
 
 def test_central_apply_rolls_back_previous_plugins_on_failure():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
 
     first = MockPlugin()
     first.meta = PluginMeta(name="first", description="first")
@@ -218,16 +228,18 @@ def test_central_apply_rolls_back_previous_plugins_on_failure():
     second.apply = MagicMock(side_effect=RuntimeError("boom"))
     second.rollback = MagicMock(return_value=True)
     state = AppState(protocols={"first": PluginState(enabled=True), "second": PluginState(enabled=True)})
+    executor = PluginExecutor(PluginCatalog([first, second]))
 
-    with patch("hydra.plugins.registry._PLUGINS", [first, second]), pytest.raises(RuntimeError):
-        registry.apply_enabled(state)
+    with pytest.raises(RuntimeError):
+        executor.apply_enabled(state, log_error=lambda _msg: None)
 
     first.rollback.assert_called_once_with(state, {"old": 1})
     second.rollback.assert_called_once_with(state, {"old": 2})
 
 
 def test_central_apply_rolls_back_current_plugin_on_false_result():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
 
     plugin = MockPlugin()
     plugin.meta = PluginMeta(name="broken", description="broken")
@@ -235,15 +247,17 @@ def test_central_apply_rolls_back_current_plugin_on_false_result():
     plugin.apply = MagicMock(return_value=False)
     plugin.rollback = MagicMock(return_value=True)
     state = AppState(protocols={"broken": PluginState(enabled=True)})
+    executor = PluginExecutor(PluginCatalog([plugin]))
 
-    with patch("hydra.plugins.registry._PLUGINS", [plugin]), pytest.raises(RuntimeError):
-        registry.apply_enabled(state)
+    with pytest.raises(RuntimeError):
+        executor.apply_enabled(state, log_error=lambda _msg: None)
 
     plugin.rollback.assert_called_once_with(state, {"old": True})
 
 
 def test_central_apply_does_not_reuse_previous_snapshot_when_snapshot_fails():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
 
     first = MockPlugin()
     first.meta = PluginMeta(name="first", description="first")
@@ -254,16 +268,18 @@ def test_central_apply_does_not_reuse_previous_snapshot_when_snapshot_fails():
     second.snapshot = MagicMock(side_effect=RuntimeError("snapshot failed"))
     second.rollback = MagicMock(return_value=True)
     state = AppState(protocols={"first": PluginState(enabled=True), "second": PluginState(enabled=True)})
+    executor = PluginExecutor(PluginCatalog([first, second]))
 
-    with patch("hydra.plugins.registry._PLUGINS", [first, second]), pytest.raises(RuntimeError):
-        registry.apply_enabled(state)
+    with pytest.raises(RuntimeError):
+        executor.apply_enabled(state, log_error=lambda _msg: None)
 
     first.rollback.assert_called_once_with(state, {"first": True})
     second.rollback.assert_not_called()
 
 
 def test_central_apply_rolls_back_plugins_in_reverse_order():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
 
     events = []
     plugins = []
@@ -275,15 +291,17 @@ def test_central_apply_rolls_back_plugins_in_reverse_order():
         plugins.append(plugin)
     plugins[-1].apply = MagicMock(return_value=False)
     state = AppState(protocols={name: PluginState(enabled=True) for name in ("first", "second", "third")})
+    executor = PluginExecutor(PluginCatalog(plugins))
 
-    with patch.object(registry, "_PLUGINS", plugins), pytest.raises(RuntimeError):
-        registry.apply_enabled(state)
+    with pytest.raises(RuntimeError):
+        executor.apply_enabled(state, log_error=lambda _msg: None)
 
     assert events == ["third", "second", "first"]
 
 
 def test_health_all_reports_only_unhealthy_enabled_plugins():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
 
     healthy = MockPlugin()
     healthy.meta = PluginMeta(name="healthy", description="healthy")
@@ -293,25 +311,26 @@ def test_health_all_reports_only_unhealthy_enabled_plugins():
     broken.healthcheck = MagicMock(return_value=(False, "порт недоступен"))
     state = AppState(protocols={"healthy": PluginState(enabled=True), "broken": PluginState(enabled=True)})
 
-    with patch("hydra.plugins.registry._PLUGINS", [healthy, broken]):
-        assert registry.health_all(state) == {"broken": "порт недоступен"}
+    failures = PluginExecutor(PluginCatalog([healthy, broken])).health_all(state)
+    assert failures == {"broken": "порт недоступен"}
 
     healthy.healthcheck.assert_called_once_with()
     broken.healthcheck.assert_called_once_with()
 
 
 def test_health_all_explains_how_to_disable_stopped_enabled_plugin():
-    from hydra.plugins import registry
+    from hydra.plugins.catalog import PluginCatalog
+    from hydra.plugins.executor import PluginExecutor
 
     plugin = MockPlugin()
     plugin.meta = PluginMeta(name="mtproto_zig", description="MTProto Zig")
     plugin.healthcheck = MagicMock(return_value=(False, "service is not active"))
     state = AppState(protocols={"mtproto_zig": PluginState(enabled=True)})
 
-    with patch("hydra.plugins.registry._PLUGINS", [plugin]):
-        assert registry.health_all(state) == {
-            "mtproto_zig": (
-                "service is not active while enabled in configuration; "
-                "disable mtproto_zig in the TUI protocol menu"
-            )
-        }
+    failures = PluginExecutor(PluginCatalog([plugin])).health_all(state)
+    assert failures == {
+        "mtproto_zig": (
+            "service is not active while enabled in configuration; "
+            "disable mtproto_zig in the TUI protocol menu"
+        )
+    }

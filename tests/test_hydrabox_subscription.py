@@ -14,10 +14,10 @@ from hydra.core.state_models import AppState, PluginState, User
 from hydra.plugins.base import BasePlugin, PluginCategory, PluginMeta, PluginStateAccess, PluginStatus
 from hydra.plugins.calls.plugin import CallsPlugin
 from hydra.plugins.wdtt.plugin import WdttPlugin
-from hydra.services.subscriptions.generator import (
+from hydra.services.subscriptions.access import SubscriptionPluginService
+from hydra.services.subscriptions.hydrabox import generate_hydrabox_subscription
+from hydra.services.subscriptions.metadata import (
     SUPPORTED_SUBSCRIPTION_FORMATS,
-    SubscriptionPluginService,
-    generate_hydrabox_subscription,
     get_subscription_urls,
 )
 from hydra.services.subscriptions.server import SubscriptionHandler

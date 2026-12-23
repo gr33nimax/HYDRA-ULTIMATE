@@ -6,9 +6,9 @@ from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from hydra.plugins.antidpi.projection import management_projection
+from hydra.plugins.antidpi.labels import management_projection
 from hydra.plugins.base import PluginStatus
-from hydra.services.telegram import dashboards, security_actions
+from hydra.services.telegram import dashboards, security as security_actions
 from hydra.ui.plugin_managers import _antidpi_views as views
 
 NOW = 1_800_000_000.0
@@ -179,9 +179,10 @@ def test_telegram_dashboard_keeps_lists_out_of_the_summary():
 
     lookup.assert_not_called()
     assert "🟢 работает" in text
-    assert "<b>2</b> блокировок" in text
+    assert "Баны: <b>2</b>" in text
     assert "под наблюдением" not in text
-    assert "18 432 событий · 42с назад" in text
+    assert "18 432" in text
+    assert "42с назад" in text
     assert "Firewall: 3 ошибок · 15м назад" in text
     assert "198.51.100.5" not in text
     assert "203.0.113.77" not in text
@@ -191,12 +192,12 @@ def test_telegram_dashboard_keeps_lists_out_of_the_summary():
 def test_telegram_detail_view_adds_compact_counters_and_totals():
     text = dashboards.get_antidpi_status_text(_application(_snapshot()))
 
-    assert "AntiDPI · подробно" in text
-    assert "<b>2</b> блокировок" in text
+    assert "AntiDPI › Статистика" in text
+    assert "Баны: <b>2</b>" in text
     assert "<b>Сигналы</b>" in text
     assert "Snell: неверный ключ клиента — 40" in text
     assert "журнал протокола — 30" in text
-    assert "whitelist 1" in text
+    assert "Whitelist: <b>1</b>" in text
     assert "Учтено" not in text
     assert "198.51.100.5" not in text
 
@@ -219,9 +220,9 @@ def test_telegram_views_survive_a_failing_plugin_query():
     detail = dashboards.get_antidpi_status_text(app)
 
     assert "🔴 не установлен" in dashboard
-    assert "<b>0</b> блокировок" in dashboard
-    assert "<b>0</b> блокировок" in detail
-    assert "нет данных" in detail
+    assert "Баны: <b>0</b>" in dashboard
+    assert "Баны: <b>0</b>" in detail
+    assert "Нет данных" in detail
 
 
 @contextmanager
@@ -356,7 +357,7 @@ def test_details_callback_is_routed_to_the_detailed_status_view():
     asyncio.run(bot.handle_callback(update, MagicMock()))
 
     text = query.edit_message_text.call_args.args[0]
-    assert "AntiDPI · подробно" in text
+    assert "AntiDPI › Статистика" in text
     callbacks = [
         button.callback_data
         for row in query.edit_message_text.call_args.kwargs[
@@ -380,6 +381,9 @@ def test_telegram_antidpi_keyboard_offers_drilldown_routes():
         "ask:antidpi_toggle",
         "view:antidpi_details",
         "view:antidpi_bans",
+        "view:antidpi_wl",
+        "view:antidpi_logs",
+        "view:security",
         "view:home",
     } <= set(callbacks)
     assert all(
@@ -390,7 +394,7 @@ def test_telegram_antidpi_keyboard_offers_drilldown_routes():
 
 
 def test_telegram_ban_list_is_paged_and_rows_open_an_address_card():
-    from hydra.services.telegram import controller_screens
+    from hydra.services.telegram import controller as controller_screens
 
     snapshot = _snapshot()
     snapshot["ban_rows"] = [
@@ -418,8 +422,8 @@ def test_telegram_ban_list_is_paged_and_rows_open_an_address_card():
         for button in row
     ]
 
-    assert "Всего: 12 блокировок" in text
-    assert "стр. 2/3" in [
+    assert "· 12" in text
+    assert "2/3" in [
         button.text
         for row in keyboard.inline_keyboard
         for button in row
@@ -431,7 +435,7 @@ def test_telegram_ban_list_is_paged_and_rows_open_an_address_card():
 
 
 def test_telegram_address_card_reports_every_source():
-    from hydra.services.telegram import controller_screens
+    from hydra.services.telegram import controller as controller_screens
 
     snapshot = _snapshot()
     app = _application(snapshot)
@@ -464,17 +468,17 @@ def test_telegram_address_card_reports_every_source():
     ]
 
     assert "198.51.100.5" in text
-    assert "AntiScan:</b> 🔴 заблокирован" in text
-    assert "Honeypot:</b> 🔴 пойман" in text
-    assert "antidpi-ban:198.51.100.5" in callbacks
+    assert "AntiDPI: 🔴 бан" in text
+    assert "Honeypot: 🔴 бан" in text
+    assert "antidpi-ban:198.51.100.5" not in callbacks
     assert "ask-unban:198.51.100.5" in callbacks
 
 
 def test_telegram_address_card_rejects_non_addresses():
-    from hydra.services.telegram import controller_screens
+    from hydra.services.telegram import controller as controller_screens
 
     text, _keyboard = controller_screens.render_address_card(
         _application(_snapshot()),
         "не-адрес",
     )
-    assert "не похоже на IP-адрес" in text
+    assert "Некорректный IP" in text

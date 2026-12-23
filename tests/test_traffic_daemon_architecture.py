@@ -9,7 +9,7 @@ from hydra.services.traffic_attribution import (
     ConnectionAttributor,
     TrafficEvidence,
 )
-from hydra.services.traffic_daemon_infrastructure import (
+from hydra.services.traffic_daemon import (
     collect_traffic_evidence,
 )
 from hydra.services.traffic_daemon_unit import TrafficDaemonUnitManager

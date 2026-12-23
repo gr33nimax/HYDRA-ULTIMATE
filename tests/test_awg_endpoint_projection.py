@@ -308,7 +308,7 @@ def test_31_client_config_states_the_pair_the_server_serves():
 
 def test_31_singbox_and_hydrabox_exports_carry_the_pair():
     """HydraBox and the native sing-box export read the same canonical material."""
-    from hydra.plugins.amneziawg.client_links import AwgClientLinksMixin
+    from hydra.plugins.amneziawg.client_links import singbox_amnezia_options
 
     state, user = _state(mode="3.1", generation_overrides=STALE_COOKIES)
     state.network.server_ip = "203.0.113.10"
@@ -316,7 +316,7 @@ def test_31_singbox_and_hydrabox_exports_carry_the_pair():
     profile = plugin._client_profile(user, state, "desktop")
     assert profile is not None
 
-    options = AwgClientLinksMixin._singbox_amnezia_options(profile)
+    options = singbox_amnezia_options(profile)
 
     assert options["random_trailers"] is True
     assert options["disable_cookies"] is True
@@ -341,7 +341,7 @@ def test_31_shadowrocket_subscription_carries_the_pair():
 
 def test_served_generation_needs_the_whole_pair(tmp_path):
     """A lone ``random_trailers`` is the mixed shape, not a served 3.1."""
-    from hydra.plugins.amneziawg.protocol_mode import served_generation
+    from hydra.plugins.amneziawg.endpoints import served_generation
 
     def served(amnezia: dict) -> str:
         path = tmp_path / "config.json"

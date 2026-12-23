@@ -14,8 +14,7 @@ from hydra.contracts.calls_configuration import (
     workers as configured_workers,
 )
 from hydra.core.errors import ErrorCode, ServiceResult, failed_result
-from hydra.core.state_kernel_models import KERNEL_HYDRACORE
-from hydra.core.state_models import get_protocol
+from hydra.core.state_models import KERNEL_HYDRACORE, get_protocol
 from hydra.services.configuration import restore_state_in_place
 from hydra.services.creator_sessions import CreatorSessionRequest
 from hydra.utils.crypto import gen_token

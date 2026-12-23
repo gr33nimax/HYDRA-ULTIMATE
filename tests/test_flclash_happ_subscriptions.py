@@ -229,7 +229,7 @@ def test_http_download_negotiates_client_payload(agent, query, mime, suffix):
 def test_subscription_menu_prints_real_flclash_and_happ_urls():
     from unittest.mock import patch
 
-    from hydra.ui import menus
+    from hydra.ui._menus import users_links
 
     user = User(email="alice", uuid="token")
     state = AppState(users=[user])
@@ -239,13 +239,13 @@ def test_subscription_menu_prints_real_flclash_and_happ_urls():
     app.admin.subscription_certificate.return_value = ("cert", "key")
 
     with (
-        patch.object(menus, "clear"),
-        patch.object(menus, "title"),
-        patch.object(menus, "panel"),
-        patch.object(menus, "prompt"),
+        patch.object(users_links, "clear"),
+        patch.object(users_links, "title"),
+        patch.object(users_links, "panel"),
+        patch.object(users_links, "prompt"),
         patch("builtins.print") as output,
     ):
-        menus._show_subscription_links(state, user, app)
+        users_links._show_subscription_links(state, user, app)
 
     rendered = [call.args[0] for call in output.call_args_list if call.args]
     assert "https://sub.example.org/sub/token?format=clash" in rendered

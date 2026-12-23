@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import ipaddress
 import queue
 import subprocess
 import sys
@@ -16,15 +15,18 @@ from typing import TextIO
 from hydra.core.host import HOST
 from hydra.core.state_models import AppState
 from hydra.core.sni_router import DECOY_LOG, TRUSTTUNNEL_LOG, VLESS_CDN_DECOY_LOG
-from hydra.plugins.antidpi.adapters import parse_protocol_line
-from hydra.plugins.antidpi.detection import event_time as _event_now
-from hydra.plugins.antidpi.normalization import normalize_decoy_record, normalize_vless_cdn_record
+from hydra.plugins.antidpi.model import (
+    NAIVE_ACCESS_LOG,
+    event_time as _event_now,
+    normalize_decoy_record,
+    normalize_vless_cdn_record,
+    parse_protocol_line,
+)
 from hydra.plugins.antidpi.plugin import (
     CURSOR_FILE,
     AntiDPIPlugin,
 )
-from hydra.plugins.antidpi.paths import NAIVE_ACCESS_LOG
-from hydra.plugins.antidpi.state_store import load_cursor, store_cursor
+from hydra.plugins.antidpi.runtime import load_cursor, store_cursor
 
 Normalizer = Callable[[dict], "tuple[str, dict] | None"]
 Normalized = tuple[str, dict]
@@ -32,6 +34,7 @@ JournalRecord = tuple[Normalized | None, str]
 
 RESTORE_INTERVAL = 600.0
 HEARTBEAT_INTERVAL = 60.0
+CURSOR_FLUSH_INTERVAL = 2.0
 # Only protocols with a fixture-proven adapter are collected.  Sing-box serves
 # Snell; generic TLS, kernel, UDP and unsupported transports are not observed
 # at all, so they cannot become events, state or Telegram noise.
@@ -216,6 +219,8 @@ def _journal_worker(
     stop: threading.Event,
     state_reader: Callable[[], AppState],
     cursor_reader: Callable[[], str] | None = None,
+    cursor_clearer: Callable[[], None] | None = None,
+    process_setter: Callable[[subprocess.Popen[str] | None], None] | None = None,
 ) -> None:
     while not stop.is_set():
         cursor = (cursor_reader() if cursor_reader is not None else "") or _load_cursor()
@@ -230,6 +235,8 @@ def _journal_worker(
                 bufsize=1,
                 timeout=86400,
             )
+            if process_setter is not None:
+                process_setter(process)
             assert process.stdout is not None
             for line in process.stdout:
                 if stop.is_set():
@@ -252,6 +259,8 @@ def _journal_worker(
         except (OSError, RuntimeError):
             pass
         finally:
+            if process_setter is not None:
+                process_setter(None)
             if process is not None:
                 _stop_journal_process(process)
         if records_read == 0 and cursor and not stop.is_set():
@@ -259,6 +268,8 @@ def _journal_worker(
             # immediately; drop it instead of restarting forever.
             cursor = ""
             _store_cursor("")
+            if cursor_clearer is not None:
+                cursor_clearer()
         if not stop.wait(1):
             continue
 
@@ -291,9 +302,20 @@ def run(
     events: queue.Queue[Normalized] = queue.Queue(maxsize=4096)
     journal_events: queue.Queue[JournalRecord] = queue.Queue(maxsize=4096)
     stop = threading.Event()
+    process_lock = threading.Lock()
+    active_process: list[subprocess.Popen[str] | None] = [None]
+
+    def set_process(proc: subprocess.Popen[str] | None) -> None:
+        with process_lock:
+            active_process[0] = proc
+
     journal = threading.Thread(
         target=_journal_worker,
         args=(journal_events, stop, state_reader, plugin.journal_cursor),
+        kwargs={
+            "cursor_clearer": plugin.clear_journal_cursor,
+            "process_setter": set_process,
+        },
         daemon=True,
     )
     journal.start()
@@ -303,9 +325,11 @@ def run(
         JsonTail(NAIVE_ACCESS_LOG, (normalize_decoy_record,), create=False),
         JsonTail(TRUSTTUNNEL_LOG, (normalize_decoy_record,)),
     )
+    pending_cursor = ""
     try:
         last_restore = time.monotonic()
         last_heartbeat = 0.0
+        last_cursor_flush = time.monotonic()
         pending_journal: JournalRecord | None = None
         while True:
             if time.monotonic() - last_restore >= RESTORE_INTERVAL:
@@ -336,8 +360,12 @@ def run(
                     if cursor and plugin.journal_cursor() != cursor:
                         break
                 if cursor:
-                    _store_cursor(cursor)
+                    pending_cursor = cursor
                 pending_journal = None
+            if pending_cursor and time.monotonic() - last_cursor_flush >= CURSOR_FLUSH_INTERVAL:
+                _store_cursor(pending_cursor)
+                pending_cursor = ""
+                last_cursor_flush = time.monotonic()
             while True:
                 try:
                     ip, event = events.get_nowait()
@@ -350,4 +378,11 @@ def run(
                 )
             time.sleep(0.25)
     finally:
+        if pending_cursor:
+            _store_cursor(pending_cursor)
         stop.set()
+        with process_lock:
+            proc = active_process[0]
+        if proc is not None:
+            _stop_journal_process(proc)
+        journal.join(timeout=3)

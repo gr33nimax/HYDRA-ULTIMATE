@@ -1,10 +1,8 @@
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from hydra.ui import tui
 from hydra.ui.plugin_managers import wdtt as wdtt_facade
-from hydra.ui.plugin_managers import _wdtt_headless
-from hydra.ui.plugin_managers._facade_bridge import bind_facade
 
 
 def test_wrapped_panel_line_preserves_long_colored_uri() -> None:
@@ -39,9 +37,8 @@ def test_qwdtt_master_link_panel_enables_lossless_wrapping() -> None:
     with (
         patch.object(wdtt_facade, "panel") as panel,
         patch.object(wdtt_facade, "_save_link_to_file"),
-        bind_facade(wdtt_facade),
     ):
-        _wdtt_headless._show_master_link(link, app, save=False)
+        wdtt_facade._show_master_link(link, app, save=False)
 
     assert panel.call_args.args[1][-1] == link
     assert panel.call_args.kwargs == {"wrap": True}

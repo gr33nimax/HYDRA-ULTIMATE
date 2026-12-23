@@ -215,3 +215,48 @@ def test_remove_runs_standard_uninstall_and_requires_clean_result(tmp_path, clea
             owner.remove_node(plan, None)
     assert probes == 2
     assert commands.count("cd /opt/hydra && sudo -n /opt/hydra/.venv/bin/python -m hydra.cli uninstall --yes") == 1
+
+
+def test_pin_host_key_ignores_comments_and_remove_tolerates_firewall_error(tmp_path, monkeypatch):
+    from hydra.core import state as state_backend
+    from hydra.services.managed_nodes.records import ManagedNodeRecords
+
+    records = ManagedNodeRecords(state_reader=state_backend.load_state, state_updater=state_backend.update_state)
+    plan = installed_node(records, complete=True)
+    known_hosts = tmp_path / "known-hosts"
+    host_file = known_hosts / plan.definition.id
+    known_hosts.mkdir(parents=True)
+    existing_key = f"[{plan.definition.address}]:{plan.definition.ssh_port} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINotMatchingKey"
+    host_file.write_text(f"# header comment\n\n{existing_key}\n", encoding="utf-8")
+
+    def run(args, **kwargs):
+        if args[0] == "ssh-keyscan":
+            return CompletedProcess(args, 0, f"[{plan.definition.address}]:{plan.definition.ssh_port} ssh-ed25519 AAAAExpected\n", "")
+        command = args[-1]
+        if "--remove-firewall" in command:
+            return CompletedProcess(args, 1, b"", b"unsupported flag")
+        if "python3 -c" in command:
+            return CompletedProcess(args, 0, b'{"clean": true}', b"")
+        return CompletedProcess(args, 0, b"", b"")
+
+    owner = ssh.OpenSshManagedNodeSSH(
+        host=SimpleNamespace(
+            run=run,
+            ensure_directory=lambda *_a, **_kw: None,
+            read_bytes=lambda path, **_kw: Path(path).read_bytes(),
+        ),
+        known_hosts_root=known_hosts,
+    )
+    seen_lines = []
+
+    def fake_fingerprints(lines):
+        seen_lines.append(lines)
+        return ["SHA256:expected"] if len(seen_lines) == 1 else ["SHA256:other"]
+
+    monkeypatch.setattr(owner, "_fingerprints", fake_fingerprints)
+    with pytest.raises(ssh.SshOperationError, match="known_hosts identity changed"):
+        owner._pin_host_key(plan.definition.id, plan.definition.address, plan.definition.ssh_port, "SHA256:expected")
+
+    assert seen_lines[1] == [existing_key]
+    owner.remove_node(plan, None)
+

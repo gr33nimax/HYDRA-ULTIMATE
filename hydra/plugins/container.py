@@ -1,8 +1,7 @@
 """Composition-owned plugin collection.
 
-Production code receives this object explicitly.  The legacy ``registry``
-module remains a compatibility facade, but no application use-case needs a
-process-global plugin list.
+Production code receives this object explicitly from the composition root; no
+application use-case uses a process-global plugin registry.
 """
 
 from __future__ import annotations
@@ -16,7 +15,6 @@ from hydra.contracts import (
     BackupResource,
     ConfigFragment,
     RuntimeRenderContributions,
-    RuntimeSubject,
     validate_fragment,
 )
 from hydra.core.runtime_users import ProtectedRuntimeUser

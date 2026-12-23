@@ -8,9 +8,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from hydra.plugins.wdtt.plugin import (
-    WdttPlugin, BIN_PATH, SERVICE_FILE, CONFIG_DIR, CONFIG_FILE, PASSWORDS_FILE,
-    DEFAULT_DTLS_PORT, DEFAULT_WG_PORT, DEFAULT_WG_SUBNET, SYSTEM_PASSWORD,
-    WG_INTERFACE, SOURCE_EXTRACT_TIMEOUT, GO_MODULE_TIMEOUT, GO_BUILD_TIMEOUT,
+    WdttPlugin, CONFIG_DIR, DEFAULT_DTLS_PORT, DEFAULT_WG_PORT, WG_INTERFACE, SOURCE_EXTRACT_TIMEOUT, GO_MODULE_TIMEOUT, GO_BUILD_TIMEOUT,
 )
 from hydra.plugins.base import PluginCategory, ConfigFragment
 from hydra.core.state import AppState, User, PluginState
@@ -212,7 +210,7 @@ def test_apply_writes_configs_and_restarts():
         patch.object(Path, "write_text") as mock_write,
         patch.object(Path, "chmod"),
         patch.object(WdttPlugin, "_install_service") as mock_svc,
-        patch("subprocess.run") as mock_run,
+        patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_run,
     ):
         result = p.apply(state)
 
@@ -221,7 +219,7 @@ def test_apply_writes_configs_and_restarts():
     write_calls = [c for c in mock_write.call_args_list if c.args]
     passwords_text = write_calls[0].args[0]
     pw_data = json.loads(passwords_text)
-    assert pw_data["main_password"] == SYSTEM_PASSWORD
+    assert pw_data["main_password"] and pw_data["main_password"] != "hydra-system-wdtt"
     assert pw_data["passwords"] == {}
     assert pw_data["admin_id"] == ""
     assert pw_data["bot_token"] == ""
@@ -386,11 +384,11 @@ def test_install_service_generates_correct_unit():
     mock_path = MagicMock(spec=Path)
     with patch("hydra.plugins.wdtt.plugin.SERVICE_FILE", mock_path), \
          patch("subprocess.run"):
-        WdttPlugin._install_service(DEFAULT_DTLS_PORT, DEFAULT_WG_PORT)
+        WdttPlugin._install_service(DEFAULT_DTLS_PORT, DEFAULT_WG_PORT, "generated-secret-pass")
         written = mock_path.write_text.call_args[0][0]
         assert f"-listen 0.0.0.0:{DEFAULT_DTLS_PORT}" in written
         assert f"-wg-port {DEFAULT_WG_PORT}" in written
-        assert f"-password {SYSTEM_PASSWORD}" in written
+        assert "-password generated-secret-pass" in written
         assert f"-config-dir {CONFIG_DIR}" in written
         assert "ExecStart=" in written
         assert "Restart=always" in written
@@ -417,7 +415,7 @@ def test_on_enable_defers_runtime_start_to_central_apply():
 
 def test_on_disable_stops_service():
     p = WdttPlugin()
-    with patch("subprocess.run") as mock_run:
+    with patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")) as mock_run:
         p.on_disable(_make_state())
         stop_calls = [c for c in mock_run.call_args_list if "stop" in str(c.args)]
         assert len(stop_calls) >= 1
@@ -432,7 +430,7 @@ def test_uninstall_removes_service_and_binary():
     mock_cfg_dir = MagicMock(spec=Path)
     mock_cfg_dir.exists.return_value = True
     with (
-        patch("subprocess.run") as mock_run,
+        patch("subprocess.run"),
         patch("hydra.plugins.wdtt.plugin.SERVICE_FILE", mock_svc),
         patch("hydra.plugins.wdtt.plugin.BIN_PATH", mock_bin),
         patch("hydra.plugins.wdtt.plugin.CONFIG_DIR", mock_cfg_dir),
@@ -443,3 +441,72 @@ def test_uninstall_removes_service_and_binary():
         assert mock_svc.unlink.called
         assert mock_bin.unlink.called
         assert mock_rmtree.called
+
+
+def test_wdtt_status_respects_state_and_rollback_removes_created_files(tmp_path):
+    p = WdttPlugin()
+    svc = tmp_path / "wdtt.service"
+    svc.write_text("unit", encoding="utf-8")
+    pw = tmp_path / "passwords.json"
+    cfg = tmp_path / "config.json"
+    state = AppState(protocols={"wdtt": PluginState(enabled=False)})
+
+    with patch("hydra.plugins.wdtt.plugin.SERVICE_FILE", svc), \
+         patch("hydra.plugins.wdtt.plugin.PASSWORDS_FILE", pw), \
+         patch("hydra.plugins.wdtt.plugin.CONFIG_FILE", cfg), \
+         patch("hydra.plugins.wdtt.plugin.BIN_PATH", tmp_path / "missing-bin"):
+        assert p.status(state).enabled is False
+        snap = p.snapshot(state)
+        pw.write_text("{}", encoding="utf-8")
+        cfg.write_text('{"dtls_port": 56000}', encoding="utf-8")
+        with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+            assert p.rollback(state, snap) is True
+        assert not pw.exists() and not cfg.exists()
+
+
+def test_install_go_toolchain_verifies_sha256_and_keeps_gosumdb(tmp_path):
+    p = WdttPlugin()
+
+    class _Resp:
+        def __init__(self, data: bytes):
+            self._data = data
+            self._pos = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def read(self, n=-1):
+            if n == -1:
+                out = self._data[self._pos :]
+                self._pos = len(self._data)
+                return out
+            out = self._data[self._pos : self._pos + n]
+            self._pos += len(out)
+            return out
+
+    meta = b'[{"files":[{"filename":"go1.25.0.linux-amd64.tar.gz","sha256":"' + b"a" * 64 + b'"}]}]'
+    responses = [_Resp(b"go1.25.0\n"), _Resp(meta), _Resp(b"bad-tarball")]
+    with (
+        patch("hydra.plugins.wdtt.plugin.platform.machine", return_value="x86_64"),
+        patch("hydra.plugins.wdtt.plugin.tempfile.mkdtemp", return_value=str(tmp_path / "go")),
+        patch("hydra.plugins.wdtt.plugin.urllib.request.urlopen", side_effect=responses),
+        patch("hydra.plugins.wdtt.plugin.HOST.run") as run,
+    ):
+        (tmp_path / "go").mkdir()
+        assert p._install_go_toolchain("1.25") is None
+        assert not any("tar" in str(call.args[0]) for call in run.call_args_list)
+
+
+def test_wdtt_preserves_generic_and_aggregate_traffic_hooks() -> None:
+    from hydra.plugins.base import BasePlugin
+
+    assert WdttPlugin.traffic_snapshot is BasePlugin.traffic_snapshot
+    assert WdttPlugin.ingest_traffic is BasePlugin.ingest_traffic
+    assert (
+        WdttPlugin.aggregate_traffic_snapshot
+        is not BasePlugin.aggregate_traffic_snapshot
+    )
+
