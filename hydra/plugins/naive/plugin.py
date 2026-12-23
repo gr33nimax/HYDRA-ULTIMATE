@@ -665,6 +665,7 @@ class NaivePlugin(DecoyThemeSupport, BasePlugin):
             username=self._derive_username(user),
             password=self._derive_password(user.uuid),
             network=transport_mode(state),
+            uot=uot_enabled(state),
         )
 
     def client_link(self, user: User, state: PluginStateAccess) -> str:

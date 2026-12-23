@@ -112,9 +112,10 @@ def _outbound(
     username: str,
     password: str,
     quic: bool,
+    uot: bool = True,
 ) -> dict:
     transport = "quic" if quic else "tcp"
-    return {
+    outbound: dict = {
         "type": "naive",
         "tag": f"naive-{transport}-{username}",
         "server": domain,
@@ -127,6 +128,9 @@ def _outbound(
             "server_name": domain,
         },
     }
+    if uot:
+        outbound["udp_over_tcp"] = {"enabled": True, "version": 2}
+    return outbound
 
 
 def serialize_client_config(
@@ -136,6 +140,7 @@ def serialize_client_config(
     username: str,
     password: str,
     network: str,
+    uot: bool = True,
 ) -> str:
     """Serialize the standalone sing-box client profile."""
     outbounds: list[dict] = []
@@ -147,6 +152,7 @@ def serialize_client_config(
                 username=username,
                 password=password,
                 quic=False,
+                uot=uot,
             ),
         )
     if network in ("quic", "both"):
@@ -157,6 +163,7 @@ def serialize_client_config(
                 username=username,
                 password=password,
                 quic=True,
+                uot=uot,
             ),
         )
 

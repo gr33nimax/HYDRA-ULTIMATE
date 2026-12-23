@@ -182,6 +182,7 @@ def test_generate_client_config_contains_server():
     assert naive_out[0]["tag"] == "naive-tcp-a"
     assert "network" not in naive_out[0]
     assert naive_out[0]["quic"] is False
+    assert naive_out[0]["udp_over_tcp"] == {"enabled": True, "version": 2}
 
 
 def test_generate_client_config_empty_without_domain():
@@ -492,6 +493,7 @@ def test_generate_client_config_quic():
     assert "network" not in naive_outs[0]
     assert naive_outs[0]["quic"] is True
     assert "alpn" not in naive_outs[0].get("tls", {})
+    assert naive_outs[0]["udp_over_tcp"] == {"enabled": True, "version": 2}
 
 
 def test_generate_client_config_both():
@@ -503,6 +505,18 @@ def test_generate_client_config_both():
     naive_outs = [o for o in cfg["outbounds"] if o["type"] == "naive"]
     assert len(naive_outs) == 2
     assert {o["quic"] for o in naive_outs} == {False, True}
+    assert all(o["udp_over_tcp"] == {"enabled": True, "version": 2} for o in naive_outs)
+
+
+def test_generate_client_config_omits_udp_over_tcp_when_disabled():
+    p = NaivePlugin()
+    user = _make_user("a@x.com", uuid="uuid-a")
+    state = _make_state_with_network([user], network="both")
+    state.protocols["naive"].config["uot"] = False
+    cfg = json.loads(p.generate_client_config(user, state))
+    naive_outs = [o for o in cfg["outbounds"] if o["type"] == "naive"]
+    assert len(naive_outs) == 2
+    assert all("udp_over_tcp" not in o for o in naive_outs)
 
 
 def test_set_transport_rejects_trusttunnel_quic_conflict_without_mutation():
