@@ -192,6 +192,7 @@ def serialize_client_link(
     username: str,
     password: str,
     quic: bool,
+    uot: bool = True,
 ) -> str:
     """Serialize one URI while escaping every user-controlled component."""
     user_q = urllib.parse.quote(username, safe="")
@@ -203,9 +204,10 @@ def serialize_client_link(
         safe="",
     )
     scheme = "naive+quic" if quic else "naive+https"
+    uot_query = "&uot=1" if uot else ""
     return (
         f"{scheme}://{user_q}:{password_q}@{domain}:{port}"
-        f"?security=tls&sni={sni_q}#{tag_q}"
+        f"?security=tls&sni={sni_q}{uot_query}#{tag_q}"
     )
 
 

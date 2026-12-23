@@ -128,6 +128,7 @@ def test_client_link_valid_uri():
     assert "example.com:443" in link
     assert "security=tls" in link
     assert "sni=example.com" in link
+    assert "uot=1" in link
     assert "uuid-a" not in link
     assert "%20NaiveProxy" in link
 
@@ -458,6 +459,7 @@ def test_client_link_quic_mode():
     link = p.client_link(user, state)
     assert link.startswith("naive+quic://")
     assert "example.com:443" in link
+    assert "uot=1" in link
 
 
 def test_client_links_both_mode():
@@ -470,6 +472,7 @@ def test_client_links_both_mode():
     schemes = [l.split("://")[0] for l in links]
     assert "naive+https" in schemes
     assert "naive+quic" in schemes
+    assert all("uot=1" in l for l in links)
 
 
 def test_client_links_tcp_mode():
@@ -480,6 +483,18 @@ def test_client_links_tcp_mode():
     links = p.client_links(user, state)
     assert len(links) == 1
     assert links[0].startswith("naive+https://")
+    assert "uot=1" in links[0]
+
+
+def test_client_links_omit_uot_when_disabled():
+    p = NaivePlugin()
+    user = _make_user("a@x.com", uuid="uuid-a")
+    state = _make_state_with_network([user], network="both")
+    state.protocols["naive"].config["uot"] = False
+    assert "uot=" not in p.client_link(user, state)
+    links = p.client_links(user, state)
+    assert len(links) == 2
+    assert all("uot=" not in l for l in links)
 
 
 def test_generate_client_config_quic():

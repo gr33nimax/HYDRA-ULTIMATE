@@ -679,6 +679,7 @@ class NaivePlugin(DecoyThemeSupport, BasePlugin):
             username=self._derive_username(user),
             password=self._derive_password(user.uuid),
             quic=transport_mode(state) == "quic",
+            uot=uot_enabled(state),
         )
 
     def client_links(self, user: User, state: PluginStateAccess) -> list[str]:
@@ -690,6 +691,7 @@ class NaivePlugin(DecoyThemeSupport, BasePlugin):
         username = self._derive_username(user)
         password = self._derive_password(user.uuid)
         mode = transport_mode(state)
+        uot = uot_enabled(state)
         links: list[str] = []
         if mode in ("tcp", "both"):
             links.append(
@@ -699,6 +701,7 @@ class NaivePlugin(DecoyThemeSupport, BasePlugin):
                     username=username,
                     password=password,
                     quic=False,
+                    uot=uot,
                 ),
             )
         if mode in ("quic", "both"):
@@ -709,6 +712,7 @@ class NaivePlugin(DecoyThemeSupport, BasePlugin):
                     username=username,
                     password=password,
                     quic=True,
+                    uot=uot,
                 ),
             )
         return links
