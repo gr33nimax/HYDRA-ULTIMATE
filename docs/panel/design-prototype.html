@@ -1,0 +1,3356 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HYDRA 4.0 — Swiss Graphite</title>
+<style>
+  :root {
+    --canvas: #F3F2ED;
+    --card: #FFFFFF;
+    --subtle: #EAE8E0;
+    --hover: #F0EFE8;
+    --line: #DDDAD1;
+    --line-2: #C6C2B7;
+    --ink: #141517;
+    --muted: #55575C;
+    --dim: #686A70;
+
+    --mono-bg: #141517;
+    --mono-2: #1C1E22;
+    --mono-3: #0D0E10;
+    --mono-line: #2B2E35;
+    --mono-fg: #F5F4EF;
+    --mono-muted: #989DA6;
+
+    --crimson: #DC2626;
+    --crimson-hi: #B91C1C;
+    --crimson-soft: #FDECEC;
+    --crimson-bdr: #F0BABA;
+    --ok: #16A34A;
+    --ok-text: #147A38;
+    --ok-soft: #E7F7EC;
+    --ok-bdr: #B4E0C4;
+    --warn: #C27803;
+    --warn-text: #92400E;
+    --warn-soft: #FEF3E2;
+    --warn-bdr: #F0CE95;
+
+    --sans: "Helvetica Neue", Helvetica, -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+    --r: 4px;
+    --shadow-sm: 0 1px 2px rgba(20, 21, 23, 0.05);
+    --shadow-mono: 0 12px 30px -14px rgba(0, 0, 0, 0.45);
+  }
+
+  html.dark {
+    --canvas: #0F1013;
+    --card: #16181C;
+    --subtle: #1D2026;
+    --hover: #1E2128;
+    --line: #262A32;
+    --line-2: #353B46;
+    --ink: #F1F0EA;
+    --muted: #989EA8;
+    --dim: #7C8390;
+
+    --mono-bg: #090A0C;
+    --mono-2: #121418;
+    --mono-3: #060708;
+    --mono-line: #2C303A;
+    --mono-fg: #F1F0EA;
+    --mono-muted: #8E95A2;
+
+    --crimson: #EF4444;
+    --crimson-hi: #F87171;
+    --crimson-soft: rgba(239, 68, 68, 0.14);
+    --crimson-bdr: rgba(239, 68, 68, 0.36);
+    --ok: #4ADE80;
+    --ok-text: #4ADE80;
+    --ok-soft: rgba(74, 222, 128, 0.13);
+    --ok-bdr: rgba(74, 222, 128, 0.32);
+    --warn: #FBBF24;
+    --warn-text: #FBBF24;
+    --warn-soft: rgba(251, 191, 36, 0.14);
+    --warn-bdr: rgba(251, 191, 36, 0.34);
+    --shadow-sm: none;
+    --shadow-mono: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  }
+
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--canvas);
+    color: var(--ink);
+    font-family: var(--sans);
+    font-size: 13.5px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+    min-height: 100%;
+  }
+  button, input, select, textarea { font-family: inherit; font-size: inherit; color: inherit; }
+  button { cursor: pointer; background: none; border: none; padding: 0; }
+  textarea { resize: vertical; }
+  .mono { font-family: var(--mono); }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .muted { color: var(--muted); }
+  .dim { color: var(--dim); }
+  .ok-c { color: var(--ok-text); }
+  .warn-c { color: var(--warn-text); }
+  .err-c { color: var(--crimson); }
+  .hidden { display: none !important; }
+  .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  /* Shell */
+  .shell { display: grid; grid-template-columns: 224px minmax(0, 1fr); min-height: 100vh; }
+  .rail {
+    background: var(--mono-bg);
+    color: var(--mono-fg);
+    border-right: 1px solid var(--mono-line);
+    display: flex;
+    flex-direction: column;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    z-index: 40;
+  }
+  .brand {
+    height: 54px;
+    padding: 0 18px;
+    border-bottom: 1px solid var(--mono-line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .brand-word {
+    font-size: 16px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+  }
+  .brand-bar { width: 9px; height: 16px; background: var(--crimson); display: inline-block; }
+  .brand-ver { color: var(--mono-muted); font-weight: 500; font-family: var(--mono); font-size: 12px; }
+
+  .rail-node { padding: 13px 16px; border-bottom: 1px solid var(--mono-line); }
+  .rail-lbl {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--mono-muted);
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    margin-bottom: 6px;
+    display: block;
+  }
+  .node-sel {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border-radius: var(--r);
+    background: var(--mono-2);
+    border: 1px solid var(--mono-line);
+    color: var(--mono-fg);
+    font-family: var(--mono);
+    font-size: 12px;
+    outline: none;
+  }
+  .node-sel:focus { border-color: var(--crimson); }
+
+  .rail-nav { padding: 12px 0; flex: 1; overflow-y: auto; }
+  .nav-it {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 26px minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding: 11px 18px;
+    text-align: left;
+    color: #AEB3BC;
+    border-left: 3px solid transparent;
+    transition: background 0.12s, color 0.12s;
+  }
+  .nav-it:hover { background: var(--mono-2); color: #FFFFFF; }
+  .nav-it.active {
+    background: var(--mono-2);
+    color: #FFFFFF;
+    border-left-color: var(--crimson);
+    font-weight: 700;
+  }
+  .nav-idx { font-family: var(--mono); font-size: 12px; color: #7C828D; }
+  .nav-it.active .nav-idx { color: var(--crimson); font-weight: 700; }
+  .nav-cnt { font-family: var(--mono); font-size: 12px; color: #7C828D; }
+  .nav-it.active .nav-cnt { color: #FFFFFF; }
+
+  .rail-foot {
+    border-top: 1px solid var(--mono-line);
+    padding: 14px 16px;
+    display: grid;
+    gap: 10px;
+  }
+  .core-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--mono-fg);
+  }
+  .theme-switch {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    background: var(--mono-3);
+    border: 1px solid var(--mono-line);
+    border-radius: var(--r);
+    padding: 2px;
+    gap: 2px;
+  }
+  .theme-switch button {
+    height: 28px;
+    border-radius: 2px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--mono-muted);
+    transition: background 0.12s, color 0.12s;
+  }
+  .theme-switch button.active {
+    background: var(--mono-2);
+    color: #FFFFFF;
+    font-weight: 700;
+    box-shadow: inset 0 0 0 1px var(--mono-line);
+  }
+
+  .main-col { display: flex; flex-direction: column; min-width: 0; }
+  .topbar {
+    height: 54px;
+    background: var(--card);
+    border-bottom: 1px solid var(--line-2);
+    padding: 0 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+  .mob-btn {
+    display: none;
+    width: 34px;
+    height: 34px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--r);
+    align-items: center;
+    justify-content: center;
+    font-size: 16px;
+  }
+  .crumb {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .top-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+  .content { padding: 22px 24px 36px; min-width: 0; max-width: 1420px; width: 100%; }
+
+  /* Controls */
+  .btn {
+    height: 32px;
+    padding: 0 13px;
+    border-radius: var(--r);
+    border: 1px solid var(--line-2);
+    background: var(--card);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+    transition: background 0.1s, border-color 0.1s, color 0.1s, transform 0.08s;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--ink); background: var(--subtle); }
+  .btn:active:not(:disabled) { transform: translateY(1px); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--crimson); border-color: var(--crimson); color: #FFFFFF; }
+  .btn-primary:hover:not(:disabled) { background: var(--crimson-hi); border-color: var(--crimson-hi); color: #FFFFFF; }
+  .btn-ink { background: var(--ink); border-color: var(--ink); color: var(--card); }
+  .btn-ink:hover:not(:disabled) { background: var(--crimson); border-color: var(--crimson); color: #FFFFFF; }
+  .btn-danger { color: var(--crimson); border-color: var(--crimson-bdr); background: var(--crimson-soft); }
+  .btn-danger:hover:not(:disabled) { background: var(--crimson); border-color: var(--crimson); color: #FFFFFF; }
+  .btn-active { background: var(--ink); border-color: var(--ink); color: var(--card); }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--muted); }
+  .btn-ghost:hover:not(:disabled) { border-color: var(--line); background: var(--subtle); color: var(--ink); }
+  .btn-sm { height: 28px; padding: 0 10px; font-size: 12px; }
+  .btn-icon { width: 28px; padding: 0; }
+  .btn svg { width: 14px; height: 14px; stroke: currentColor; flex-shrink: 0; }
+
+  .input, .select, .textarea {
+    height: 34px;
+    padding: 0 10px;
+    border-radius: var(--r);
+    background: var(--card);
+    border: 1px solid var(--line-2);
+    color: var(--ink);
+    font-size: 13px;
+    outline: none;
+    min-width: 0;
+  }
+  .textarea { height: auto; padding: 8px 10px; line-height: 1.45; }
+  .input:focus, .select:focus, .textarea:focus { border-color: var(--ink); }
+  .select-sm { height: 30px; font-size: 12px; padding: 0 8px; }
+
+  /* Switch */
+  .switch { position: relative; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; user-select: none; }
+  .switch input { position: absolute; opacity: 0; width: 0; height: 0; }
+  .sw-track {
+    width: 34px;
+    height: 18px;
+    border-radius: 2px;
+    background: var(--subtle);
+    border: 1px solid var(--line-2);
+    position: relative;
+    flex-shrink: 0;
+    transition: background 0.14s, border-color 0.14s;
+  }
+  .sw-track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    background: var(--dim);
+    transition: transform 0.14s, background 0.14s;
+  }
+  .switch input:checked + .sw-track { background: var(--mono-bg); border-color: var(--mono-bg); }
+  html.dark .switch input:checked + .sw-track { background: var(--subtle); border-color: var(--crimson); }
+  .switch input:checked + .sw-track::after { transform: translateX(16px); background: var(--crimson); }
+  .switch input:focus-visible + .sw-track { outline: 2px solid var(--crimson); outline-offset: 2px; }
+
+  /* Indicators & Badges */
+  .dot { width: 8px; height: 8px; border-radius: 1px; display: inline-block; background: var(--dim); flex-shrink: 0; }
+  .dot.ok { background: var(--ok); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--crimson); }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border-radius: 2px;
+    background: var(--subtle);
+    border: 1px solid var(--line);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--ink);
+    white-space: nowrap;
+  }
+  .badge.ok { background: var(--ok-soft); border-color: var(--ok-bdr); color: var(--ok-text); }
+  .badge.warn { background: var(--warn-soft); border-color: var(--warn-bdr); color: var(--warn-text); }
+  .badge.err { background: var(--crimson-soft); border-color: var(--crimson-bdr); color: var(--crimson); }
+  .badge.ink { background: var(--ink); border-color: var(--ink); color: var(--card); }
+
+  .chip-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .chip {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 2px;
+    border: 1px solid var(--line-2);
+    background: var(--card);
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+    transition: background 0.1s, border-color 0.1s, color 0.1s;
+  }
+  .chip:hover { border-color: var(--ink); color: var(--ink); }
+  .chip.active { background: var(--ink); border-color: var(--ink); color: var(--card); }
+
+  .seg {
+    display: inline-flex;
+    border: 1px solid var(--line-2);
+    border-radius: var(--r);
+    background: var(--subtle);
+    padding: 2px;
+    gap: 2px;
+  }
+  .seg button {
+    padding: 4px 10px;
+    border-radius: 2px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .seg button.active { background: var(--ink); color: var(--card); }
+
+  /* Sub-tabs */
+  .subtabs {
+    display: flex;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--line-2);
+    margin-bottom: 18px;
+    gap: 2px;
+  }
+  .subtab {
+    padding: 10px 15px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    transition: color 0.1s, border-color 0.1s;
+  }
+  .subtab:hover { color: var(--ink); }
+  .subtab.active { color: var(--crimson); border-bottom-color: var(--crimson); }
+
+  /* Layout & Cards */
+  .page-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px;
+    margin-bottom: 18px;
+  }
+  .page-title {
+    margin: 0;
+    font-size: 26px;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    line-height: 1.06;
+  }
+  .page-sub { margin: 5px 0 0; font-size: 13px; color: var(--muted); max-width: 68ch; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    box-shadow: var(--shadow-sm);
+    min-width: 0;
+    overflow: hidden;
+  }
+  .card-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card-title {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .card-body { padding: 16px; }
+  .card-foot {
+    padding: 11px 16px;
+    border-top: 1px solid var(--line);
+    background: var(--subtle);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  /* Deep Ink Monolith Hero */
+  .monolith {
+    background: var(--mono-bg);
+    color: var(--mono-fg);
+    border: 1px solid var(--mono-line);
+    border-radius: var(--r);
+    box-shadow: var(--shadow-mono);
+    min-width: 0;
+    overflow: hidden;
+  }
+  .mono-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--mono-line);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .mono-title {
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .mono-seg {
+    display: inline-flex;
+    background: var(--mono-3);
+    border: 1px solid var(--mono-line);
+    border-radius: 3px;
+    padding: 2px;
+    gap: 2px;
+  }
+  .mono-seg button {
+    padding: 3px 9px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--mono-muted);
+    border-radius: 2px;
+  }
+  .mono-seg button.active { background: var(--crimson); color: #FFFFFF; font-weight: 700; }
+
+  /* KPI & Grids */
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .kpi-card {
+    padding: 16px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 122px;
+    border-top: 3px solid var(--ink);
+  }
+  .kpi-card.accent { border-top-color: var(--crimson); }
+  .kpi-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .kpi-lbl {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .kpi-val {
+    font-size: 28px;
+    font-weight: 800;
+    letter-spacing: -0.04em;
+    line-height: 1.05;
+    font-variant-numeric: tabular-nums;
+    margin-top: 4px;
+  }
+  .kpi-foot {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .grid-hero { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); gap: 16px; margin-bottom: 16px; }
+  .grid-even { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .mb-16 { margin-bottom: 16px; }
+
+  .mini-meters { display: grid; gap: 6px; width: 100%; }
+  .mm-row { display: grid; grid-template-columns: 38px minmax(0, 1fr) 36px; gap: 8px; align-items: center; font-family: var(--mono); font-size: 12px; }
+  .bar { height: 5px; background: var(--subtle); overflow: hidden; border-radius: 1px; }
+  .bar-fill { height: 100%; background: var(--ink); }
+  .bar-fill.ok { background: var(--ok); }
+  .bar-fill.warn { background: var(--warn); }
+  .bar-fill.err { background: var(--crimson); }
+
+  .kv {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 9px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .kv:last-child { border-bottom: none; }
+  .kv-k { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .kv-v { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px; min-width: 0; }
+
+  /* Server cards */
+  .srv-card { padding: 16px; display: grid; gap: 12px; border-top: 3px solid var(--ink); }
+  .srv-card.primary { border-top-color: var(--crimson); }
+  .srv-card.selected { box-shadow: inset 0 0 0 1px var(--crimson); }
+
+  /* Tables */
+  .toolbar {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--subtle);
+  }
+  .bulk-bar {
+    padding: 9px 16px;
+    background: var(--mono-bg);
+    color: var(--mono-fg);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    border-bottom: 1px solid var(--mono-line);
+  }
+  .table-wrap { width: 100%; overflow-x: auto; }
+  table.tbl { width: 100%; border-collapse: collapse; min-width: 680px; }
+  table.tbl.compact { min-width: 520px; }
+  table.tbl th {
+    text-align: left;
+    padding: 10px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--dim);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    border-bottom: 2px solid var(--ink);
+    background: var(--card);
+    white-space: nowrap;
+  }
+  table.tbl td {
+    padding: 11px 14px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+    vertical-align: middle;
+  }
+  table.tbl tr:last-child td { border-bottom: none; }
+  table.tbl tbody tr:hover { background: var(--hover); }
+  table.tbl tbody tr.row-click { cursor: pointer; }
+  table.tbl tbody tr.selected { background: var(--crimson-soft); box-shadow: inset 3px 0 0 var(--crimson); }
+  .right { text-align: right; }
+  .row-actions { display: inline-flex; align-items: center; gap: 6px; justify-content: flex-end; }
+
+  .chart-tip {
+    position: absolute;
+    pointer-events: none;
+    z-index: 10;
+    background: #090A0C;
+    color: #F5F4EF;
+    border: 1px solid var(--crimson);
+    border-radius: 3px;
+    padding: 6px 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
+  /* Notice */
+  .note {
+    padding: 9px 12px;
+    background: var(--subtle);
+    border-left: 3px solid var(--ink);
+    font-size: 12px;
+    color: var(--muted);
+    margin-bottom: 12px;
+  }
+
+  /* Drawer & Modals */
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(14, 15, 17, 0.56);
+    z-index: 80;
+    display: flex;
+    justify-content: flex-end;
+  }
+  .backdrop.center { justify-content: center; align-items: center; padding: 16px; }
+  .drawer {
+    width: 460px;
+    max-width: 100%;
+    height: 100%;
+    background: var(--card);
+    border-left: 2px solid var(--ink);
+    display: flex;
+    flex-direction: column;
+    animation: sl 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes sl { from { transform: translateX(28px); opacity: 0.7; } to { transform: translateX(0); opacity: 1; } }
+  .drawer-head {
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--line-2);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .drawer-tabs {
+    display: flex;
+    border-bottom: 1px solid var(--line-2);
+    background: var(--subtle);
+    overflow-x: auto;
+  }
+  .dtab {
+    flex: 1;
+    padding: 11px 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    white-space: nowrap;
+    text-align: center;
+  }
+  .dtab.active { color: var(--crimson); border-bottom-color: var(--crimson); background: var(--card); }
+  .drawer-body { padding: 18px; overflow-y: auto; flex: 1; }
+  .drawer-foot {
+    padding: 12px 18px;
+    border-top: 1px solid var(--line-2);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .modal {
+    width: 660px;
+    max-width: 100%;
+    max-height: 90vh;
+    background: var(--card);
+    border: 2px solid var(--ink);
+    border-radius: var(--r);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.36);
+  }
+  .modal.sm { width: 460px; }
+  .modal-head {
+    padding: 13px 18px;
+    border-bottom: 1px solid var(--line-2);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 10px;
+  }
+  .modal-body { padding: 18px; overflow-y: auto; flex: 1; }
+  .modal-foot {
+    padding: 12px 18px;
+    border-top: 1px solid var(--line-2);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 13px; }
+  .field label { font-family: var(--mono); font-size: 12px; font-weight: 700; color: var(--muted); }
+  .form-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .inline-row { display: flex; align-items: center; gap: 8px; }
+  .inline-row > .input { flex: 1; }
+
+  .proto-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+  .proto-pill {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 2px;
+    border: 1px solid var(--line-2);
+    background: var(--subtle);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+  .proto-pill:hover { border-color: var(--ink); color: var(--ink); }
+  .proto-pill.active { background: var(--ink); border-color: var(--ink); color: var(--card); }
+
+  .code {
+    background: var(--mono-bg);
+    color: var(--mono-fg);
+    border: 1px solid var(--mono-line);
+    border-radius: var(--r);
+    padding: 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre;
+    margin: 0;
+  }
+  .log-box {
+    background: var(--mono-bg);
+    color: #E2E5EB;
+    border: 1px solid var(--mono-line);
+    border-radius: var(--r);
+    padding: 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+    max-height: 340px;
+    overflow: auto;
+  }
+  .log-line {
+    display: grid;
+    grid-template-columns: 74px 62px 104px minmax(0, 1fr);
+    gap: 8px;
+    padding: 4px 6px;
+    border-bottom: 1px solid var(--mono-line);
+  }
+  .log-line:last-child { border-bottom: none; }
+
+  .cmdk-item {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    gap: 10px;
+  }
+  .cmdk-item:hover, .cmdk-item.active { background: var(--ink); color: var(--card); }
+  .cmdk-item:hover .muted, .cmdk-item.active .muted { color: var(--mono-muted); }
+
+  .phone-frame {
+    background: var(--mono-bg);
+    color: var(--mono-fg);
+    border-radius: 22px;
+    padding: 18px 16px;
+    border: 3px solid var(--mono-line);
+    max-width: 310px;
+    margin: 0 auto;
+    box-shadow: 0 20px 44px rgba(0, 0, 0, 0.34);
+  }
+  .qr-box {
+    background: #FFFFFF;
+    padding: 10px;
+    border: 1px solid var(--line-2);
+    border-radius: var(--r);
+    display: inline-flex;
+  }
+  .collapse-btn {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 12px;
+    background: var(--subtle);
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    font-family: var(--mono);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .collapse-btn:hover { border-color: var(--ink); }
+
+  .chk-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 11px;
+    border: 1px solid var(--line);
+    border-radius: var(--r);
+    margin-bottom: 7px;
+    gap: 10px;
+    background: var(--card);
+  }
+  .chk-label { display: flex; align-items: center; gap: 9px; cursor: pointer; font-size: 13px; }
+  .chk-label input[type="checkbox"], .tbl input[type="checkbox"] { width: 15px; height: 15px; accent-color: var(--crimson); cursor: pointer; }
+
+  .toasts { position: fixed; bottom: 18px; right: 18px; z-index: 120; display: grid; gap: 8px; max-width: calc(100vw - 36px); }
+  .toast {
+    background: var(--mono-bg);
+    color: var(--mono-fg);
+    border: 1px solid var(--mono-line);
+    border-left: 4px solid var(--crimson);
+    padding: 10px 14px;
+    font-family: var(--mono);
+    font-size: 12px;
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3);
+  }
+
+  @media (max-width: 1180px) {
+    .kpi-grid, .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-hero, .grid-even { grid-template-columns: 1fr; }
+    .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 840px) {
+    .shell { grid-template-columns: 1fr; }
+    .rail {
+      position: fixed;
+      left: 0;
+      top: 0;
+      width: 248px;
+      transform: translateX(-100%);
+      transition: transform 0.16s ease;
+    }
+    .rail.open { transform: translateX(0); }
+    .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.58); z-index: 35; }
+    .mob-btn { display: inline-flex; }
+    .topbar { padding: 0 14px; }
+    .content { padding: 16px 14px 28px; }
+    .kpi-grid, .grid-3, .grid-4, .form-2 { grid-template-columns: 1fr; }
+    .hide-sm { display: none; }
+    .log-line { grid-template-columns: 68px 56px minmax(0, 1fr); }
+    .log-src { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+  <div id="scrim" class="scrim hidden" onclick="toggleMob(false)"></div>
+  <aside id="rail" class="rail">
+    <div class="brand">
+      <div class="brand-word"><span class="brand-bar"></span>HYDRA <span class="brand-ver">4.0</span></div>
+    </div>
+    <div class="rail-node">
+      <label class="rail-lbl" for="node-sel">Сервер</label>
+      <select id="node-sel" class="node-sel" onchange="selectNode(this.value)"></select>
+    </div>
+    <nav id="rail-nav" class="rail-nav"></nav>
+    <div class="rail-foot">
+      <div class="core-pill">
+        <span class="dot ok"></span>
+        <span id="rail-core-txt">Ядро работает</span>
+      </div>
+      <div class="theme-switch" role="group" aria-label="Тема">
+        <button id="th-light" type="button" onclick="setTheme('light')">Фарфор</button>
+        <button id="th-dark" type="button" onclick="setTheme('dark')">Графит</button>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main-col">
+    <header class="topbar">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0">
+        <button class="mob-btn" type="button" onclick="toggleMob()" aria-label="Меню">☰</button>
+        <div id="crumb" class="crumb"></div>
+      </div>
+      <div class="top-actions">
+        <button class="btn btn-sm" type="button" onclick="openCmdK()">
+          <svg viewBox="0 0 24 24" fill="none" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span class="hide-sm">Ctrl+K</span>
+        </button>
+        <button id="priv-btn" class="btn btn-sm" type="button" onclick="togglePrivacy()">Скрыть</button>
+        <button id="top-apply" class="btn btn-sm btn-primary hidden" type="button" onclick="openApplyModal()"></button>
+      </div>
+    </header>
+    <main id="content" class="content"></main>
+  </div>
+</div>
+
+<div id="overlay"></div>
+<div id="toasts" class="toasts"></div>
+
+<script>
+const NAV = [
+  { id:'overview', idx:'01', label:'Обзор' },
+  { id:'inbounds', idx:'02', label:'Инбаунды', c:()=>S.inbounds.filter(i=>i.enabled).length },
+  { id:'users', idx:'03', label:'Пользователи', c:()=>S.users.filter(u=>u.status==='active').length },
+  { id:'routing', idx:'04', label:'Маршрутизация', c:()=>S.rules.filter(r=>r.enabled).length },
+  { id:'servers', idx:'05', label:'Серверы', c:()=>S.nodes.filter(n=>n.id!=='all').length },
+  { id:'system', idx:'06', label:'Система' }
+];
+
+const PROTO_LIST = [
+  'VLESS Reality', 'VLESS XHTTP', 'AnyTLS', 'Hysteria2',
+  'AmneziaWG', 'NaiveProxy', 'MTProto', 'VK Calls',
+  'Trojan', 'ShadowTLS', 'VLESS + CDN'
+];
+
+const PROTO_META = {
+  'VLESS Reality': { net:'TCP', defPort:443, sniBased:true },
+  'VLESS XHTTP':   { net:'TCP', defPort:443, sniBased:true },
+  'AnyTLS':        { net:'TCP', defPort:443, sniBased:true },
+  'Hysteria2':     { net:'UDP', defPort:8443, sniBased:false },
+  'AmneziaWG':     { net:'UDP', defPort:51820, sniBased:false },
+  'NaiveProxy':    { net:'TCP', defPort:9443, sniBased:false },
+  'MTProto':       { net:'TCP', defPort:8888, sniBased:false },
+  'VK Calls':      { net:'MUX', defPort:0, sniBased:false },
+  'Trojan':        { net:'TCP', defPort:443, sniBased:true },
+  'ShadowTLS':     { net:'TCP', defPort:443, sniBased:true },
+  'VLESS + CDN':   { net:'WS',  defPort:443, sniBased:true }
+};
+
+const DECOY_OPTIONS = [
+  { id:'status', label:'Статус-страница' },
+  { id:'docs', label:'Документация' },
+  { id:'landing', label:'Лендинг' },
+  { id:'blog', label:'Блог' },
+  { id:'portfolio', label:'Портфолио' },
+  { id:'none', label:'Отключена' }
+];
+
+const CLIENT_FORMATS = [
+  { id:'auto', label:'Авто' },
+  { id:'hydrabox', label:'HydraBox' },
+  { id:'happ', label:'Happ' },
+  { id:'clash', label:'Clash' },
+  { id:'singbox', label:'Sing-Box' },
+  { id:'shadowrocket', label:'Shadowrocket' }
+];
+
+const WARP_LOCS = [
+  { code:'AMS', ping:'4 мс', label:'Амстердам' },
+  { code:'FRA', ping:'7 мс', label:'Франкфурт' },
+  { code:'HEL', ping:'11 мс', label:'Хельсинки' }
+];
+
+const TF = {
+  '24h': { l:['00:00','03:00','06:00','09:00','12:00','15:00','18:00','21:00','24:00'], dl:[148,98,132,246,368,412,382,448,314], ul:[32,21,29,56,84,96,87,108,71] },
+  '7d':  { l:['Пн','Вт','Ср','Чт','Пт','Сб','Вс'], dl:[274,312,346,298,422,464,412], ul:[64,72,81,69,97,114,96] },
+  '30d': { l:['01.12','05.12','10.12','15.12','20.12','26.12'], dl:[210,264,312,354,388,412], ul:[47,61,72,82,91,96] }
+};
+
+const S = {
+  sec: 'overview',
+  sysTab: 'security',
+  theme: 'light',
+  node: 'all',
+  privacy: false,
+  tf: '24h',
+  pending: [],
+
+  ibSearch: '',
+  ibFilter: 'all',
+  ibJsonOpen: false,
+
+  uSearch: '',
+  uFilter: 'all',
+  selUsers: new Set(),
+  drawerUid: null,
+  dTab: 'sub',
+  cFmt: 'auto',
+  showManualUris: false,
+
+  rtInput: 'chatgpt.com',
+  rtResult: null,
+  warpOn: true,
+  warpIdx: 0,
+  dnsOn: true,
+  dnsResolver: 'Cloudflare',
+
+  cascadeOn: true,
+  cascadeIn: 'nl-ams',
+  cascadeOut: 'de-fra',
+
+  logFilter: 'all',
+  logQ: '',
+  logPause: false,
+
+  banIp: '',
+  banReason: '',
+
+  showToken: false,
+  tg: {
+    enabled: true,
+    token: '7492018431:AAH8f9kL2mN5pQ8rS1tU4vW7xY0z',
+    admins: '482910442, 193847221',
+    nExpiry: true,
+    nQuota: true,
+    nBan: true,
+    nServer: true
+  },
+  subCfg: {
+    domain: 'sub.example.com',
+    decoy: 'status',
+    interval: '12'
+  },
+  panelCfg: {
+    path: '/panel',
+    port: '8448'
+  },
+
+  cmdQ: '',
+  cmdIdx: 0,
+  modal: null,
+  draft: null,
+
+  nodes: [
+    { id:'all', name:'Все серверы', ip:'185.220.101.14', ping:'—', cpu:14, ram:39, disk:28, up:'24д 11ч', conns:47, dl:412, ul:96, monthGb:3420, inSub:true, role:'summary' },
+    { id:'nl-ams', name:'NL-AMS · основной', ip:'185.220.101.14', ping:'0 мс', cpu:16, ram:41, disk:32, up:'24д 11ч', conns:29, dl:268, ul:64, monthGb:2180, inSub:true, role:'primary' },
+    { id:'de-fra', name:'DE-FRA', ip:'194.36.89.42', ping:'14 мс', cpu:9, ram:27, disk:19, up:'41д 03ч', conns:12, dl:102, ul:22, monthGb:890, inSub:true, role:'exit' },
+    { id:'fi-hel', name:'FI-HEL', ip:'95.216.178.5', ping:'22 мс', cpu:19, ram:44, disk:31, up:'16д 19ч', conns:6, dl:42, ul:10, monthGb:350, inSub:true, role:'edge' }
+  ],
+
+  inbounds: [
+    { id:'ib1', name:'Основной Reality', proto:'VLESS Reality', port:443, domain:'edge.example.com', sni:'www.apple.com', fp:'chrome', pubKey:'mT9wK2rP7xL4nQ1vB8cZ5yJ0dF6hG3sA2eR9uW4iO1M', shortId:'a1b2c3d4', conns:21, trafficGb:1480, enabled:true },
+    { id:'ib2', name:'Мобильный XHTTP', proto:'VLESS XHTTP', port:443, domain:'x.example.com', path:'/xhttp', decoy:'docs', conns:9, trafficGb:640, enabled:true },
+    { id:'ib3', name:'AnyTLS', proto:'AnyTLS', port:443, domain:'tls.example.com', decoy:'status', conns:6, trafficGb:310, enabled:true },
+    { id:'ib4', name:'Игровой Hysteria2', proto:'Hysteria2', port:8443, domain:'hy.example.com', upMbps:100, downMbps:300, obfsPass:'h2_9fK3mP7xQ1', conns:5, trafficGb:520, enabled:true },
+    { id:'ib5', name:'AmneziaWG', proto:'AmneziaWG', port:51820, awgProfile:'Стандарт 3.1', subnet:'10.8.0.0/24', mtu:1280, conns:3, trafficGb:290, enabled:true },
+    { id:'ib6', name:'NaiveProxy', proto:'NaiveProxy', port:9443, domain:'np.example.com', decoy:'landing', conns:2, trafficGb:125, enabled:true },
+    { id:'ib7', name:'Telegram MTProto', proto:'MTProto', port:8888, mtMode:'Fake-TLS', mtDomain:'tg.example.com', mtSecret:'ee84f92a11c7d3b50298fa4412c09e77', conns:1, trafficGb:55, enabled:true },
+    { id:'ib8', name:'Резерв VK Calls', proto:'VK Calls', port:0, rooms:4, mux:true, conns:0, trafficGb:0, enabled:false }
+  ],
+
+  users: [
+    {
+      id:'u1', name:'aleksey_m', online:true, dl:284, ul:41, quota:1000, days:18, hwidMax:4,
+      uuid:'8f4c12ab-9e31-47d0-b5a2-3e91f00c4d11', status:'active',
+      inbounds:['ib1','ib2','ib3','ib4','ib5'],
+      devices:[
+        { id:'d1', model:'MacBook Pro M3', os:'macOS 15.2', app:'Happ 3.8', ip:'91.192.44.18', seen:'сейчас' },
+        { id:'d2', model:'iPhone 16 Pro', os:'iOS 18.2', app:'Shadowrocket', ip:'178.176.212.9', seen:'4 мин' }
+      ]
+    },
+    {
+      id:'u2', name:'daria_k', online:true, dl:142, ul:19, quota:250, days:3, hwidMax:2,
+      uuid:'4d2e89bc-1c44-4209-a6f1-82b1e4099c33', status:'active',
+      inbounds:['ib1','ib2','ib4','ib6'],
+      devices:[
+        { id:'d3', model:'Pixel 9', os:'Android 15', app:'FlClash 0.8', ip:'85.249.17.104', seen:'сейчас' },
+        { id:'d4', model:'Desktop PC', os:'Windows 11', app:'Happ 3.8', ip:'85.249.17.104', seen:'2 ч' }
+      ]
+    },
+    {
+      id:'u3', name:'dev_team', online:true, dl:612, ul:188, quota:0, days:999, hwidMax:6,
+      uuid:'a91f0074-b122-4a8e-9981-d41c2f7a0b82', status:'active',
+      inbounds:['ib1','ib2','ib3','ib4','ib5','ib6','ib7'],
+      devices:[
+        { id:'d5', model:'workstation-01', os:'Linux 6.12', app:'Sing-Box 1.11', ip:'195.201.44.91', seen:'сейчас' },
+        { id:'d6', model:'Mac Studio', os:'macOS 15.1', app:'Happ 3.8', ip:'77.88.14.66', seen:'12 мин' }
+      ]
+    },
+    {
+      id:'u4', name:'mikhail_v', online:false, dl:89, ul:11, quota:100, days:2, hwidMax:2,
+      uuid:'c7b341e0-8d91-4f5c-b012-772e11ab9d05', status:'active',
+      inbounds:['ib1','ib2'],
+      devices:[
+        { id:'d7', model:'iPhone 14', os:'iOS 17.7', app:'Shadowrocket', ip:'109.252.91.44', seen:'6 ч' }
+      ]
+    },
+    {
+      id:'u5', name:'irina_s', online:true, dl:54, ul:8, quota:200, days:24, hwidMax:3,
+      uuid:'21e9f8a4-6f02-44d1-90cc-55aa12be8f71', status:'active',
+      inbounds:['ib1','ib4','ib5','ib7'],
+      devices:[
+        { id:'d8', model:'Galaxy S24', os:'Android 14', app:'Happ 3.7', ip:'188.162.19.77', seen:'сейчас' }
+      ]
+    },
+    {
+      id:'u6', name:'igor_old', online:false, dl:119, ul:14, quota:120, days:0, hwidMax:2,
+      uuid:'99ac3e12-55b0-40e7-a119-0e7b88cc2f10', status:'disabled',
+      inbounds:['ib1'],
+      devices:[]
+    }
+  ],
+
+  rules: [
+    { id:'r1', label:'Локальные сети', type:'IP', value:'private', target:'direct', enabled:true },
+    { id:'r2', label:'AI-сервисы', type:'Категория', value:'openai, claude, gemini', target:'warp', enabled:true },
+    { id:'r3', label:'РФ-сайты', type:'Категория', value:'ru, gosuslugi.ru', target:'direct', enabled:true },
+    { id:'r4', label:'YouTube', type:'Домен', value:'youtube.com, googlevideo.com', target:'de-fra', enabled:true },
+    { id:'r5', label:'Торренты', type:'Торренты', value:'bittorrent', target:'block', enabled:true }
+  ],
+
+  secMods: [
+    { id:'s1', name:'AntiScan / AntiDPI', desc:'Отбрасывает подозрительные сканирования TLS', blocked:1428, on:true },
+    { id:'s2', name:'Fail2ban', desc:'Блокирует перебор паролей SSH и панели', blocked:312, on:true },
+    { id:'s3', name:'Honeypot', desc:'Ловит сканеры портов на портах-ловушках', blocked:689, on:true },
+    { id:'s4', name:'IPBan', desc:'Фильтрация по спискам вредоносных адресов', blocked:2140, on:true }
+  ],
+
+  bans: [
+    { ip:'45.148.10.214', src:'AntiScan', reason:'Сканирование TLS / SNI', time:'14 мин' },
+    { ip:'193.142.147.88', src:'Honeypot', reason:'Сканирование портов', time:'1 ч' },
+    { ip:'185.224.128.19', src:'Fail2ban', reason:'Перебор SSH', time:'3 ч' },
+    { ip:'91.92.241.5', src:'IPBan', reason:'Вредоносный адрес', time:'6 ч' }
+  ],
+
+  backups: [
+    { id:'bk-20261226', ts:'26.12.2026 04:00', size:'14.2 МБ', note:'Автоматический' },
+    { id:'bk-20261224', ts:'24.12.2026 19:12', size:'13.9 МБ', note:'Ручная копия' }
+  ],
+
+  logs: [
+    { ts:'16:28:14', lvl:'INFO', src:'вход', msg:'aleksey_m подключился · Основной Reality (91.192.44.18)' },
+    { ts:'16:27:55', lvl:'WARN', src:'защита', msg:'Неизвестный SNI от 45.148.10.214 — показана заглушка' },
+    { ts:'16:27:12', lvl:'INFO', src:'вход', msg:'daria_k подключилась · Мобильный XHTTP (85.249.17.104)' },
+    { ts:'16:26:04', lvl:'ERR',  src:'сервер', msg:'FI-HEL кратковременный таймаут (2.1 с), соединение восстановлено' },
+    { ts:'16:24:19', lvl:'INFO', src:'система', msg:'Служба DNSCrypt работает штатно (Cloudflare)' },
+    { ts:'16:21:08', lvl:'INFO', src:'вход', msg:'dev_team подключился · AmneziaWG (195.201.44.91)' }
+  ]
+};
+
+const esc = s => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const rhex = n => Array.from({length:n}, ()=>'abcdef0123456789'[Math.floor(Math.random()*16)]).join('');
+const rkey = (n=43) => Array.from({length:n}, ()=>'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[Math.floor(Math.random()*64)]).join('');
+const ruid = () => `${rhex(8)}-${rhex(4)}-4${rhex(3)}-${'89ab'[Math.floor(Math.random()*4)]}${rhex(3)}-${rhex(12)}`;
+
+function mask(val, kind='text'){
+  const s = String(val);
+  if (!S.privacy || s === '—') return s;
+  if (kind === 'ip') return s.replace(/\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b/g, '$1.$2.•••.•••');
+  if (kind === 'domain') return '•••.' + (s.split('.').pop() || 'com');
+  if (kind === 'secret') return s.slice(0, 6) + '••••••••••••';
+  if (kind === 'url') return 'https://•••.•••/s/••••••••';
+  return s
+    .replace(/\b(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}\b/g, '$1.$2.•••.•••')
+    .replace(/([a-z0-9-]+\.)+example\.com/gi, '•••.example.com');
+}
+
+function stage(summary){
+  S.pending.push({ id:'p'+Date.now()+Math.random().toString(16).slice(2,6), summary });
+  renderChrome();
+}
+
+function toast(msg){
+  const box = document.getElementById('toasts');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  el.textContent = msg;
+  box.appendChild(el);
+  setTimeout(() => el.remove(), 2600);
+}
+
+function copyText(text, label){
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).catch(()=>{});
+  }
+  toast('Скопировано: ' + label);
+}
+
+function curNode(){ return S.nodes.find(n => n.id === S.node) || S.nodes[0]; }
+function nodeFactor(){
+  if (S.node === 'all') return 1;
+  const n = curNode();
+  return Math.max(0.12, n.dl / 412);
+}
+
+function setTheme(mode){
+  S.theme = mode;
+  document.documentElement.classList.toggle('dark', mode === 'dark');
+  document.getElementById('th-light').classList.toggle('active', mode === 'light');
+  document.getElementById('th-dark').classList.toggle('active', mode === 'dark');
+  if (S.sec === 'system' && S.sysTab === 'panel') renderContent();
+}
+
+function togglePrivacy(){
+  S.privacy = !S.privacy;
+  render();
+  toast(S.privacy ? 'Режим скрытия включён' : 'Режим скрытия выключен');
+}
+
+function toggleMob(force){
+  const r = document.getElementById('rail');
+  const sc = document.getElementById('scrim');
+  const open = typeof force === 'boolean' ? force : !r.classList.contains('open');
+  r.classList.toggle('open', open);
+  sc.classList.toggle('hidden', !open);
+}
+
+function selectNode(id){
+  S.node = id;
+  render();
+}
+
+function go(sec, sub){
+  S.sec = sec;
+  if (sub) S.sysTab = sub;
+  toggleMob(false);
+  render();
+}
+
+function closeOvl(){
+  S.drawerUid = null;
+  S.modal = null;
+  S.draft = null;
+  renderOverlay();
+}
+
+function fmtGb(gb){
+  if (gb >= 1000) return (gb / 1000).toFixed(2).replace(/\.00$/, '') + ' ТБ';
+  return Math.round(gb) + ' ГБ';
+}
+
+function fmtAddr(ib){
+  if (ib.proto === 'VK Calls') return `${ib.rooms || 4} комн.`;
+  const net = PROTO_META[ib.proto]?.net || 'TCP';
+  const port = `${net} :${ib.port}`;
+  if (ib.domain) return `${port} · ${mask(ib.domain, 'domain')}`;
+  if (ib.mtDomain) return `${port} · ${mask(ib.mtDomain, 'domain')}`;
+  return port;
+}
+
+function userStatusMeta(u){
+  if (u.status === 'disabled') return { label:'Отключён', cls:'err' };
+  if (u.days <= 0) return { label:'Истёк', cls:'err' };
+  if (u.quota > 0 && (u.dl + u.ul) >= u.quota) return { label:'Лимит', cls:'err' };
+  if (u.days <= 5) return { label:'Истекает', cls:'warn' };
+  return { label: u.online ? 'Онлайн' : 'Активен', cls: u.online ? 'ok' : '' };
+}
+
+function subUrl(u, fmt){
+  const base = `https://${S.subCfg.domain}/s/${u.uuid.slice(0,8)}`;
+  return fmt && fmt !== 'auto' ? `${base}?client=${fmt}` : base;
+}
+
+function inboundUri(ib, u){
+  const host = ib.domain || ib.mtDomain || curNode().ip;
+  const tag = encodeURIComponent(ib.name);
+  if (ib.proto === 'VLESS Reality') return `vless://${u.uuid}@${host}:${ib.port}?security=reality&sni=${ib.sni||'www.apple.com'}&fp=${ib.fp||'chrome'}&pbk=${(ib.pubKey||'').slice(0,18)}...&sid=${ib.shortId||'a1b2'}#${tag}`;
+  if (ib.proto === 'VLESS XHTTP') return `vless://${u.uuid}@${host}:${ib.port}?type=xhttp&path=${encodeURIComponent(ib.path||'/xhttp')}&security=tls#${tag}`;
+  if (ib.proto === 'VLESS + CDN') return `vless://${u.uuid}@${host}:443?type=ws&path=${encodeURIComponent(ib.path||'/ws')}&security=tls#${tag}`;
+  if (ib.proto === 'AnyTLS') return `anytls://${u.uuid}@${host}:${ib.port}?sni=${host}#${tag}`;
+  if (ib.proto === 'Trojan') return `trojan://${u.uuid}@${host}:${ib.port}?sni=${host}#${tag}`;
+  if (ib.proto === 'ShadowTLS') return `ss://2022-blake3:${u.uuid.slice(0,16)}@${host}:${ib.port}?shadow-tls=1#${tag}`;
+  if (ib.proto === 'Hysteria2') return `hysteria2://${u.uuid}@${host}:${ib.port}/?sni=${host}&obfs=salamander#${tag}`;
+  if (ib.proto === 'NaiveProxy') return `naive+https://${u.name}:${u.uuid.slice(0,8)}@${host}:${ib.port}#${tag}`;
+  if (ib.proto === 'MTProto') return `tg://proxy?server=${host}&port=${ib.port}&secret=${ib.mtSecret||'ee0000'}`;
+  if (ib.proto === 'AmneziaWG') return `awg://profile/${u.name}?endpoint=${host}:${ib.port}&mtu=${ib.mtu||1280}`;
+  return `hydra-call://${host}/rooms/${ib.rooms||4}?user=${u.name}`;
+}
+
+function buildInboundJson(d){
+  const obj = { tag: d.name, protocol: d.proto, enabled: d.enabled !== false };
+  if (d.proto === 'VK Calls') {
+    obj.rooms = Number(d.rooms) || 4;
+    obj.mux = !!d.mux;
+  } else {
+    obj.network = PROTO_META[d.proto]?.net || 'TCP';
+    obj.port = Number(d.port) || 443;
+    if (d.port === 443 && PROTO_META[d.proto]?.sniBased) obj.share_port_443 = true;
+  }
+  if (d.proto === 'VLESS Reality') {
+    obj.sni = d.sni;
+    obj.fingerprint = d.fp;
+    obj.public_key = d.pubKey;
+    obj.short_id = d.shortId;
+  } else if (d.proto === 'VLESS XHTTP' || d.proto === 'VLESS + CDN') {
+    obj.domain = d.domain;
+    obj.path = d.path;
+    obj.decoy = d.decoy;
+    obj.auto_tls = true;
+  } else if (['AnyTLS','Trojan','ShadowTLS','NaiveProxy'].includes(d.proto)) {
+    obj.domain = d.domain;
+    obj.decoy = d.decoy;
+    obj.auto_tls = true;
+  } else if (d.proto === 'Hysteria2') {
+    obj.domain = d.domain;
+    obj.bandwidth_mbps = { down: Number(d.downMbps)||300, up: Number(d.upMbps)||100 };
+    obj.obfs_password = d.obfsPass;
+  } else if (d.proto === 'AmneziaWG') {
+    obj.profile = d.awgProfile;
+    obj.subnet = d.subnet;
+    obj.mtu = Number(d.mtu) || 1280;
+  } else if (d.proto === 'MTProto') {
+    obj.mode = d.mtMode;
+    obj.mask_domain = d.mtDomain;
+    obj.secret = d.mtSecret;
+  }
+  return JSON.stringify(obj, null, 2);
+}
+
+/* Charts & QR */
+function bezierPath(pts){
+  if (!pts.length) return '';
+  let d = `M ${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i], p1 = pts[i+1], mx = (p0[0] + p1[0]) / 2;
+    d += ` C ${mx.toFixed(1)},${p0[1].toFixed(1)} ${mx.toFixed(1)},${p1[1].toFixed(1)} ${p1[0].toFixed(1)},${p1[1].toFixed(1)}`;
+  }
+  return d;
+}
+
+function sparkSvg(vals, stroke='#DC2626', w=84, h=30){
+  const mx = Math.max(...vals), mn = Math.min(...vals), rng = Math.max(1, mx - mn);
+  const pts = vals.map((v, i) => [(i / (vals.length - 1)) * w, h - 4 - ((v - mn) / rng) * (h - 9)]);
+  return `<svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" style="display:block;flex-shrink:0"><path d="${bezierPath(pts)}" fill="none" stroke="${stroke}" stroke-width="2.2"/><circle cx="${pts[pts.length-1][0].toFixed(1)}" cy="${pts[pts.length-1][1].toFixed(1)}" r="3" fill="${stroke}"/></svg>`;
+}
+
+function trafficChartHtml(){
+  const f = nodeFactor();
+  const raw = TF[S.tf];
+  const dl = raw.dl.map(v => Math.round(v * f));
+  const ul = raw.ul.map(v => Math.round(v * f));
+  const W = 680, H = 228, pl = 44, pr = 16, pt = 18, pb = 28;
+  const max = Math.max(60, Math.ceil(Math.max(...dl) / 50) * 50);
+  const xs = i => pl + (i / (raw.l.length - 1)) * (W - pl - pr);
+  const ys = v => pt + (1 - v / max) * (H - pt - pb);
+  const pDl = dl.map((v, i) => [xs(i), ys(v)]);
+  const pUl = ul.map((v, i) => [xs(i), ys(v)]);
+  const dDl = bezierPath(pDl);
+  const dUl = bezierPath(pUl);
+  const area = `${dDl} L ${xs(raw.l.length-1).toFixed(1)},${(H-pb)} L ${pl},${(H-pb)} Z`;
+  const grid = [0, 0.25, 0.5, 0.75, 1].map(k => {
+    const y = ys(max * k).toFixed(1);
+    return `<line x1="${pl}" y1="${y}" x2="${W-pr}" y2="${y}" stroke="#23262D" stroke-width="1"/><text x="${pl-8}" y="${+y+4}" text-anchor="end" fill="#8E95A2" font-size="12" font-family="ui-monospace,monospace">${Math.round(max*k)}</text>`;
+  }).join('');
+  const labels = raw.l.map((lb, i) => `<text x="${xs(i).toFixed(1)}" y="${H-6}" text-anchor="middle" fill="#8E95A2" font-size="12" font-family="ui-monospace,monospace">${lb}</text>`).join('');
+  const hits = raw.l.map((lb, i) => `<rect x="${(xs(i)-28).toFixed(1)}" y="0" width="56" height="${H}" fill="transparent" data-lbl="${lb}" data-dl="${dl[i]}" data-ul="${ul[i]}" data-cx="${xs(i).toFixed(1)}" onmouseenter="showTip(this)" onmouseleave="hideTip()"/>`).join('');
+  return `<div style="position:relative;padding:12px 14px 10px" id="chart-wrap">
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block">
+      <defs>
+        <linearGradient id="sgGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22"/>
+          <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      ${grid}
+      <path d="${area}" fill="url(#sgGrad)"/>
+      <path d="${dDl}" fill="none" stroke="#F5F4EF" stroke-width="2.4"/>
+      <path d="${dUl}" fill="none" stroke="#EF4444" stroke-width="2"/>
+      <line id="tip-x" x1="0" y1="${pt}" x2="0" y2="${H-pb}" stroke="#EF4444" stroke-width="1" stroke-dasharray="3 3" opacity="0"/>
+      ${labels}
+      ${hits}
+    </svg>
+    <div id="chart-tip" class="chart-tip hidden"></div>
+  </div>`;
+}
+
+function showTip(el){
+  const tip = document.getElementById('chart-tip');
+  const ln = document.getElementById('tip-x');
+  if (!tip || !ln) return;
+  const cx = Number(el.dataset.cx);
+  ln.setAttribute('x1', cx); ln.setAttribute('x2', cx); ln.setAttribute('opacity', '1');
+  tip.innerHTML = `<div style="color:#989DA6;margin-bottom:2px">${esc(el.dataset.lbl)}</div><div>↓ ${el.dataset.dl} Мбит/с · ↑ ${el.dataset.ul} Мбит/с</div>`;
+  tip.classList.remove('hidden');
+  const pct = (cx / 680) * 100;
+  tip.style.left = Math.min(72, Math.max(4, pct - 12)) + '%';
+  tip.style.top = '16px';
+}
+function hideTip(){
+  const tip = document.getElementById('chart-tip');
+  const ln = document.getElementById('tip-x');
+  if (tip) tip.classList.add('hidden');
+  if (ln) ln.setAttribute('opacity', '0');
+}
+
+function qrSvg(seedStr, size=126){
+  const n = 21;
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) h = Math.imul(h ^ seedStr.charCodeAt(i), 16777619);
+  const cell = size / n;
+  let rects = '';
+  const inFinder = (r, c) => (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+  const finderRect = (x, y) => `<rect x="${(x*cell).toFixed(1)}" y="${(y*cell).toFixed(1)}" width="${(7*cell).toFixed(1)}" height="${(7*cell).toFixed(1)}" fill="#141517"/><rect x="${((x+1)*cell).toFixed(1)}" y="${((y+1)*cell).toFixed(1)}" width="${(5*cell).toFixed(1)}" height="${(5*cell).toFixed(1)}" fill="#FFFFFF"/><rect x="${((x+2)*cell).toFixed(1)}" y="${((y+2)*cell).toFixed(1)}" width="${(3*cell).toFixed(1)}" height="${(3*cell).toFixed(1)}" fill="#141517"/>`;
+  rects += finderRect(0, 0) + finderRect(n-7, 0) + finderRect(0, n-7);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) {
+      if (inFinder(r, c)) continue;
+      if ((r === 6 || c === 6) && (r + c) % 2 === 0) {
+        rects += `<rect x="${(c*cell).toFixed(1)}" y="${(r*cell).toFixed(1)}" width="${cell.toFixed(1)}" height="${cell.toFixed(1)}" fill="#141517"/>`;
+        continue;
+      }
+      const v = Math.imul(h ^ (r * 37 + c * 17), 2246822507) >>> 0;
+      if ((v % 10) < 5) {
+        rects += `<rect x="${(c*cell).toFixed(1)}" y="${(r*cell).toFixed(1)}" width="${cell.toFixed(1)}" height="${cell.toFixed(1)}" fill="#141517"/>`;
+      }
+    }
+  }
+  return `<svg viewBox="0 0 ${size} ${size}" width="${size}" height="${size}" style="display:block">${rects}</svg>`;
+}
+
+/* Chrome */
+function renderChrome(){
+  const sel = document.getElementById('node-sel');
+  sel.innerHTML = S.nodes.map(n => `<option value="${n.id}" ${S.node===n.id?'selected':''}>${esc(n.name)}</option>`).join('');
+
+  document.getElementById('rail-nav').innerHTML = NAV.map(item => `
+    <button type="button" class="nav-it ${S.sec===item.id?'active':''}" onclick="go('${item.id}')">
+      <span class="nav-idx">${item.idx}</span>
+      <span class="truncate">${item.label}</span>
+      <span class="nav-cnt">${item.c ? item.c() : ''}</span>
+    </button>
+  `).join('');
+
+  document.getElementById('th-light').classList.toggle('active', S.theme === 'light');
+  document.getElementById('th-dark').classList.toggle('active', S.theme === 'dark');
+
+  const navCur = NAV.find(x => x.id === S.sec) || NAV[0];
+  document.getElementById('crumb').textContent = `${navCur.idx} / ${navCur.label.toUpperCase()}`;
+
+  const priv = document.getElementById('priv-btn');
+  priv.textContent = S.privacy ? 'Показать' : 'Скрыть';
+  priv.classList.toggle('btn-active', S.privacy);
+
+  const ap = document.getElementById('top-apply');
+  if (S.pending.length > 0) {
+    ap.classList.remove('hidden');
+    ap.textContent = `Применить (${S.pending.length})`;
+  } else {
+    ap.classList.add('hidden');
+  }
+}
+
+/* 01 · Обзор */
+function viewOverview(){
+  const n = curNode();
+  const activeUsers = S.users.filter(u => u.status === 'active').length;
+  const onlineUsers = S.users.filter(u => u.status === 'active' && u.online).length;
+  const enabledIb = S.inbounds.filter(i => i.enabled);
+  const f = nodeFactor();
+  const spark = TF['24h'].dl.map(v => Math.round(v * f));
+
+  const meterCls = v => v >= 85 ? 'err' : v >= 65 ? 'warn' : 'ok';
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Обзор</h1>
+        <p class="page-sub">${esc(n.name)} · аптайм ${esc(n.up)} · ${S.node==='all'?'общая статистика по всем серверам':'данные выбранного сервера'}</p>
+      </div>
+      <div class="chip-row">
+        <button type="button" class="btn" onclick="openUserCreate()">+ Пользователь</button>
+        <button type="button" class="btn btn-primary" onclick="openInboundModal()">+ Инбаунд</button>
+      </div>
+    </div>
+
+    <div class="kpi-grid">
+      <div class="card kpi-card accent">
+        <div class="kpi-top">
+          <div>
+            <div class="kpi-lbl">Онлайн</div>
+            <div class="kpi-val">${S.node==='all' ? onlineUsers : Math.max(1, Math.round(onlineUsers * f + 0.4))}</div>
+          </div>
+          <span class="badge ok">Активен</span>
+        </div>
+        <div class="kpi-foot"><span>Подключений: ${n.conns}</span><span>из ${S.users.length}</span></div>
+      </div>
+
+      <div class="card kpi-card">
+        <div class="kpi-top">
+          <div>
+            <div class="kpi-lbl">Скорость</div>
+            <div class="kpi-val">${n.dl} <span style="font-size:15px;font-weight:600;color:var(--muted)">Мбит/с</span></div>
+          </div>
+          ${sparkSvg(spark, S.theme==='dark' ? '#EF4444' : '#DC2626')}
+        </div>
+        <div class="kpi-foot"><span>↓ ${n.dl} Мбит/с</span><span>↑ ${n.ul} Мбит/с</span></div>
+      </div>
+
+      <div class="card kpi-card">
+        <div class="kpi-top">
+          <div>
+            <div class="kpi-lbl">Трафик за месяц</div>
+            <div class="kpi-val">${fmtGb(n.monthGb)}</div>
+          </div>
+          <span class="badge">${enabledIb.length} проток.</span>
+        </div>
+        <div class="kpi-foot"><span>Период: декабрь</span><span>Авто-счётчик</span></div>
+      </div>
+
+      <div class="card kpi-card">
+        <div class="kpi-lbl">Сервер</div>
+        <div class="mini-meters">
+          <div class="mm-row"><span>CPU</span><div class="bar"><div class="bar-fill ${meterCls(n.cpu)}" style="width:${n.cpu}%"></div></div><span class="right">${n.cpu}%</span></div>
+          <div class="mm-row"><span>RAM</span><div class="bar"><div class="bar-fill ${meterCls(n.ram)}" style="width:${n.ram}%"></div></div><span class="right">${n.ram}%</span></div>
+          <div class="mm-row"><span>Диск</span><div class="bar"><div class="bar-fill ${meterCls(n.disk)}" style="width:${n.disk}%"></div></div><span class="right">${n.disk}%</span></div>
+        </div>
+        <div class="kpi-foot"><span>Аптайм</span><span>${esc(n.up)}</span></div>
+      </div>
+    </div>
+
+    <div class="grid-hero">
+      <section class="monolith">
+        <div class="mono-head">
+          <div class="mono-title">
+            <span class="dot ok"></span>
+            Трафик · ${S.tf==='24h'?'24 часа':S.tf==='7d'?'7 дней':'30 дней'}
+          </div>
+          <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+            <span class="mono" style="font-size:12px;color:#F5F4EF">━ ↓ Входящий</span>
+            <span class="mono" style="font-size:12px;color:#EF4444">━ ↑ Исходящий</span>
+            <div class="mono-seg">
+              ${['24h','7d','30d'].map(k => `<button type="button" class="${S.tf===k?'active':''}" onclick="S.tf='${k}';renderContent()">${k==='24h'?'24ч':k==='7d'?'7д':'30д'}</button>`).join('')}
+            </div>
+          </div>
+        </div>
+        ${trafficChartHtml()}
+      </section>
+
+      <section class="card" style="display:flex;flex-direction:column">
+        <div class="card-head">
+          <span class="card-title">Состояние сервера</span>
+          <button type="button" class="btn btn-sm" onclick="restartCore()">Перезапустить</button>
+        </div>
+        <div class="card-body" style="flex:1;padding-top:8px;padding-bottom:8px">
+          <div class="kv">
+            <span class="kv-k">Ядро</span>
+            <span class="kv-v"><span class="badge ok">Работает</span></span>
+          </div>
+          <div class="kv">
+            <span class="kv-k">Инбаунды</span>
+            <span class="kv-v num">${enabledIb.length} из ${S.inbounds.length} активны</span>
+          </div>
+          <div class="kv">
+            <span class="kv-k">Пользователи</span>
+            <span class="kv-v num">${activeUsers} из ${S.users.length} активны</span>
+          </div>
+          <div class="kv">
+            <span class="kv-k">IP сервера</span>
+            <span class="kv-v">
+              <span class="num">${esc(mask(n.ip, 'ip'))}</span>
+              <button type="button" class="btn btn-sm btn-ghost" onclick="copyText('${esc(n.ip)}','IP сервера')">Копия</button>
+            </span>
+          </div>
+          <div class="kv">
+            <span class="kv-k">DNS</span>
+            <span class="kv-v">${S.dnsOn ? `<span class="ok-c">DNSCrypt · ${esc(S.dnsResolver)}</span>` : '<span class="muted">Системный</span>'}</span>
+          </div>
+          <div class="kv">
+            <span class="kv-k">Telegram-бот</span>
+            <span class="kv-v">${S.tg.enabled ? '<span class="ok-c">Активен</span>' : '<span class="muted">Выключен</span>'}</span>
+          </div>
+        </div>
+        <div class="card-foot">
+          <button type="button" class="btn btn-sm" onclick="go('system','telegram')">Настроить бота</button>
+          <button type="button" class="btn btn-sm btn-ink" onclick="go('routing')">Маршрутизация →</button>
+        </div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Активные инбаунды</span>
+        <button type="button" class="btn btn-sm" onclick="go('inbounds')">Все инбаунды →</button>
+      </div>
+      <div class="table-wrap">
+        <table class="tbl compact">
+          <thead>
+            <tr>
+              <th>Название</th>
+              <th>Протокол</th>
+              <th>Адрес / порт</th>
+              <th class="right">Подключения</th>
+              <th class="right">Трафик</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${enabledIb.length ? enabledIb.map(ib => `
+              <tr class="row-click" onclick="openInboundModal('${ib.id}')">
+                <td><strong>${esc(ib.name)}</strong></td>
+                <td><span class="badge">${esc(ib.proto)}</span></td>
+                <td class="num muted">${esc(fmtAddr(ib))}</td>
+                <td class="right num">${ib.conns}</td>
+                <td class="right num">${fmtGb(ib.trafficGb)}</td>
+              </tr>
+            `).join('') : `<tr><td colspan="5" class="muted" style="text-align:center;padding:22px">Нет активных инбаундов</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function restartCore(){
+  S.logs.unshift({ ts: nowTs(), lvl:'INFO', src:'система', msg:'Ядро перезапущено вручную' });
+  toast('Ядро перезапущено');
+}
+
+/* 02 · Инбаунды (Unified) */
+function viewInbounds(){
+  const q = S.ibSearch.trim().toLowerCase();
+  const list = S.inbounds.filter(ib => {
+    if (S.ibFilter === 'on' && !ib.enabled) return false;
+    if (S.ibFilter === 'off' && ib.enabled) return false;
+    if (q && !(ib.name.toLowerCase().includes(q) || ib.proto.toLowerCase().includes(q) || (ib.domain||'').toLowerCase().includes(q))) return false;
+    return true;
+  });
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Инбаунды</h1>
+        <p class="page-sub">Единый список всех протоколов. Порт 443 и HTTPS настраиваются автоматически.</p>
+      </div>
+      <button type="button" class="btn btn-primary" onclick="openInboundModal()">+ Добавить инбаунд</button>
+    </div>
+
+    <section class="card">
+      <div class="toolbar">
+        <div class="chip-row">
+          <button type="button" class="chip ${S.ibFilter==='all'?'active':''}" onclick="S.ibFilter='all';renderContent()">Все (${S.inbounds.length})</button>
+          <button type="button" class="chip ${S.ibFilter==='on'?'active':''}" onclick="S.ibFilter='on';renderContent()">Включены (${S.inbounds.filter(i=>i.enabled).length})</button>
+          <button type="button" class="chip ${S.ibFilter==='off'?'active':''}" onclick="S.ibFilter='off';renderContent()">Выключены (${S.inbounds.filter(i=>!i.enabled).length})</button>
+        </div>
+        <input id="ib-search" class="input" style="width:240px;max-width:100%" placeholder="Поиск по имени или протоколу…" value="${esc(S.ibSearch)}" oninput="S.ibSearch=this.value;renderContent()">
+      </div>
+
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th style="width:70px">Вкл</th>
+              <th>Название</th>
+              <th>Протокол</th>
+              <th>Адрес / порт</th>
+              <th class="right">Подкл.</th>
+              <th class="right">Трафик</th>
+              <th class="right">Действия</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.length ? list.map(ib => `
+              <tr>
+                <td>
+                  <label class="switch" aria-label="Включить ${esc(ib.name)}">
+                    <input type="checkbox" ${ib.enabled?'checked':''} onchange="toggleInbound('${ib.id}')">
+                    <span class="sw-track"></span>
+                  </label>
+                </td>
+                <td>
+                  <div style="display:flex;align-items:center;gap:8px">
+                    <span class="dot ${ib.enabled?'ok':''}"></span>
+                    <strong>${esc(ib.name)}</strong>
+                  </div>
+                </td>
+                <td><span class="badge">${esc(ib.proto)}</span></td>
+                <td class="num muted">${esc(fmtAddr(ib))}</td>
+                <td class="right num">${ib.enabled ? ib.conns : 0}</td>
+                <td class="right num">${fmtGb(ib.trafficGb)}</td>
+                <td class="right">
+                  <div class="row-actions">
+                    <button type="button" class="btn btn-sm" onclick="openInboundModal('${ib.id}')">Изменить</button>
+                    <button type="button" class="btn btn-sm" onclick="dupInbound('${ib.id}')">Дублировать</button>
+                    <button type="button" class="btn btn-sm btn-danger" onclick="confirmDeleteInbound('${ib.id}')">Удалить</button>
+                  </div>
+                </td>
+              </tr>
+            `).join('') : `<tr><td colspan="7" class="muted" style="text-align:center;padding:28px">Ничего не найдено</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function toggleInbound(id){
+  const ib = S.inbounds.find(x => x.id === id);
+  if (!ib) return;
+  ib.enabled = !ib.enabled;
+  stage(`${ib.enabled ? 'Включить' : 'Выключить'} инбаунд «${ib.name}»`);
+  render();
+}
+
+function dupInbound(id){
+  const src = S.inbounds.find(x => x.id === id);
+  if (!src) return;
+  const copy = JSON.parse(JSON.stringify(src));
+  copy.id = 'ib' + Date.now();
+  copy.name = src.name + ' (копия)';
+  copy.conns = 0;
+  copy.trafficGb = 0;
+  copy.enabled = false;
+  if (copy.port && copy.port !== 443) copy.port = src.port + 1;
+  S.inbounds.push(copy);
+  stage(`Добавить инбаунд «${copy.name}»`);
+  toast('Создана копия: ' + copy.name);
+  render();
+}
+
+function confirmDeleteInbound(id){
+  const ib = S.inbounds.find(x => x.id === id);
+  if (!ib) return;
+  S.modal = { type:'confirm', title:'Удалить инбаунд?', text:`Инбаунд «${ib.name}» (${ib.proto}) будет удалён из списка и подписок пользователей.`, okLabel:'Удалить', onConfirm:()=>{
+    S.inbounds = S.inbounds.filter(x => x.id !== id);
+    S.users.forEach(u => { u.inbounds = u.inbounds.filter(k => k !== id); });
+    stage(`Удалить инбаунд «${ib.name}»`);
+    toast('Инбаунд удалён');
+    closeOvl();
+    render();
+  }};
+  renderOverlay();
+}
+
+function defaultDraftForProto(proto, existing){
+  const meta = PROTO_META[proto] || { defPort:443 };
+  return {
+    id: existing?.id || null,
+    proto,
+    name: existing?.name || proto,
+    port: existing ? existing.port : meta.defPort,
+    domain: existing?.domain || (proto === 'VLESS Reality' ? '' : `${proto.toLowerCase().replace(/[^a-z0-9]/g,'')}.example.com`),
+    sni: existing?.sni || 'www.apple.com',
+    fp: existing?.fp || 'chrome',
+    pubKey: existing?.pubKey || rkey(43),
+    shortId: existing?.shortId || rhex(8),
+    path: existing?.path || (proto === 'VLESS + CDN' ? '/ws' : '/xhttp'),
+    decoy: existing?.decoy || 'status',
+    downMbps: existing?.downMbps || 300,
+    upMbps: existing?.upMbps || 100,
+    obfsPass: existing?.obfsPass || 'h2_' + rhex(10),
+    awgProfile: existing?.awgProfile || 'Стандарт 3.1',
+    subnet: existing?.subnet || '10.8.0.0/24',
+    mtu: existing?.mtu || 1280,
+    mtMode: existing?.mtMode || 'Fake-TLS',
+    mtDomain: existing?.mtDomain || 'tg.example.com',
+    mtSecret: existing?.mtSecret || 'ee' + rhex(30),
+    rooms: existing?.rooms || 4,
+    mux: existing?.mux !== undefined ? existing.mux : true,
+    enabled: existing?.enabled !== undefined ? existing.enabled : true
+  };
+}
+
+function openInboundModal(id){
+  const existing = id ? S.inbounds.find(x => x.id === id) : null;
+  S.draft = defaultDraftForProto(existing ? existing.proto : 'VLESS Reality', existing);
+  S.ibJsonOpen = false;
+  S.modal = { type:'inbound', isEdit: !!existing };
+  renderOverlay();
+}
+
+function switchDraftProto(proto){
+  if (!S.draft) return;
+  const keepId = S.draft.id;
+  const keepName = S.draft.name === S.draft.proto ? proto : S.draft.name;
+  S.draft = defaultDraftForProto(proto, null);
+  S.draft.id = keepId;
+  S.draft.name = keepName;
+  renderOverlay();
+}
+
+function saveInboundDraft(){
+  const d = S.draft;
+  if (!d) return;
+  const name = (d.name || '').trim() || d.proto;
+  d.name = name;
+  if (d.id) {
+    const idx = S.inbounds.findIndex(x => x.id === d.id);
+    if (idx !== -1) {
+      const prev = S.inbounds[idx];
+      S.inbounds[idx] = { ...prev, ...d, port: d.proto==='VK Calls'?0:Number(d.port)||443, rooms:Number(d.rooms)||4 };
+    }
+    stage(`Изменить инбаунд «${name}»`);
+    toast('Инбаунд обновлён');
+  } else {
+    const newIb = {
+      ...d,
+      id: 'ib' + Date.now(),
+      port: d.proto==='VK Calls'?0:Number(d.port)||443,
+      rooms: Number(d.rooms)||4,
+      conns: 0,
+      trafficGb: 0
+    };
+    S.inbounds.push(newIb);
+    stage(`Добавить инбаунд «${name}» (${d.proto})`);
+    toast('Инбаунд добавлен');
+  }
+  closeOvl();
+  render();
+}
+
+/* 03 · Пользователи */
+function viewUsers(){
+  const q = S.uSearch.trim().toLowerCase();
+  const list = S.users.filter(u => {
+    if (S.uFilter === 'online' && !(u.status==='active' && u.online)) return false;
+    if (S.uFilter === 'expiring' && !(u.status==='active' && u.days > 0 && u.days <= 5)) return false;
+    if (S.uFilter === 'disabled' && u.status !== 'disabled') return false;
+    if (q && !u.name.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const allChecked = list.length > 0 && list.every(u => S.selUsers.has(u.id));
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Пользователи</h1>
+        <p class="page-sub">Подписки, лимиты трафика, сроки действия и привязанные устройства.</p>
+      </div>
+      <button type="button" class="btn btn-primary" onclick="openUserCreate()">+ Пользователь</button>
+    </div>
+
+    <section class="card">
+      <div class="toolbar">
+        <div class="chip-row">
+          <button type="button" class="chip ${S.uFilter==='all'?'active':''}" onclick="S.uFilter='all';renderContent()">Все (${S.users.length})</button>
+          <button type="button" class="chip ${S.uFilter==='online'?'active':''}" onclick="S.uFilter='online';renderContent()">Онлайн (${S.users.filter(u=>u.status==='active'&&u.online).length})</button>
+          <button type="button" class="chip ${S.uFilter==='expiring'?'active':''}" onclick="S.uFilter='expiring';renderContent()">Истекают (${S.users.filter(u=>u.status==='active'&&u.days>0&&u.days<=5).length})</button>
+          <button type="button" class="chip ${S.uFilter==='disabled'?'active':''}" onclick="S.uFilter='disabled';renderContent()">Отключены (${S.users.filter(u=>u.status==='disabled').length})</button>
+        </div>
+        <input id="u-search" class="input" style="width:230px;max-width:100%" placeholder="Поиск пользователя…" value="${esc(S.uSearch)}" oninput="S.uSearch=this.value;renderContent()">
+      </div>
+
+      ${S.selUsers.size > 0 ? `
+        <div class="bulk-bar">
+          <span class="mono" style="font-size:12px">Выбрано: <strong>${S.selUsers.size}</strong></span>
+          <div class="row-actions" style="flex-wrap:wrap">
+            <button type="button" class="btn btn-sm" onclick="bulkUsers('extend')">+30 дней</button>
+            <button type="button" class="btn btn-sm" onclick="bulkUsers('reset')">Сбросить трафик</button>
+            <button type="button" class="btn btn-sm btn-danger" onclick="bulkUsers('disable')">Отключить</button>
+            <button type="button" class="btn btn-sm btn-ghost" style="color:#F5F4EF" onclick="S.selUsers.clear();renderContent()">Снять выбор</button>
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th style="width:38px"><input type="checkbox" ${allChecked?'checked':''} onchange="toggleAllUsers(this.checked)" aria-label="Выбрать всех"></th>
+              <th>Пользователь</th>
+              <th>Статус</th>
+              <th>Трафик</th>
+              <th>Срок</th>
+              <th>Устройства</th>
+              <th class="right">Действия</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${list.length ? list.map(u => {
+              const st = userStatusMeta(u);
+              const used = u.dl + u.ul;
+              const pct = u.quota > 0 ? Math.min(100, Math.round((used / u.quota) * 100)) : 0;
+              const barCls = pct >= 90 ? 'err' : pct >= 70 ? 'warn' : '';
+              return `
+                <tr class="row-click ${S.selUsers.has(u.id)?'selected':''}" onclick="openUserDrawer('${u.id}')">
+                  <td onclick="event.stopPropagation()">
+                    <input type="checkbox" ${S.selUsers.has(u.id)?'checked':''} onchange="toggleUserSel('${u.id}')" aria-label="Выбрать ${esc(u.name)}">
+                  </td>
+                  <td>
+                    <div style="display:flex;align-items:center;gap:8px">
+                      <span class="dot ${u.status==='active'&&u.online?'ok':''}"></span>
+                      <strong>${esc(u.name)}</strong>
+                    </div>
+                  </td>
+                  <td><span class="badge ${st.cls}">${st.label}</span></td>
+                  <td style="min-width:150px">
+                    <div class="num" style="font-size:12px;margin-bottom:4px">${u.quota > 0 ? `${used} / ${u.quota} ГБ` : `${used} ГБ · ∞`}</div>
+                    ${u.quota > 0 ? `<div class="bar"><div class="bar-fill ${barCls}" style="width:${pct}%"></div></div>` : ''}
+                  </td>
+                  <td class="num">${u.days >= 999 ? 'Бессрочно' : u.days <= 0 ? 'Истёк' : `${u.days} дн.`}</td>
+                  <td class="num">${u.devices.length} / ${u.hwidMax}</td>
+                  <td class="right" onclick="event.stopPropagation()">
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-sm" onclick="copyText('${esc(subUrl(u,'auto'))}','ссылка для ${esc(u.name)}')">Ссылка</button>
+                      <button type="button" class="btn btn-sm btn-ink" onclick="openUserDrawer('${u.id}')">Открыть</button>
+                    </div>
+                  </td>
+                </tr>
+              `;
+            }).join('') : `<tr><td colspan="7" class="muted" style="text-align:center;padding:28px">Пользователи не найдены</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function toggleUserSel(id){
+  if (S.selUsers.has(id)) S.selUsers.delete(id); else S.selUsers.add(id);
+  renderContent();
+}
+function toggleAllUsers(checked){
+  if (checked) S.users.forEach(u => S.selUsers.add(u.id)); else S.selUsers.clear();
+  renderContent();
+}
+function bulkUsers(action){
+  S.users.forEach(u => {
+    if (!S.selUsers.has(u.id)) return;
+    if (action === 'extend' && u.days < 999) u.days += 30;
+    if (action === 'reset') { u.dl = 0; u.ul = 0; }
+    if (action === 'disable') { u.status = 'disabled'; u.online = false; }
+  });
+  const label = action==='extend'?'Срок продлён на 30 дней':action==='reset'?'Трафик сброшен':'Выбранные отключены';
+  S.selUsers.clear();
+  toast(label);
+  render();
+}
+function openUserDrawer(id){
+  S.drawerUid = id;
+  S.dTab = 'sub';
+  S.cFmt = 'auto';
+  S.showManualUris = false;
+  renderOverlay();
+}
+function openUserCreate(){
+  S.draft = {
+    name: '',
+    quota: 200,
+    days: 30,
+    hwidMax: 3,
+    inbounds: S.inbounds.filter(i => i.enabled).map(i => i.id)
+  };
+  S.modal = { type:'user-create' };
+  renderOverlay();
+}
+function saveNewUser(){
+  const d = S.draft;
+  if (!d) return;
+  const name = (d.name || '').trim();
+  if (!name) { toast('Укажите имя пользователя'); return; }
+  const u = {
+    id: 'u' + Date.now(),
+    name,
+    online: false,
+    dl: 0,
+    ul: 0,
+    quota: Math.max(0, Number(d.quota) || 0),
+    days: Number(d.days),
+    hwidMax: Math.max(1, Number(d.hwidMax) || 2),
+    uuid: ruid(),
+    status: 'active',
+    inbounds: [...d.inbounds],
+    devices: []
+  };
+  S.users.unshift(u);
+  toast('Пользователь создан: ' + u.name);
+  closeOvl();
+  render();
+}
+
+/* 04 · Маршрутизация */
+function targetLabel(t){
+  if (t === 'direct') return 'Напрямую';
+  if (t === 'warp') return 'Cloudflare WARP';
+  if (t === 'de-fra') return 'Сервер DE-FRA';
+  if (t === 'block') return 'Заблокировать';
+  return t;
+}
+function targetBadgeCls(t){
+  if (t === 'direct') return '';
+  if (t === 'warp') return 'ok';
+  if (t === 'de-fra') return 'ink';
+  if (t === 'block') return 'err';
+  return '';
+}
+
+function viewRouting(){
+  const wLoc = WARP_LOCS[S.warpIdx];
+  const res = S.rtResult;
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Маршрутизация</h1>
+        <p class="page-sub">Куда направлять трафик: напрямую, через Cloudflare WARP, другой сервер или блокировать.</p>
+      </div>
+      <button type="button" class="btn btn-primary" onclick="openRuleModal()">+ Правило</button>
+    </div>
+
+    <div class="grid-3">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">Прямой выход</span>
+          <span class="badge ok">Основной</span>
+        </div>
+        <div class="card-body">
+          <div class="muted" style="font-size:13px">Трафик идёт напрямую с сервера без дополнительных переходов. Подходит для обычных сайтов и РФ-ресурсов.</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">Cloudflare WARP</span>
+          <label class="switch" aria-label="Включить Cloudflare WARP">
+            <input type="checkbox" ${S.warpOn?'checked':''} onchange="S.warpOn=!S.warpOn;stage((S.warpOn?'Включить':'Выключить')+' WARP');renderContent()">
+            <span class="sw-track"></span>
+          </label>
+        </div>
+        <div class="card-body" style="display:grid;gap:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <span class="num" style="font-size:13px">${S.warpOn ? `<span class="ok-c">Подключён</span> · ${wLoc.code} · ${wLoc.ping}` : '<span class="muted">Выключен</span>'}</span>
+            <button type="button" class="btn btn-sm" ${S.warpOn?'':'disabled'} onclick="cycleWarp()">Сменить сервер</button>
+          </div>
+          <div class="muted" style="font-size:12px">Локация: ${wLoc.label}</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">DNSCrypt</span>
+          <label class="switch" aria-label="Включить DNSCrypt">
+            <input type="checkbox" ${S.dnsOn?'checked':''} onchange="S.dnsOn=!S.dnsOn;stage((S.dnsOn?'Включить':'Выключить')+' DNSCrypt');renderContent()">
+            <span class="sw-track"></span>
+          </label>
+        </div>
+        <div class="card-body">
+          <div class="field" style="margin:0">
+            <label for="dns-sel">Резолвер</label>
+            <select id="dns-sel" class="select select-sm" ${S.dnsOn?'':'disabled'} onchange="S.dnsResolver=this.value;stage('Сменить DNS на '+this.value);renderContent()">
+              ${['Cloudflare','Quad9','AdGuard'].map(r => `<option value="${r}" ${S.dnsResolver===r?'selected':''}>${r}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <section class="card mb-16">
+      <div class="card-head">
+        <span class="card-title">Правила маршрутизации</span>
+        <span class="muted mono" style="font-size:12px">Выполняются сверху вниз</span>
+      </div>
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th style="width:72px">Порядок</th>
+              <th style="width:60px">Вкл</th>
+              <th>Правило</th>
+              <th>Действие</th>
+              <th class="right">Удалить</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${S.rules.map((r, idx) => `
+              <tr>
+                <td>
+                  <div class="inline-row" style="gap:4px">
+                    <button type="button" class="btn btn-sm btn-icon" ${idx===0?'disabled':''} onclick="moveRule(${idx},-1)" aria-label="Выше">↑</button>
+                    <button type="button" class="btn btn-sm btn-icon" ${idx===S.rules.length-1?'disabled':''} onclick="moveRule(${idx},1)" aria-label="Ниже">↓</button>
+                  </div>
+                </td>
+                <td>
+                  <label class="switch" aria-label="Включить ${esc(r.label)}">
+                    <input type="checkbox" ${r.enabled?'checked':''} onchange="S.rules[${idx}].enabled=!S.rules[${idx}].enabled;stage('Обновить правило «${esc(r.label)}»');render()">
+                    <span class="sw-track"></span>
+                  </label>
+                </td>
+                <td>
+                  <div><strong>${esc(r.label)}</strong></div>
+                  <div style="margin-top:3px;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span class="badge">${esc(r.type)}</span>
+                    <span class="mono muted" style="font-size:12px">${esc(r.value)}</span>
+                  </div>
+                </td>
+                <td>
+                  <select class="select select-sm" onchange="S.rules[${idx}].target=this.value;stage('Маршрут «${esc(r.label)}» → '+targetLabel(this.value));renderContent()">
+                    <option value="direct" ${r.target==='direct'?'selected':''}>Напрямую</option>
+                    <option value="warp" ${r.target==='warp'?'selected':''}>Cloudflare WARP</option>
+                    <option value="de-fra" ${r.target==='de-fra'?'selected':''}>Сервер DE-FRA</option>
+                    <option value="block" ${r.target==='block'?'selected':''}>Заблокировать</option>
+                  </select>
+                </td>
+                <td class="right">
+                  <button type="button" class="btn btn-sm btn-danger" onclick="delRule('${r.id}')">Удалить</button>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Проверка домена</span>
+      </div>
+      <div class="card-body">
+        <div class="inline-row" style="flex-wrap:wrap;margin-bottom:10px">
+          <input id="rt-inp" class="input mono" style="min-width:220px" value="${esc(S.rtInput)}" placeholder="например, chatgpt.com" oninput="S.rtInput=this.value" onkeydown="if(event.key==='Enter')testRoute()">
+          <button type="button" class="btn btn-ink" onclick="testRoute()">Проверить</button>
+          <div class="chip-row">
+            ${['chatgpt.com','gosuslugi.ru','youtube.com','rutracker.org'].map(d => `<button type="button" class="chip" onclick="S.rtInput='${d}';testRoute()">${d}</button>`).join('')}
+          </div>
+        </div>
+        ${res ? `
+          <div class="kv" style="padding:10px 12px;background:var(--subtle);border:1px solid var(--line);border-radius:var(--r)">
+            <div class="inline-row" style="flex-wrap:wrap;gap:10px">
+              <span class="mono"><strong>${esc(res.domain)}</strong></span>
+              <span class="muted">→</span>
+              <span class="badge ${targetBadgeCls(res.target)}">${esc(targetLabel(res.target))}</span>
+            </div>
+            <span class="muted" style="font-size:12px">${esc(res.reason)}</span>
+          </div>
+        ` : `<div class="muted" style="font-size:12px">Введите домен, чтобы увидеть, какое правило сработает первым.</div>`}
+      </div>
+    </section>
+  `;
+}
+
+function cycleWarp(){
+  S.warpIdx = (S.warpIdx + 1) % WARP_LOCS.length;
+  stage(`Сменить локацию WARP на ${WARP_LOCS[S.warpIdx].code}`);
+  toast('WARP: ' + WARP_LOCS[S.warpIdx].label);
+  renderContent();
+}
+function moveRule(idx, dir){
+  const ni = idx + dir;
+  if (ni < 0 || ni >= S.rules.length) return;
+  const tmp = S.rules[idx];
+  S.rules[idx] = S.rules[ni];
+  S.rules[ni] = tmp;
+  stage('Изменить порядок правил маршрутизации');
+  renderContent();
+}
+function delRule(id){
+  const r = S.rules.find(x => x.id === id);
+  S.rules = S.rules.filter(x => x.id !== id);
+  if (r) stage(`Удалить правило «${r.label}»`);
+  render();
+}
+function openRuleModal(){
+  S.draft = { label:'', type:'Домен', value:'', target:'warp' };
+  S.modal = { type:'rule' };
+  renderOverlay();
+}
+function saveNewRule(){
+  const d = S.draft;
+  if (!d) return;
+  const val = (d.value || '').trim();
+  const label = (d.label || '').trim() || val;
+  if (!val) { toast('Укажите значение правила'); return; }
+  S.rules.push({ id:'r'+Date.now(), label, type:d.type, value:val, target:d.target, enabled:true });
+  stage(`Добавить правило «${label}»`);
+  toast('Правило добавлено');
+  closeOvl();
+  render();
+}
+function testRoute(){
+  const d = (S.rtInput || '').trim().toLowerCase();
+  if (!d) return;
+  let match = null;
+  for (const r of S.rules) {
+    if (!r.enabled) continue;
+    const v = r.value.toLowerCase();
+    if (r.type === 'Торренты' && (d.includes('rutracker') || d.includes('torrent'))) { match = r; break; }
+    if (r.label.toLowerCase().includes('ai') && /chatgpt|openai|claude|gemini/.test(d)) { match = r; break; }
+    if (r.label.toLowerCase().includes('рф') && (d.endsWith('.ru') || d.endsWith('.su'))) { match = r; break; }
+    if (v.split(',').some(tok => {
+      const t = tok.trim();
+      if (!t || t === 'private') return false;
+      if (!t.includes('.')) return d === t || d.endsWith('.' + t) || (t.length >= 4 && d.includes(t));
+      return d === t || d.endsWith('.' + t);
+    })) { match = r; break; }
+  }
+  if (match) {
+    S.rtResult = { domain: d, target: match.target, reason: `правило: ${match.label}` };
+  } else {
+    S.rtResult = { domain: d, target: 'direct', reason: 'по умолчанию (совпадений нет)' };
+  }
+  renderContent();
+}
+
+/* 05 · Серверы */
+function viewServers(){
+  const list = S.nodes.filter(n => n.id !== 'all');
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Серверы</h1>
+        <p class="page-sub">Управление основным сервером и подключёнными узлами.</p>
+      </div>
+      <button type="button" class="btn btn-primary" onclick="openAddServer()">+ Добавить сервер</button>
+    </div>
+
+    <div class="grid-3">
+      ${list.map(n => `
+        <section class="card srv-card ${n.role==='primary'?'primary':''} ${S.node===n.id?'selected':''}">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="dot ok"></span>
+                <strong style="font-size:15px">${esc(n.name)}</strong>
+              </div>
+              <div class="num muted" style="font-size:12px;margin-top:4px">${esc(mask(n.ip, 'ip'))}</div>
+            </div>
+            <span class="badge ok">${esc(n.ping)}</span>
+          </div>
+
+          <div class="mini-meters">
+            <div class="mm-row"><span>CPU</span><div class="bar"><div class="bar-fill ${n.cpu>75?'warn':'ok'}" style="width:${n.cpu}%"></div></div><span class="right">${n.cpu}%</span></div>
+            <div class="mm-row"><span>RAM</span><div class="bar"><div class="bar-fill ${n.ram>75?'warn':'ok'}" style="width:${n.ram}%"></div></div><span class="right">${n.ram}%</span></div>
+          </div>
+
+          <div style="display:flex;justify-content:space-between;font-family:var(--mono);font-size:12px;color:var(--muted)">
+            <span>Подключений: ${n.conns}</span>
+            <span>${n.dl} Мбит/с</span>
+          </div>
+
+          <div style="border-top:1px solid var(--line);padding-top:10px;display:flex;justify-content:space-between;align-items:center;gap:8px">
+            <label class="switch">
+              <input type="checkbox" ${n.inSub?'checked':''} onchange="toggleServerSub('${n.id}')">
+              <span class="sw-track"></span>
+              <span style="font-size:12px">В подписке</span>
+            </label>
+            <button type="button" class="btn btn-sm ${S.node===n.id?'btn-active':''}" onclick="selectNode('${n.id}');go('overview')">${S.node===n.id?'Выбран':'Выбрать'}</button>
+          </div>
+        </section>
+      `).join('')}
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Каскад (цепочка серверов)</span>
+        <label class="switch">
+          <input type="checkbox" ${S.cascadeOn?'checked':''} onchange="S.cascadeOn=!S.cascadeOn;stage((S.cascadeOn?'Включить':'Выключить')+' каскад серверов');renderContent()">
+          <span class="sw-track"></span>
+          <span style="font-size:12px">${S.cascadeOn?'Включён':'Выключен'}</span>
+        </label>
+      </div>
+      <div class="card-body">
+        <div class="form-2" style="margin-bottom:8px">
+          <div class="field" style="margin:0">
+            <label for="cas-in">Входной сервер</label>
+            <select id="cas-in" class="select" ${S.cascadeOn?'':'disabled'} onchange="S.cascadeIn=this.value;stage('Обновить входной сервер каскада')">
+              ${list.map(n => `<option value="${n.id}" ${S.cascadeIn===n.id?'selected':''}>${esc(n.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field" style="margin:0">
+            <label for="cas-out">Выходной сервер</label>
+            <select id="cas-out" class="select" ${S.cascadeOn?'':'disabled'} onchange="S.cascadeOut=this.value;stage('Обновить выходной сервер каскада')">
+              ${list.map(n => `<option value="${n.id}" ${S.cascadeOut===n.id?'selected':''}>${esc(n.name)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px">Пользователи подключаются к входному серверу, а в интернет трафик выходит через выходной сервер.</div>
+      </div>
+    </section>
+  `;
+}
+
+function toggleServerSub(id){
+  const n = S.nodes.find(x => x.id === id);
+  if (!n) return;
+  n.inSub = !n.inSub;
+  stage(`${n.inSub?'Добавить в подписку':'Убрать из подписки'} сервер ${n.name}`);
+  renderContent();
+}
+
+function openAddServer(){
+  S.draft = { name:'US-NYC', role:'Обычный узел', token:'hy_' + rhex(20) };
+  S.modal = { type:'server-add' };
+  renderOverlay();
+}
+
+function addServerCommit(){
+  const d = S.draft;
+  if (!d) return;
+  const name = (d.name || '').trim();
+  if (!name) { toast('Укажите имя сервера'); return; }
+  S.nodes.push({
+    id: 'srv-' + Date.now(),
+    name,
+    ip: '142.250.74.' + (20 + Math.floor(Math.random()*200)),
+    ping: 'ожидание',
+    cpu: 0, ram: 0, disk: 0, up: '0д 00ч',
+    conns: 0, dl: 0, ul: 0, monthGb: 0,
+    inSub: true, role: d.role === 'Выходной' ? 'exit' : 'edge'
+  });
+  toast('Сервер добавлен в список: ' + name);
+  closeOvl();
+  render();
+}
+
+/* 06 · Система */
+function viewSystem(){
+  const tabs = [
+    { id:'security', label:'Безопасность' },
+    { id:'telegram', label:'Telegram-бот' },
+    { id:'subs', label:'Подписки и маскировка' },
+    { id:'logs', label:'Логи и бэкапы' },
+    { id:'panel', label:'Панель' }
+  ];
+
+  let body = '';
+  if (S.sysTab === 'security') body = sysSecurity();
+  if (S.sysTab === 'telegram') body = sysTelegram();
+  if (S.sysTab === 'subs') body = sysSubs();
+  if (S.sysTab === 'logs') body = sysLogs();
+  if (S.sysTab === 'panel') body = sysPanel();
+
+  return `
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Система</h1>
+        <p class="page-sub">Защита, Telegram-бот, подписки, журналы событий и параметры панели.</p>
+      </div>
+    </div>
+    <div class="subtabs">
+      ${tabs.map(t => `<button type="button" class="subtab ${S.sysTab===t.id?'active':''}" onclick="S.sysTab='${t.id}';renderContent()">${t.label}</button>`).join('')}
+    </div>
+    ${body}
+  `;
+}
+
+function sysSecurity(){
+  return `
+    <div class="grid-4">
+      ${S.secMods.map((m, idx) => `
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">${esc(m.name)}</span>
+            <label class="switch" aria-label="Включить ${esc(m.name)}">
+              <input type="checkbox" ${m.on?'checked':''} onchange="S.secMods[${idx}].on=!S.secMods[${idx}].on;stage((S.secMods[${idx}].on?'Включить':'Выключить')+' ${esc(m.name)}');renderContent()">
+              <span class="sw-track"></span>
+            </label>
+          </div>
+          <div class="card-body" style="display:grid;gap:10px">
+            <div class="muted" style="font-size:12px">${esc(m.desc)}</div>
+            <div style="display:flex;justify-content:space-between;align-items:baseline">
+              <span class="muted mono" style="font-size:12px">Заблокировано</span>
+              <strong class="num" style="font-size:20px">${m.blocked}</strong>
+            </div>
+          </div>
+        </section>
+      `).join('')}
+    </div>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Заблокированные IP (${S.bans.length})</span>
+      </div>
+      <div class="toolbar">
+        <input id="ban-ip" class="input mono" style="width:190px;max-width:100%" placeholder="IP-адрес, например 1.2.3.4" value="${esc(S.banIp)}" oninput="S.banIp=this.value">
+        <input id="ban-rs" class="input" style="flex:1;min-width:160px" placeholder="Причина (необязательно)" value="${esc(S.banReason)}" oninput="S.banReason=this.value">
+        <button type="button" class="btn btn-primary" onclick="addBan()">+ Заблокировать IP</button>
+      </div>
+      <div class="table-wrap">
+        <table class="tbl compact">
+          <thead>
+            <tr>
+              <th>IP</th>
+              <th>Источник</th>
+              <th>Причина</th>
+              <th>Время</th>
+              <th class="right">Действие</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${S.bans.length ? S.bans.map((b, idx) => `
+              <tr>
+                <td class="num"><strong>${esc(mask(b.ip, 'ip'))}</strong></td>
+                <td><span class="badge">${esc(b.src)}</span></td>
+                <td class="muted">${esc(b.reason)}</td>
+                <td class="num muted">${esc(b.time)}</td>
+                <td class="right"><button type="button" class="btn btn-sm" onclick="unban(${idx})">Разбанить</button></td>
+              </tr>
+            `).join('') : `<tr><td colspan="5" class="muted" style="text-align:center;padding:22px">Список пуст</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  `;
+}
+
+function addBan(){
+  const ip = (S.banIp || '').trim();
+  if (!ip) { toast('Введите IP-адрес'); return; }
+  S.bans.unshift({ ip, src:'Вручную', reason:(S.banReason||'').trim() || 'Ручная блокировка', time:'только что' });
+  S.banIp = ''; S.banReason = '';
+  toast('IP заблокирован: ' + mask(ip, 'ip'));
+  renderContent();
+}
+function unban(idx){
+  const b = S.bans[idx];
+  S.bans.splice(idx, 1);
+  toast('Разблокирован: ' + (b ? mask(b.ip, 'ip') : ''));
+  renderContent();
+}
+
+function sysTelegram(){
+  return `
+    <section class="card" style="max-width:680px">
+      <div class="card-head">
+        <span class="card-title">Telegram-бот</span>
+        <label class="switch">
+          <input type="checkbox" ${S.tg.enabled?'checked':''} onchange="S.tg.enabled=!S.tg.enabled;renderContent()">
+          <span class="sw-track"></span>
+          <span style="font-size:12px">${S.tg.enabled?'Включён':'Выключен'}</span>
+        </label>
+      </div>
+      <div class="card-body">
+        <div class="field">
+          <label for="tg-tok">Токен бота</label>
+          <div class="inline-row">
+            <input id="tg-tok" class="input mono" type="${(S.showToken && !S.privacy)?'text':'password'}" value="${esc(S.tg.token)}" oninput="S.tg.token=this.value">
+            <button type="button" class="btn" onclick="S.showToken=!S.showToken;renderContent()">${S.showToken?'Скрыть':'Показать'}</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="tg-adm">Admin IDs (через запятую)</label>
+          <input id="tg-adm" class="input mono" value="${esc(S.tg.admins)}" oninput="S.tg.admins=this.value">
+        </div>
+        <div class="field">
+          <label>Уведомления</label>
+          <div class="chk-row"><label class="chk-label"><input type="checkbox" ${S.tg.nExpiry?'checked':''} onchange="S.tg.nExpiry=this.checked"><span>Истечение подписки</span></label></div>
+          <div class="chk-row"><label class="chk-label"><input type="checkbox" ${S.tg.nQuota?'checked':''} onchange="S.tg.nQuota=this.checked"><span>Превышение лимита</span></label></div>
+          <div class="chk-row"><label class="chk-label"><input type="checkbox" ${S.tg.nBan?'checked':''} onchange="S.tg.nBan=this.checked"><span>Новые баны IP</span></label></div>
+          <div class="chk-row"><label class="chk-label"><input type="checkbox" ${S.tg.nServer?'checked':''} onchange="S.tg.nServer=this.checked"><span>Статус серверов</span></label></div>
+        </div>
+      </div>
+      <div class="card-foot">
+        <span class="muted" style="font-size:12px">Статус: ${S.tg.enabled ? 'активен' : 'остановлен'}</span>
+        <button type="button" class="btn btn-primary" onclick="toast('Настройки Telegram-бота сохранены')">Сохранить</button>
+      </div>
+    </section>
+  `;
+}
+
+function sysSubs(){
+  return `
+    <section class="card" style="max-width:680px">
+      <div class="card-head">
+        <span class="card-title">Подписки и маскировка</span>
+        <span class="badge ok">HTTPS активен</span>
+      </div>
+      <div class="card-body">
+        <div class="field">
+          <label for="sub-dom">Домен подписки</label>
+          <div class="inline-row">
+            <input id="sub-dom" class="input mono" value="${esc(S.privacy ? mask(S.subCfg.domain,'domain') : S.subCfg.domain)}" ${S.privacy?'readonly':''} oninput="S.subCfg.domain=this.value">
+            <span class="badge ok">HTTPS активен</span>
+          </div>
+        </div>
+        <div class="form-2">
+          <div class="field">
+            <label for="sub-decoy">Сайт-заглушка по умолчанию</label>
+            <select id="sub-decoy" class="select" onchange="S.subCfg.decoy=this.value">
+              ${DECOY_OPTIONS.map(o => `<option value="${o.id}" ${S.subCfg.decoy===o.id?'selected':''}>${o.label}</option>`).join('')}
+            </select>
+          </div>
+          <div class="field">
+            <label for="sub-int">Интервал обновления подписки</label>
+            <select id="sub-int" class="select" onchange="S.subCfg.interval=this.value">
+              <option value="6" ${S.subCfg.interval==='6'?'selected':''}>Каждые 6 ч</option>
+              <option value="12" ${S.subCfg.interval==='12'?'selected':''}>Каждые 12 ч</option>
+              <option value="24" ${S.subCfg.interval==='24'?'selected':''}>Каждые 24 ч</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="card-foot">
+        <span class="muted" style="font-size:12px">Сертификат выпускается и продлевается автоматически.</span>
+        <button type="button" class="btn btn-primary" onclick="toast('Параметры подписок сохранены')">Сохранить</button>
+      </div>
+    </section>
+  `;
+}
+
+function sysLogs(){
+  const q = S.logQ.trim().toLowerCase();
+  const rows = S.logs.filter(l => {
+    if (S.logFilter === 'err' && l.lvl !== 'ERR' && l.lvl !== 'WARN') return false;
+    if (S.logFilter === 'in' && l.src !== 'вход') return false;
+    if (q && !(l.msg.toLowerCase().includes(q) || l.src.toLowerCase().includes(q))) return false;
+    return true;
+  });
+  const lvlColor = l => l==='ERR' ? '#EF4444' : l==='WARN' ? '#FBBF24' : '#4ADE80';
+
+  return `
+    <div class="grid-hero">
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">Журнал событий</span>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm ${S.logPause?'btn-active':''}" onclick="S.logPause=!S.logPause;renderContent()">${S.logPause?'Продолжить':'Пауза'}</button>
+            <button type="button" class="btn btn-sm" onclick="S.logs=[];renderContent()">Очистить</button>
+          </div>
+        </div>
+        <div class="toolbar">
+          <div class="chip-row">
+            <button type="button" class="chip ${S.logFilter==='all'?'active':''}" onclick="S.logFilter='all';renderContent()">Все</button>
+            <button type="button" class="chip ${S.logFilter==='err'?'active':''}" onclick="S.logFilter='err';renderContent()">Ошибки</button>
+            <button type="button" class="chip ${S.logFilter==='in'?'active':''}" onclick="S.logFilter='in';renderContent()">Вход</button>
+          </div>
+          <input id="log-search" class="input" style="width:190px;max-width:100%" placeholder="Фильтр…" value="${esc(S.logQ)}" oninput="S.logQ=this.value;renderContent()">
+        </div>
+        <div class="card-body">
+          <div class="log-box">
+            ${rows.length ? rows.map(l => `
+              <div class="log-line">
+                <span style="color:#8E95A2">${esc(l.ts)}</span>
+                <span style="color:${lvlColor(l.lvl)};font-weight:700">${esc(l.lvl)}</span>
+                <span class="log-src" style="color:#989DA6">${esc(l.src)}</span>
+                <span>${esc(mask(l.msg))}</span>
+              </div>
+            `).join('') : `<div style="color:#8E95A2;padding:12px;text-align:center">Записей нет</div>`}
+          </div>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <span class="card-title">Резервные копии</span>
+          <button type="button" class="btn btn-sm btn-primary" onclick="createBackup()">Создать бэкап</button>
+        </div>
+        <div class="card-body" style="padding:0">
+          ${S.backups.map((b, i) => `
+            <div style="padding:12px 16px;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+              <div>
+                <div class="num" style="font-weight:700;font-size:13px">${esc(b.ts)}</div>
+                <div class="muted" style="font-size:12px">${esc(b.size)} · ${esc(b.note)}</div>
+              </div>
+              <div class="row-actions">
+                <button type="button" class="btn btn-sm" onclick="toast('Скачивание: ${esc(b.id)}.tar.gz')">Скачать</button>
+                <button type="button" class="btn btn-sm" onclick="toast('Восстановление из копии ${esc(b.ts)}')">Восстановить</button>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function createBackup(){
+  const d = new Date();
+  const ts = `${String(d.getDate()).padStart(2,'0')}.${String(d.getMonth()+1).padStart(2,'0')}.${d.getFullYear()} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+  S.backups.unshift({ id:'bk-'+Date.now(), ts, size:'14.4 МБ', note:'Ручная копия' });
+  toast('Резервная копия создана');
+  renderContent();
+}
+
+function sysPanel(){
+  return `
+    <section class="card" style="max-width:680px">
+      <div class="card-head">
+        <span class="card-title">Параметры панели</span>
+      </div>
+      <div class="card-body">
+        <div class="kv">
+          <div>
+            <div style="font-weight:700">Оформление</div>
+            <div class="muted" style="font-size:12px">Светлый фарфор или тёмный графит</div>
+          </div>
+          <div class="seg">
+            <button type="button" class="${S.theme==='light'?'active':''}" onclick="setTheme('light')">Фарфор</button>
+            <button type="button" class="${S.theme==='dark'?'active':''}" onclick="setTheme('dark')">Графит</button>
+          </div>
+        </div>
+        <div class="kv">
+          <div>
+            <div style="font-weight:700">Режим скрытия</div>
+            <div class="muted" style="font-size:12px">Скрывает IP-адреса, домены и токены на экране</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" ${S.privacy?'checked':''} onchange="togglePrivacy()">
+            <span class="sw-track"></span>
+          </label>
+        </div>
+
+        <div class="form-2" style="margin-top:16px">
+          <div class="field">
+            <label for="pan-path">Путь панели</label>
+            <input id="pan-path" class="input mono" value="${esc(S.panelCfg.path)}" oninput="S.panelCfg.path=this.value">
+          </div>
+          <div class="field">
+            <label for="pan-port">Порт панели</label>
+            <input id="pan-port" class="input mono" value="${esc(S.panelCfg.port)}" oninput="S.panelCfg.port=this.value">
+          </div>
+        </div>
+
+        <div class="form-2">
+          <div class="field">
+            <label for="pw-new">Новый пароль</label>
+            <input id="pw-new" class="input" type="password" placeholder="••••••••">
+          </div>
+          <div class="field">
+            <label for="pw-rep">Повторите пароль</label>
+            <input id="pw-rep" class="input" type="password" placeholder="••••••••">
+          </div>
+        </div>
+      </div>
+      <div class="card-foot">
+        <span class="muted" style="font-size:12px">Доступ: ${esc(S.panelCfg.path)} :${esc(S.panelCfg.port)}</span>
+        <button type="button" class="btn btn-primary" onclick="toast('Настройки панели сохранены')">Сохранить</button>
+      </div>
+    </section>
+  `;
+}
+
+/* Overlays: Drawer & Modals */
+function renderUserDrawer(){
+  const u = S.users.find(x => x.id === S.drawerUid);
+  if (!u) return '';
+  const st = userStatusMeta(u);
+  const url = subUrl(u, S.cFmt);
+  const userInbounds = S.inbounds.filter(ib => u.inbounds.includes(ib.id) && ib.enabled);
+
+  let body = '';
+  if (S.dTab === 'sub') {
+    body = `
+      <div style="text-align:center;margin-bottom:16px">
+        <div class="qr-box">${qrSvg(url, 132)}</div>
+      </div>
+
+      <div class="field">
+        <label>Формат клиента</label>
+        <div class="chip-row">
+          ${CLIENT_FORMATS.map(f => `<button type="button" class="chip ${S.cFmt===f.id?'active':''}" onclick="S.cFmt='${f.id}';renderOverlay()">${f.label}</button>`).join('')}
+        </div>
+      </div>
+
+      <div class="field">
+        <label>Универсальная ссылка подписки</label>
+        <div class="inline-row">
+          <input class="input mono" readonly value="${esc(S.privacy ? mask(url,'url') : url)}">
+          <button type="button" class="btn btn-primary" onclick="copyText('${esc(url)}','ссылка подписки')">Копировать</button>
+        </div>
+      </div>
+
+      <div style="margin-bottom:14px">
+        <button type="button" class="btn" style="width:100%" onclick="openClientPortal('${u.id}')">Страница клиента</button>
+      </div>
+
+      <button type="button" class="collapse-btn" onclick="S.showManualUris=!S.showManualUris;renderOverlay()">
+        <span>Отдельные конфиги (${userInbounds.length})</span>
+        <span>${S.showManualUris?'−':'+'}</span>
+      </button>
+      ${S.showManualUris ? `
+        <div style="margin-top:10px;display:grid;gap:8px">
+          ${userInbounds.length ? userInbounds.map(ib => {
+            const uri = inboundUri(ib, u);
+            return `<div style="border:1px solid var(--line);border-radius:var(--r);padding:10px;display:grid;gap:6px">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+                <strong>${esc(ib.name)}</strong>
+                <button type="button" class="btn btn-sm" onclick="copyText('${esc(uri)}','${esc(ib.name)}')">Копировать</button>
+              </div>
+              <div class="mono muted truncate" style="font-size:12px">${esc(S.privacy ? mask(uri,'secret') : uri)}</div>
+            </div>`;
+          }).join('') : `<div class="muted" style="font-size:12px">У пользователя не выбраны активные протоколы.</div>`}
+        </div>
+      ` : ''}
+    `;
+  } else if (S.dTab === 'settings') {
+    body = `
+      <div class="field">
+        <label for="u-ren">Имя пользователя</label>
+        <input id="u-ren" class="input" value="${esc(u.name)}" onchange="uRename('${u.id}',this.value)">
+      </div>
+
+      <div class="field">
+        <label for="u-quota">Лимит трафика (ГБ, 0 = безлимит)</label>
+        <div class="inline-row">
+          <input id="u-quota" class="input num" type="number" min="0" value="${u.quota}" onchange="uSetQuota('${u.id}',this.value)">
+          <button type="button" class="btn" onclick="uResetTraffic('${u.id}')">Сбросить трафик</button>
+        </div>
+        <div class="muted num" style="font-size:12px">Израсходовано: ${u.dl + u.ul} ГБ</div>
+      </div>
+
+      <div class="field">
+        <label>Срок действия (${u.days>=999?'Бессрочно':u.days<=0?'Истёк':u.days+' дн.'})</label>
+        <div class="chip-row">
+          <button type="button" class="chip" onclick="uExtend('${u.id}',7)">+7д</button>
+          <button type="button" class="chip" onclick="uExtend('${u.id}',30)">+30д</button>
+          <button type="button" class="chip" onclick="uExtend('${u.id}',999)">Бессрочно</button>
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="u-hwid">Лимит устройств</label>
+        <input id="u-hwid" class="input num" type="number" min="1" max="20" value="${u.hwidMax}" onchange="uSetHwid('${u.id}',this.value)">
+      </div>
+
+      <div class="field">
+        <label>Активные устройства (${u.devices.length})</label>
+        ${u.devices.length ? u.devices.map(d => `
+          <div class="chk-row">
+            <div style="min-width:0">
+              <div style="font-weight:700;font-size:13px">${esc(d.model)}</div>
+              <div class="muted num" style="font-size:12px">${esc(d.app)} · ${esc(mask(d.ip,'ip'))} · ${esc(d.seen)}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-danger" onclick="uUnbind('${u.id}','${d.id}')">Отвязать</button>
+          </div>
+        `).join('') : `<div class="muted" style="font-size:12px">Нет привязанных устройств</div>`}
+      </div>
+
+      <div style="border-top:1px solid var(--line);padding-top:14px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap">
+        <button type="button" class="btn" onclick="uToggleStatus('${u.id}')">${u.status==='active'?'Отключить':'Включить'}</button>
+        <button type="button" class="btn btn-danger" onclick="confirmDeleteUser('${u.id}')">Удалить</button>
+      </div>
+    `;
+  } else {
+    body = `
+      <div class="note">Отметьте инбаунды, которые попадут в подписку пользователя <strong>${esc(u.name)}</strong>.</div>
+      ${S.inbounds.map(ib => {
+        const on = u.inbounds.includes(ib.id);
+        return `
+          <div class="chk-row">
+            <div style="min-width:0">
+              <div style="display:flex;align-items:center;gap:7px">
+                <strong>${esc(ib.name)}</strong>
+                <span class="badge">${esc(ib.proto)}</span>
+              </div>
+              <div class="muted num" style="font-size:12px">${ib.enabled ? fmtAddr(ib) : 'Инбаунд выключен'}</div>
+            </div>
+            <label class="switch">
+              <input type="checkbox" ${on?'checked':''} onchange="uToggleIb('${u.id}','${ib.id}')">
+              <span class="sw-track"></span>
+            </label>
+          </div>
+        `;
+      }).join('')}
+    `;
+  }
+
+  return `
+    <div class="backdrop" onclick="if(event.target===this)closeOvl()">
+      <aside class="drawer" role="dialog" aria-modal="true">
+        <div class="drawer-head">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px">
+              <strong style="font-size:16px">${esc(u.name)}</strong>
+              <span class="badge ${st.cls}">${st.label}</span>
+            </div>
+            <div class="muted num" style="font-size:12px;margin-top:2px">${u.dl+u.ul}${u.quota>0?' / '+u.quota:''} ГБ · ${u.devices.length}/${u.hwidMax} устр.</div>
+          </div>
+          <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()" aria-label="Закрыть">✕</button>
+        </div>
+        <div class="drawer-tabs">
+          <button type="button" class="dtab ${S.dTab==='sub'?'active':''}" onclick="S.dTab='sub';renderOverlay()">Подписка</button>
+          <button type="button" class="dtab ${S.dTab==='settings'?'active':''}" onclick="S.dTab='settings';renderOverlay()">Настройки</button>
+          <button type="button" class="dtab ${S.dTab==='protos'?'active':''}" onclick="S.dTab='protos';renderOverlay()">Протоколы</button>
+        </div>
+        <div class="drawer-body">${body}</div>
+      </aside>
+    </div>
+  `;
+}
+
+function uRename(id, val){
+  const u = S.users.find(x => x.id === id);
+  const name = val.trim();
+  if (!u || !name) return;
+  u.name = name; toast('Имя обновлено'); render(); renderOverlay();
+}
+function uSetQuota(id, val){
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  u.quota = Math.max(0, Number(val) || 0);
+  renderContent(); renderOverlay();
+}
+function uResetTraffic(id){
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  u.dl = 0; u.ul = 0; toast('Трафик сброшен'); render(); renderOverlay();
+}
+function uExtend(id, days){
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  if (days >= 999) u.days = 999; else u.days = (u.days >= 999 ? 0 : Math.max(0, u.days)) + days;
+  toast(days >= 999 ? 'Установлен бессрочный доступ' : `Продлено на +${days} дн.`);
+  render(); renderOverlay();
+}
+function uSetHwid(id, val){
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  u.hwidMax = Math.max(1, Number(val) || 1);
+  renderContent(); renderOverlay();
+}
+function uUnbind(uid, did){
+  const u = S.users.find(x => x.id === uid);
+  if (!u) return;
+  u.devices = u.devices.filter(d => d.id !== did);
+  toast('Устройство отвязано'); render(); renderOverlay();
+}
+function uToggleStatus(id){
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  u.status = u.status === 'active' ? 'disabled' : 'active';
+  if (u.status === 'disabled') u.online = false;
+  toast(u.status === 'active' ? 'Пользователь включён' : 'Пользователь отключён');
+  render(); renderOverlay();
+}
+function uToggleIb(uid, ibId){
+  const u = S.users.find(x => x.id === uid);
+  if (!u) return;
+  if (u.inbounds.includes(ibId)) u.inbounds = u.inbounds.filter(k => k !== ibId);
+  else u.inbounds.push(ibId);
+  renderOverlay();
+}
+function confirmDeleteUser(id){
+  const u = S.users.find(x => x.id === id);
+  if (!u) return;
+  S.drawerUid = null;
+  S.modal = { type:'confirm', title:'Удалить пользователя?', text:`Пользователь «${u.name}» и его устройства будут удалены без возможности восстановления.`, okLabel:'Удалить', onConfirm:()=>{
+    S.users = S.users.filter(x => x.id !== id);
+    S.selUsers.delete(id);
+    toast('Пользователь удалён');
+    closeOvl(); render();
+  }};
+  renderOverlay();
+}
+function openClientPortal(uid){
+  S.drawerUid = null;
+  S.modal = { type:'portal', uid };
+  renderOverlay();
+}
+
+function renderInboundModal(){
+  const d = S.draft;
+  if (!d) return '';
+  const is443 = Number(d.port) === 443 && PROTO_META[d.proto]?.sniBased;
+
+  let fields = '';
+  if (d.proto === 'VLESS Reality') {
+    fields = `
+      <div class="form-2">
+        <div class="field"><label>Маскировка (SNI)</label><input class="input mono" value="${esc(d.sni)}" oninput="S.draft.sni=this.value;refreshJson()"></div>
+        <div class="field"><label>Fingerprint</label>
+          <select class="select" onchange="S.draft.fp=this.value;refreshJson()">
+            ${['chrome','firefox','safari','ios'].map(f => `<option value="${f}" ${d.fp===f?'selected':''}>${f}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Public Key</label>
+        <div class="inline-row">
+          <input id="f-pbk" class="input mono" value="${esc(d.pubKey)}" oninput="S.draft.pubKey=this.value;refreshJson()">
+          <button type="button" class="btn" onclick="S.draft.pubKey=rkey(43);S.draft.shortId=rhex(8);renderOverlay()">Сгенерировать</button>
+        </div>
+      </div>
+      <div class="field"><label>Short ID</label><input class="input mono" value="${esc(d.shortId)}" oninput="S.draft.shortId=this.value;refreshJson()"></div>
+    `;
+  } else if (d.proto === 'VLESS XHTTP' || d.proto === 'VLESS + CDN') {
+    fields = `
+      <div class="note">HTTPS настраивается автоматически для указанного домена.</div>
+      <div class="form-2">
+        <div class="field"><label>Домен</label><input class="input mono" value="${esc(d.domain)}" oninput="S.draft.domain=this.value;refreshJson()"></div>
+        <div class="field"><label>Путь</label><input class="input mono" value="${esc(d.path)}" oninput="S.draft.path=this.value;refreshJson()"></div>
+      </div>
+      <div class="field"><label>Сайт-заглушка</label>
+        <select class="select" onchange="S.draft.decoy=this.value;refreshJson()">
+          ${DECOY_OPTIONS.map(o => `<option value="${o.id}" ${d.decoy===o.id?'selected':''}>${o.label}</option>`).join('')}
+        </select>
+      </div>
+    `;
+  } else if (['AnyTLS','Trojan','ShadowTLS','NaiveProxy'].includes(d.proto)) {
+    fields = `
+      <div class="note">HTTPS настраивается автоматически для указанного домена.</div>
+      <div class="form-2">
+        <div class="field"><label>Домен</label><input class="input mono" value="${esc(d.domain)}" oninput="S.draft.domain=this.value;refreshJson()"></div>
+        <div class="field"><label>Сайт-заглушка</label>
+          <select class="select" onchange="S.draft.decoy=this.value;refreshJson()">
+            ${DECOY_OPTIONS.map(o => `<option value="${o.id}" ${d.decoy===o.id?'selected':''}>${o.label}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+    `;
+  } else if (d.proto === 'Hysteria2') {
+    fields = `
+      <div class="field"><label>Домен</label><input class="input mono" value="${esc(d.domain)}" oninput="S.draft.domain=this.value;refreshJson()"></div>
+      <div class="form-2">
+        <div class="field"><label>Лимит ↓ (Мбит/с)</label><input class="input num" type="number" value="${d.downMbps}" oninput="S.draft.downMbps=this.value;refreshJson()"></div>
+        <div class="field"><label>Лимит ↑ (Мбит/с)</label><input class="input num" type="number" value="${d.upMbps}" oninput="S.draft.upMbps=this.value;refreshJson()"></div>
+      </div>
+      <div class="field">
+        <label>Пароль обфускации</label>
+        <div class="inline-row">
+          <input class="input mono" value="${esc(d.obfsPass)}" oninput="S.draft.obfsPass=this.value;refreshJson()">
+          <button type="button" class="btn" onclick="S.draft.obfsPass='h2_'+rhex(10);renderOverlay()">Сгенерировать</button>
+        </div>
+      </div>
+    `;
+  } else if (d.proto === 'AmneziaWG') {
+    fields = `
+      <div class="field"><label>Профиль обфускации</label>
+        <select class="select" onchange="S.draft.awgProfile=this.value;refreshJson()">
+          ${['Стандарт 3.1','Мобильный','Агрессивный'].map(p => `<option value="${p}" ${d.awgProfile===p?'selected':''}>${p}</option>`).join('')}
+        </select>
+      </div>
+      <div class="form-2">
+        <div class="field"><label>Подсеть</label><input class="input mono" value="${esc(d.subnet)}" oninput="S.draft.subnet=this.value;refreshJson()"></div>
+        <div class="field"><label>MTU</label><input class="input num" type="number" value="${d.mtu}" oninput="S.draft.mtu=this.value;refreshJson()"></div>
+      </div>
+    `;
+  } else if (d.proto === 'MTProto') {
+    fields = `
+      <div class="form-2">
+        <div class="field"><label>Режим</label>
+          <select class="select" onchange="S.draft.mtMode=this.value;refreshJson()">
+            <option value="Fake-TLS" ${d.mtMode==='Fake-TLS'?'selected':''}>Fake-TLS</option>
+            <option value="Hybrid" ${d.mtMode==='Hybrid'?'selected':''}>Hybrid</option>
+          </select>
+        </div>
+        <div class="field"><label>Домен маскировки</label><input class="input mono" value="${esc(d.mtDomain)}" oninput="S.draft.mtDomain=this.value;refreshJson()"></div>
+      </div>
+      <div class="field">
+        <label>Секрет</label>
+        <div class="inline-row">
+          <input class="input mono" value="${esc(d.mtSecret)}" oninput="S.draft.mtSecret=this.value;refreshJson()">
+          <button type="button" class="btn" onclick="S.draft.mtSecret='ee'+rhex(30);renderOverlay()">Сгенерировать</button>
+        </div>
+      </div>
+    `;
+  } else if (d.proto === 'VK Calls') {
+    fields = `
+      <div class="form-2">
+        <div class="field"><label>Количество комнат (1–8)</label><input class="input num" type="number" min="1" max="8" value="${d.rooms}" oninput="S.draft.rooms=this.value;refreshJson()"></div>
+        <div class="field"><label>Мультиплексирование</label>
+          <label class="switch" style="height:34px">
+            <input type="checkbox" ${d.mux?'checked':''} onchange="S.draft.mux=this.checked;refreshJson()">
+            <span class="sw-track"></span>
+            <span style="font-size:13px">${d.mux?'Включено':'Выключено'}</span>
+          </label>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+      <div class="modal" role="dialog" aria-modal="true">
+        <div class="modal-head">
+          <strong style="font-size:16px">${S.modal.isEdit ? 'Редактировать инбаунд' : 'Добавить инбаунд'}</strong>
+          <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()" aria-label="Закрыть">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="field">
+            <label>Протокол</label>
+            <div class="proto-pills">
+              ${PROTO_LIST.map(p => `<button type="button" class="proto-pill ${d.proto===p?'active':''}" onclick="switchDraftProto('${p}')">${p}</button>`).join('')}
+            </div>
+          </div>
+
+          <div class="form-2">
+            <div class="field">
+              <label>Название</label>
+              <input class="input" value="${esc(d.name)}" oninput="S.draft.name=this.value;refreshJson()">
+            </div>
+            ${d.proto === 'VK Calls' ? '' : `
+              <div class="field">
+                <label>Порт (${PROTO_META[d.proto]?.net || 'TCP'})</label>
+                <input class="input num" type="number" min="1" max="65535" value="${d.port}" oninput="S.draft.port=Number(this.value);const n=document.getElementById('note-443');if(n)n.classList.toggle('hidden',!(S.draft.port===443&&PROTO_META[S.draft.proto]?.sniBased));refreshJson()">
+              </div>
+            `}
+          </div>
+
+          <div id="note-443" class="note ${is443?'':'hidden'}">Порт 443 разделяется автоматически по SNI</div>
+
+          ${fields}
+
+          <div style="margin-top:8px">
+            <button type="button" class="collapse-btn" onclick="S.ibJsonOpen=!S.ibJsonOpen;renderOverlay()">
+              <span>Показать конфиг (JSON)</span>
+              <span>${S.ibJsonOpen?'−':'+'}</span>
+            </button>
+            ${S.ibJsonOpen ? `<pre id="ib-json-pre" class="code" style="margin-top:8px">${esc(buildInboundJson(d))}</pre>` : ''}
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn" onclick="closeOvl()">Отмена</button>
+          <button type="button" class="btn btn-primary" onclick="saveInboundDraft()">${S.modal.isEdit ? 'Сохранить' : 'Добавить'}</button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function refreshJson(){
+  const pre = document.getElementById('ib-json-pre');
+  if (pre && S.draft) pre.textContent = buildInboundJson(S.draft);
+}
+
+function renderOverlay(){
+  const root = document.getElementById('overlay');
+  if (S.drawerUid) { root.innerHTML = renderUserDrawer(); return; }
+  if (!S.modal) { root.innerHTML = ''; return; }
+
+  const m = S.modal;
+  if (m.type === 'inbound') { root.innerHTML = renderInboundModal(); return; }
+
+  if (m.type === 'user-create') {
+    const d = S.draft;
+    root.innerHTML = `
+      <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+        <div class="modal" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <strong style="font-size:16px">Новый пользователь</strong>
+            <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()">✕</button>
+          </div>
+          <div class="modal-body">
+            <div class="form-2">
+              <div class="field"><label>Имя</label><input class="input" placeholder="ivan_p" value="${esc(d.name)}" oninput="S.draft.name=this.value"></div>
+              <div class="field"><label>Лимит трафика (ГБ, 0 = ∞)</label><input class="input num" type="number" min="0" value="${d.quota}" oninput="S.draft.quota=this.value"></div>
+            </div>
+            <div class="form-2">
+              <div class="field"><label>Срок действия</label>
+                <select class="select" onchange="S.draft.days=Number(this.value)">
+                  <option value="30" ${d.days===30?'selected':''}>30 дней</option>
+                  <option value="90" ${d.days===90?'selected':''}>90 дней</option>
+                  <option value="365" ${d.days===365?'selected':''}>365 дней</option>
+                  <option value="999" ${d.days===999?'selected':''}>Бессрочно</option>
+                </select>
+              </div>
+              <div class="field"><label>Лимит устройств</label><input class="input num" type="number" min="1" max="10" value="${d.hwidMax}" oninput="S.draft.hwidMax=this.value"></div>
+            </div>
+            <div class="field">
+              <label>Доступные инбаунды</label>
+              <div class="grid-even" style="gap:7px;margin:0">
+                ${S.inbounds.map(ib => `
+                  <label class="chk-row" style="margin:0;cursor:pointer">
+                    <span class="chk-label">
+                      <input type="checkbox" ${d.inbounds.includes(ib.id)?'checked':''} onchange="if(this.checked)S.draft.inbounds.push('${ib.id}');else S.draft.inbounds=S.draft.inbounds.filter(k=>k!=='${ib.id}')">
+                      <span>${esc(ib.name)}</span>
+                    </span>
+                  </label>
+                `).join('')}
+              </div>
+            </div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn" onclick="closeOvl()">Отмена</button>
+            <button type="button" class="btn btn-primary" onclick="saveNewUser()">Создать</button>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.type === 'rule') {
+    const d = S.draft;
+    root.innerHTML = `
+      <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+        <div class="modal sm" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <strong style="font-size:16px">Новое правило</strong>
+            <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()">✕</button>
+          </div>
+          <div class="modal-body">
+            <div class="field"><label>Название</label><input class="input" placeholder="Рабочие сервисы" value="${esc(d.label)}" oninput="S.draft.label=this.value"></div>
+            <div class="form-2">
+              <div class="field"><label>Тип</label>
+                <select class="select" onchange="S.draft.type=this.value">
+                  ${['Домен','Категория','IP','Торренты'].map(t => `<option value="${t}" ${d.type===t?'selected':''}>${t}</option>`).join('')}
+                </select>
+              </div>
+              <div class="field"><label>Куда направлять</label>
+                <select class="select" onchange="S.draft.target=this.value">
+                  <option value="direct" ${d.target==='direct'?'selected':''}>Напрямую</option>
+                  <option value="warp" ${d.target==='warp'?'selected':''}>Cloudflare WARP</option>
+                  <option value="de-fra" ${d.target==='de-fra'?'selected':''}>Сервер DE-FRA</option>
+                  <option value="block" ${d.target==='block'?'selected':''}>Заблокировать</option>
+                </select>
+              </div>
+            </div>
+            <div class="field"><label>Значение</label><input class="input mono" placeholder="example.org, api.service.io" value="${esc(d.value)}" oninput="S.draft.value=this.value"></div>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn" onclick="closeOvl()">Отмена</button>
+            <button type="button" class="btn btn-primary" onclick="saveNewRule()">Добавить</button>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.type === 'server-add') {
+    const d = S.draft;
+    const cmd = `curl -fsSL https://${S.subCfg.domain}/install.sh | sh -s -- --token ${d.token} --name "${d.name||'node'}"`;
+    root.innerHTML = `
+      <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+        <div class="modal" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <strong style="font-size:16px">Добавить сервер</strong>
+            <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()">✕</button>
+          </div>
+          <div class="modal-body">
+            <div class="form-2">
+              <div class="field"><label>Имя</label><input class="input" value="${esc(d.name)}" oninput="updateServerCmd(this.value)"></div>
+              <div class="field"><label>Роль</label>
+                <select class="select" onchange="S.draft.role=this.value">
+                  <option value="Обычный узел" ${d.role==='Обычный узел'?'selected':''}>Обычный узел</option>
+                  <option value="Выходной" ${d.role==='Выходной'?'selected':''}>Выходной</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label>Команда установки на новом сервере</label>
+              <pre id="srv-cmd" class="code" style="white-space:pre-wrap;word-break:break-all">${esc(cmd)}</pre>
+            </div>
+            <button type="button" class="btn" onclick="copyText(document.getElementById('srv-cmd').textContent,'команда установки')">Копировать команду</button>
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn" onclick="closeOvl()">Отмена</button>
+            <button type="button" class="btn btn-primary" onclick="addServerCommit()">Добавить в список</button>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.type === 'apply') {
+    root.innerHTML = `
+      <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+        <div class="modal sm" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <strong style="font-size:16px">Применить изменения (${S.pending.length})</strong>
+            <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()">✕</button>
+          </div>
+          <div class="modal-body">
+            ${S.pending.map(p => `<div class="kv" style="padding:8px 0"><span>${esc(p.summary)}</span><span class="badge warn">Ожидает</span></div>`).join('')}
+          </div>
+          <div class="modal-foot">
+            <button type="button" class="btn btn-danger" onclick="S.pending=[];closeOvl();renderChrome();toast('Изменения отменены')">Сбросить</button>
+            <button type="button" class="btn btn-primary" onclick="applyPending()">Применить</button>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.type === 'confirm') {
+    root.innerHTML = `
+      <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+        <div class="modal sm" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <strong style="font-size:16px">${esc(m.title)}</strong>
+            <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()">✕</button>
+          </div>
+          <div class="modal-body"><p style="margin:0;color:var(--muted)">${esc(m.text)}</p></div>
+          <div class="modal-foot">
+            <button type="button" class="btn" onclick="closeOvl()">Отмена</button>
+            <button type="button" class="btn btn-primary" onclick="S.modal.onConfirm()">${esc(m.okLabel||'Подтвердить')}</button>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.type === 'portal') {
+    const u = S.users.find(x => x.id === m.uid);
+    if (!u) return;
+    const url = subUrl(u, 'auto');
+    root.innerHTML = `
+      <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+        <div class="modal sm" role="dialog" aria-modal="true">
+          <div class="modal-head">
+            <strong style="font-size:16px">Страница клиента</strong>
+            <button type="button" class="btn btn-sm btn-icon" onclick="closeOvl()">✕</button>
+          </div>
+          <div class="modal-body">
+            <div class="phone-frame">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">
+                <strong style="font-size:15px">HYDRA</strong>
+                <span class="badge ok" style="font-size:12px">Активна</span>
+              </div>
+              <div style="font-size:18px;font-weight:800;margin-bottom:4px">${esc(u.name)}</div>
+              <div style="color:#989DA6;font-size:12px;margin-bottom:14px">Осталось: ${u.days>=999?'без ограничений':u.days+' дн.'}</div>
+              <div style="background:#1C1E22;border:1px solid #2B2E35;border-radius:4px;padding:12px;margin-bottom:12px">
+                <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:6px">
+                  <span style="color:#989DA6">Трафик</span>
+                  <span class="num">${u.dl+u.ul}${u.quota>0?' / '+u.quota:''} ГБ</span>
+                </div>
+                <div class="bar" style="background:#2B2E35"><div class="bar-fill ok" style="width:${u.quota>0?Math.min(100,Math.round(((u.dl+u.ul)/u.quota)*100)):18}%"></div></div>
+              </div>
+              <button type="button" class="btn btn-primary" style="width:100%;margin-bottom:8px" onclick="copyText('${esc(url)}','ссылка')">Скопировать подписку</button>
+              <button type="button" class="btn" style="width:100%;background:#1C1E22;color:#F5F4EF;border-color:#2B2E35" onclick="toast('Открытие в клиенте Happ')">Открыть в Happ</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (m.type === 'cmdk') {
+    const items = buildCmdItems();
+    root.innerHTML = `
+      <div class="backdrop center" onclick="if(event.target===this)closeOvl()">
+        <div class="modal sm" role="dialog" aria-modal="true">
+          <div style="padding:12px 14px;border-bottom:1px solid var(--line-2)">
+            <input id="cmdk-in" class="input" style="width:100%" placeholder="Перейти к разделу, пользователю или инбаунду…" value="${esc(S.cmdQ)}" oninput="S.cmdQ=this.value;S.cmdIdx=0;renderOverlay()">
+          </div>
+          <div style="max-height:340px;overflow-y:auto">
+            ${items.length ? items.map((it, i) => `
+              <button type="button" class="cmdk-item ${i===S.cmdIdx?'active':''}" onclick="runCmd(${i})">
+                <span>${esc(it.label)}</span>
+                <span class="muted mono" style="font-size:12px">${esc(it.kind)}</span>
+              </button>
+            `).join('') : `<div class="muted" style="padding:18px;text-align:center">Ничего не найдено</div>`}
+          </div>
+        </div>
+      </div>
+    `;
+    setTimeout(() => { const inp = document.getElementById('cmdk-in'); if (inp) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); } }, 0);
+  }
+}
+
+function openApplyModal(){
+  if (!S.pending.length) return;
+  S.modal = { type:'apply' };
+  renderOverlay();
+}
+
+function applyPending(){
+  const n = S.pending.length;
+  S.logs.unshift({ ts: nowTs(), lvl:'INFO', src:'система', msg:`Применено изменений: ${n}` });
+  S.pending = [];
+  closeOvl();
+  renderChrome();
+  toast(`Применено изменений: ${n}`);
+}
+
+function nowTs(){
+  const d = new Date();
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map(x => String(x).padStart(2,'0')).join(':');
+}
+
+function buildCmdItems(){
+  const q = S.cmdQ.trim().toLowerCase();
+  const list = [
+    ...NAV.map(n => ({ label:n.label, kind:'Раздел', act:()=>go(n.id) })),
+    { label:'Добавить инбаунд', kind:'Действие', act:()=>{ go('inbounds'); openInboundModal(); } },
+    { label:'Создать пользователя', kind:'Действие', act:()=>{ go('users'); openUserCreate(); } },
+    { label:'Переключить тему (Фарфор / Графит)', kind:'Вид', act:()=>setTheme(S.theme==='light'?'dark':'light') },
+    ...S.inbounds.map(ib => ({ label:`${ib.name} (${ib.proto})`, kind:'Инбаунд', act:()=>{ go('inbounds'); openInboundModal(ib.id); } })),
+    ...S.users.map(u => ({ label:u.name, kind:'Пользователь', act:()=>{ go('users'); openUserDrawer(u.id); } }))
+  ];
+  return q ? list.filter(i => i.label.toLowerCase().includes(q) || i.kind.toLowerCase().includes(q)) : list.slice(0, 12);
+}
+function openCmdK(){
+  S.drawerUid = null;
+  S.cmdQ = '';
+  S.cmdIdx = 0;
+  S.modal = { type:'cmdk' };
+  renderOverlay();
+}
+function runCmd(idx){
+  const items = buildCmdItems();
+  const it = items[idx];
+  if (!it) return;
+  closeOvl();
+  it.act();
+}
+
+function updateServerCmd(name){
+  if (!S.draft) return;
+  S.draft.name = name;
+  const pre = document.getElementById('srv-cmd');
+  if (pre) pre.textContent = `curl -fsSL https://${S.subCfg.domain}/install.sh | sh -s -- --token ${S.draft.token} --name "${name||'node'}"`;
+}
+
+function renderContent(){
+  const el = document.getElementById('content');
+  const active = document.activeElement;
+  const keepId = (active && el.contains(active) && active.id && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) ? active.id : null;
+  const selStart = keepId && typeof active.selectionStart === 'number' ? active.selectionStart : null;
+  const selEnd = keepId && typeof active.selectionEnd === 'number' ? active.selectionEnd : null;
+  if (S.sec === 'overview') el.innerHTML = viewOverview();
+  else if (S.sec === 'inbounds') el.innerHTML = viewInbounds();
+  else if (S.sec === 'users') el.innerHTML = viewUsers();
+  else if (S.sec === 'routing') el.innerHTML = viewRouting();
+  else if (S.sec === 'servers') el.innerHTML = viewServers();
+  else if (S.sec === 'system') el.innerHTML = viewSystem();
+  if (keepId) {
+    const next = document.getElementById(keepId);
+    if (next) {
+      next.focus();
+      if (selStart !== null && selEnd !== null && typeof next.setSelectionRange === 'function') {
+        try { next.setSelectionRange(selStart, selEnd); } catch (_) {}
+      }
+    }
+  }
+}
+
+function render(){
+  renderChrome();
+  renderContent();
+}
+
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault();
+    openCmdK();
+  } else if (e.key === 'Escape') {
+    if (S.modal || S.drawerUid) closeOvl();
+  } else if (S.modal && S.modal.type === 'cmdk') {
+    const items = buildCmdItems();
+    if (e.key === 'ArrowDown' && items.length) { e.preventDefault(); S.cmdIdx = (S.cmdIdx + 1) % items.length; renderOverlay(); }
+    if (e.key === 'ArrowUp' && items.length) { e.preventDefault(); S.cmdIdx = (S.cmdIdx - 1 + items.length) % items.length; renderOverlay(); }
+    if (e.key === 'Enter' && items.length) { e.preventDefault(); runCmd(S.cmdIdx); }
+  }
+});
+
+render();
+</script>
+</body>
+</html>
