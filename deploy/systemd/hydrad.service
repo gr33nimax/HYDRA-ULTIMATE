@@ -1,0 +1,21 @@
+[Unit]
+Description=HYDRA Control Plane & Web Panel Daemon
+After=network-online.target sing-box.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/hydrad --host 127.0.0.1 --port 8448 --db /var/lib/hydra/hydra.db
+Restart=always
+RestartSec=3s
+RuntimeDirectory=hydra
+RuntimeDirectoryMode=0750
+StateDirectory=hydra
+StateDirectoryMode=0700
+LogsDirectory=hydra
+LogsDirectoryMode=0750
+NoNewPrivileges=true
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

@@ -32,7 +32,62 @@ MANAGED_UNITS: tuple[str, ...] = (
     "caddy-l4.service",
     "hydrad.service",
 )
-OPTIONAL_UNITS: tuple[str, ...] = ("fail2ban.service",)
+OPTIONAL_UNITS: tuple[str, ...] = (
+    "fail2ban.service",
+    "hydra-node.service",
+)
+
+LEGACY_SYSTEMD_UNITS: tuple[str, ...] = (
+    "hydra-managed-node.service",
+    "hydra-sub.service",
+    "hydra-traffic-daemon.service",
+    "hydra-sync-agent.service",
+    "hydra-sync-agent.timer",
+    "hydra-tg-admin.service",
+    "hydra-antidpi.service",
+    "hydra-honeypot.service",
+    "hydra-caddy-source.service",
+    "hydra-source-relay.service",
+    "hydra-udp-source-relay.service",
+    "caddy-naive.service",
+    "telemt.service",
+    "wdtt.service",
+    "wg-quick@wg-warp.service",
+    "awg-quick@awg0.service",
+    "awg-quick@awg1.service",
+)
+
+LEGACY_CRON_PATHS: tuple[Path, ...] = (
+    Path("/etc/cron.d/hydra-traffic"),
+    Path("/etc/cron.d/telemt-stats"),
+)
+
+LEGACY_INTERFACES: tuple[str, ...] = ("wg-warp", "awg0", "awg1")
+
+INSTALL_PROGRAM_PATHS: tuple[Path, ...] = (
+    Path("/usr/local/bin/hydra"),
+    Path("/usr/local/bin/hydrad"),
+    Path("/usr/local/bin/hydra-node"),
+    Path("/usr/local/bin/sing-box"),
+    Path("/usr/local/bin/caddy-l4"),
+    Path("/opt/hydra"),
+    Path("/run/hydra"),
+)
+
+INSTALL_CONFIG_PATHS: tuple[Path, ...] = (
+    Path("/etc/hydra"),
+    Path("/etc/hydra-node"),
+    Path("/etc/sing-box"),
+    Path("/etc/caddy-l4"),
+    Path("/etc/nftables.d/hydra.nft"),
+    Path("/var/log/hydra"),
+    Path("/var/log/caddy-l4"),
+)
+
+INSTALL_DATA_PATHS: tuple[Path, ...] = (
+    Path("/var/lib/hydra"),
+    Path("/var/backups/hydra"),
+)
 
 DEFAULT_HYDRACORE_CONFIG_PATH = Path("/etc/sing-box/config.json")
 DEFAULT_CADDY_CONFIG_PATH = Path("/etc/caddy-l4/config.json")

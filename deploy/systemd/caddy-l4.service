@@ -1,0 +1,18 @@
+[Unit]
+Description=Caddy Layer4 TLS/SNI Router for HYDRA
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/caddy-l4 run --config /etc/caddy-l4/config.json
+ExecReload=/usr/local/bin/caddy-l4 reload --config /etc/caddy-l4/config.json
+Restart=on-failure
+RestartSec=3s
+LogsDirectory=caddy-l4
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

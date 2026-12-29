@@ -250,13 +250,16 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if report["status"] != "fail" else 1
 
 
-def _cmd_hook(module_name: str, label: str) -> int:
+def _cmd_hook(module_name: str, label: str, extra_argv: list[str] | None = None) -> int:
     try:
         mod = __import__(module_name, fromlist=["main"])
     except ImportError:
         print(f"{label} is not installed in this build", file=sys.stderr)
         return 2
-    return int(mod.main())
+    argv = list(extra_argv or ())
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    return int(mod.main(argv))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -300,17 +303,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.set_defaults(func=_cmd_doctor)
 
     p_mig = sub.add_parser("migrate-legacy", help="Migrate legacy v3 state.json installation")
-    p_mig.set_defaults(func=lambda _a: _cmd_hook("hydra.migrate_legacy", "migrate-legacy"))
+    p_mig.set_defaults(func=None, hook_module="hydra.migrate_legacy", hook_label="migrate-legacy")
 
     p_un = sub.add_parser("uninstall", help="Uninstall HYDRA cleanly from manifest")
-    p_un.set_defaults(func=lambda _a: _cmd_hook("hydra.uninstall", "uninstall"))
+    p_un.set_defaults(func=None, hook_module="hydra.uninstall", hook_label="uninstall")
 
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    hook_module = getattr(args, "hook_module", None)
+    if hook_module:
+        hook_args = list(extra)
+        if hook_module == "hydra.migrate_legacy" and "--db" not in hook_args:
+            hook_args = ["--db", args.db, *hook_args]
+        return _cmd_hook(hook_module, args.hook_label, hook_args)
+    if extra:
+        parser.error(f"unrecognized arguments: {' '.join(extra)}")
     return int(args.func(args))
 
 
