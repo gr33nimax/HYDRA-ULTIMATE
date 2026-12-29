@@ -35,6 +35,7 @@ SENSITIVE_KEYS: frozenset[str] = frozenset({
     "obfs_password",
     "header_protection_key",
     "userkey",
+    "cookie",
     "cookies",
     "cookie_header",
     "join_link",

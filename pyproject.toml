@@ -29,6 +29,9 @@ hydrad = "hydra.api:main"
 [tool.setuptools.packages.find]
 include = ["hydra*"]
 
+[tool.setuptools.package-data]
+hydra = ["web/*", "web/assets/*"]
+
 [tool.setuptools.dynamic]
 version = {attr = "hydra.__version__"}
 

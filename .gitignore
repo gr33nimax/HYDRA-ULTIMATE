@@ -60,3 +60,8 @@ docs/AGENT_PLAYBOOK.md
 # Local agent and spec artifacts
 .kiro/
 .pi/
+
+# Frontend build scratch
+web/node_modules/
+web/dist/
+
