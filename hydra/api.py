@@ -25,8 +25,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 
 from hydra.cli import DEFAULT_BACKUP_DIR, DEFAULT_DB_PATH, hash_password, verify_password
 from hydra.db import Database, generate_jwe_key
@@ -36,11 +44,20 @@ from hydra.diagnostics import run_diagnostics
 from hydra.firewall import apply_nftables
 from hydra.hydractl import DEFAULT_HYDRACTL_SOCKET, HydraCtlClient, HydraCtlError
 from hydra.models import Inbound, Node, RenderContext, RoutingOutbound, RoutingRule, User
+from hydra.nodes import (
+    DEFAULT_NODE_CA_DIR,
+    NodeCA,
+    NodeHub,
+    enroll_node,
+    normalize_and_enrich_cascades,
+    public_cascade_dict,
+    render_node_install_script,
+)
 from hydra.protocols import get_driver, schemas_json
 from hydra.protocols.amneziawg import CARRIER_OVERRIDES, STRATEGIES, generate_awg_preset
 from hydra.protocols.crypto import generate_password, generate_preshared_key, generate_short_id, generate_x25519_keypair
 from hydra.routing import DNS_PRESETS, render_dns, test_routing
-from hydra.runtime import DEFAULT_NFT_CONFIG_PATH, ApplyEngine, JobRunner, render_firewall, sync_inbound_users
+from hydra.runtime import DEFAULT_NFT_CONFIG_PATH, ApplyEngine, JobRunner, preflight_check, render_firewall, sync_inbound_users
 from hydra.security import LoginRateLimiter, SecurityManager, get_fail2ban_status, redact_config, redact_text
 from hydra.stats import StatsCollector, overview_summary, traffic_series
 from hydra.subscriptions import (
@@ -49,6 +66,7 @@ from hydra.subscriptions import (
     export_individual_configs,
     serve_subscription,
 )
+from hydra.telegram import TelegramBotService
 
 SESSION_COOKIE_NAME = "hydra_session"
 SESSION_TTL_SEC = 86400
@@ -243,15 +261,22 @@ class AppRuntime:
     backup_dir: Path = DEFAULT_BACKUP_DIR
     cert_dir: Path = _DEFAULT_CERT_DIR
     decoy_dir: Path = _DEFAULT_DECOY_DIR
+    ca_dir: Path = DEFAULT_NODE_CA_DIR
     nft_path: Path = DEFAULT_NFT_CONFIG_PATH
     caddy_log_path: Path = Path("/var/log/caddy-l4/decoy-access.json")
     enable_background_tasks: bool = False
+    telegram_transport: Any = None
+    node_ca: NodeCA = field(init=False)
+    node_hub: NodeHub = field(init=False)
+    telegram_bot: TelegramBotService = field(init=False)
     job_events: dict[str, list[str]] = field(default_factory=dict)
     _events_lock: threading.Lock = field(default_factory=threading.Lock)
 
     def __post_init__(self) -> None:
         self.security = SecurityManager(self.db, apply_nft_fn=self._apply_nft_safe)
         self.rate_limiter = LoginRateLimiter(self.security, max_attempts=5, window_sec=60, ban_ttl_sec=900)
+        self.node_ca = NodeCA(self.ca_dir)
+        self.node_hub = NodeHub(self.db, self.node_ca)
         if self.stats is None and self.hydractl is not None:
             self.stats = StatsCollector(self.db, self.hydractl)
         if self.webcam is None:
@@ -261,6 +286,8 @@ class AppRuntime:
                 self.db,
                 nft_config_path=self.nft_path,
                 on_event=self.record_job_event,
+                remote_apply_fn=self._push_remote_apply,
+                connected_nodes_fn=self.node_hub.connected_node_ids,
             )
         else:
             prev_cb = self.apply_engine._on_event
@@ -271,8 +298,37 @@ class AppRuntime:
                     prev_cb(job_id, msg)
 
             self.apply_engine._on_event = _chained
+            if self.apply_engine._remote_apply_fn is None:
+                self.apply_engine._remote_apply_fn = self._push_remote_apply
+            if self.apply_engine._connected_nodes_fn is None:
+                self.apply_engine._connected_nodes_fn = self.node_hub.connected_node_ids
         if self.job_runner is None:
             self.job_runner = JobRunner(self.db, self.apply_engine)
+        self.telegram_bot = TelegramBotService(
+            self.db,
+            self.security,
+            hydractl=self.hydractl,
+            job_runner=self.job_runner,
+            hot_sync_fn=self.hot_sync_all,
+            ensure_user_creds_fn=_ensure_creds_for_user,
+            transport_fn=self.telegram_transport,
+        )
+
+    def _push_remote_apply(self, node_id: str, job_id: str) -> tuple[bool, str]:
+        bundle = preflight_check(
+            self.db,
+            node_id=node_id,
+            cert_dir=str(self.cert_dir),
+            decoy_dir=str(self.decoy_dir),
+        )
+        l4_routes = bundle.caddy_config.get("apps", {}).get("layer4", {}).get("servers", {}).get("edge443", {}).get("routes") or []
+        http_routes = bundle.caddy_config.get("apps", {}).get("http", {}).get("servers", {}).get("tls_internal", {}).get("routes") or []
+        payload = {
+            "singbox_config": bundle.hydracore_config,
+            "caddy_config": bundle.caddy_config if (l4_routes or http_routes) else None,
+            "nft_script": bundle.nft_script,
+        }
+        return self.node_hub.push_apply_sync(node_id, job_id, payload)
 
     def _apply_nft_safe(self) -> None:
         if not self.nft_path.parent.exists():
@@ -294,11 +350,11 @@ class AppRuntime:
             return list(lines[start:])
 
     def healthy_calls_links(self) -> dict[str, tuple[str, ...]]:
+        out: dict[str, tuple[str, ...]] = dict(self.node_hub.healthy_calls_links())
         if self.hydractl is None:
-            return {}
-        out: dict[str, tuple[str, ...]] = {}
+            return out
         for ib in self.db.list_inbounds(enabled_only=True):
-            if ib.protocol != "calls":
+            if ib.protocol != "calls" or ib.node_id != "local":
                 continue
             try:
                 status = self.hydractl.calls_pool(ib.tag)
@@ -469,7 +525,9 @@ def _ensure_creds_for_user(db: Database, user: User) -> None:
 def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        runtime.node_hub.bind_loop(asyncio.get_running_loop())
         task: asyncio.Task[None] | None = None
+        tg_task: asyncio.Task[None] | None = None
         if runtime.enable_background_tasks:
             async def _bg_loop() -> None:
                 caddy_offset = 0
@@ -487,16 +545,24 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
                                 runtime.caddy_log_path,
                                 offset=caddy_offset,
                             )
+                    down_nodes = runtime.node_hub.check_stale_nodes()
+                    for dnode in down_nodes:
+                        with contextlib.suppress(Exception):
+                            await runtime.telegram_bot.notify_node_down(dnode)
+                    with contextlib.suppress(Exception):
+                        await runtime.telegram_bot.check_user_notifications()
                     await asyncio.sleep(15)
 
             task = asyncio.create_task(_bg_loop())
+            tg_task = asyncio.create_task(runtime.telegram_bot.run_forever())
         try:
             yield
         finally:
-            if task is not None:
-                task.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+            for t in (task, tg_task):
+                if t is not None:
+                    t.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await t
             if runtime.webcam is not None:
                 await runtime.webcam.stop_all()
 
@@ -536,6 +602,52 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/ws/node/install.sh")
+    async def node_install_script() -> PlainTextResponse:
+        panel_domain = str(runtime.db.get_setting("panel", {}).get("domain") or "PANEL_HOST")
+        return PlainTextResponse(render_node_install_script(panel_domain), media_type="text/x-shellscript")
+
+    @app.post("/ws/node/enroll", status_code=201)
+    async def node_enroll(request: Request) -> JSONResponse:
+        body = await _json_body(request)
+        panel_domain = str(runtime.db.get_setting("panel", {}).get("domain") or "")
+        host = str(body.get("host") or "").strip() or _client_ip(request)
+        try:
+            creds = enroll_node(
+                runtime.db,
+                runtime.node_ca,
+                token=str(body.get("token") or ""),
+                host=host,
+                panel_domain=panel_domain,
+                role=str(body.get("role") or "edge"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return JSONResponse(creds, status_code=201)
+
+    @app.websocket("/ws/node")
+    async def ws_node(ws: WebSocket) -> None:
+        node = runtime.node_hub.authenticate_ws(ws.headers)
+        if node is None:
+            await ws.close(code=4403)
+            return
+        await ws.accept()
+        runtime.node_hub.register(node.id, ws)
+        try:
+            while True:
+                msg = await ws.receive_json()
+                if not isinstance(msg, dict):
+                    continue
+                reply = runtime.node_hub.handle_message(node.id, msg)
+                if reply is not None:
+                    await ws.send_json(reply)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            runtime.node_hub.unregister(node.id, ws)
 
     @app.get("/sub/{token}")
     async def get_subscription(token: str, request: Request) -> Response:
@@ -955,6 +1067,11 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         ib = runtime.db.get_inbound(inbound_id)
         if ib is None or ib.protocol != "calls":
             raise HTTPException(status_code=404, detail="calls inbound not found")
+        if ib.node_id != "local":
+            snap = runtime.node_hub.get_calls_pool_snapshot(ib.node_id, ib.tag)
+            if snap is None:
+                raise HTTPException(status_code=503, detail="remote calls pool unavailable")
+            return snap
         if runtime.hydractl is None:
             raise HTTPException(status_code=503, detail="hydractl unavailable")
         try:
@@ -991,10 +1108,15 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         ib = runtime.db.get_inbound(inbound_id)
         if ib is None or ib.protocol != "calls":
             raise HTTPException(status_code=404, detail="calls inbound not found")
-        if runtime.hydractl is None:
-            raise HTTPException(status_code=503, detail="hydractl unavailable")
         body = await _json_body(request)
         slot = int(body.get("slot", -1))
+        if ib.node_id != "local":
+            sent = await runtime.node_hub.send_call_rotate(ib.node_id, ib.tag, slot=slot)
+            if not sent:
+                raise HTTPException(status_code=503, detail="remote node offline")
+            return {"ok": True, "dispatched": True, "node_id": ib.node_id, "slot": slot}
+        if runtime.hydractl is None:
+            raise HTTPException(status_code=503, detail="hydractl unavailable")
         try:
             return dict(redact_config(runtime.hydractl.calls_rotate(ib.tag, slot=slot)))
         except HydraCtlError as exc:
@@ -1303,8 +1425,14 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
 
     @app.get("/api/nodes")
     async def api_list_nodes(_sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
-        cascades = runtime.db.get_setting("cascades", {"items": []}).get("items") or []
-        return {"nodes": [_node_to_dict(n) for n in runtime.db.list_nodes()], "cascades": cascades}
+        raw_cascades = runtime.db.get_setting("cascades", {"items": []}).get("items") or []
+        cascades = [public_cascade_dict(c) for c in raw_cascades if isinstance(c, dict)]
+        nodes_out = []
+        for n in runtime.db.list_nodes():
+            d = _node_to_dict(n)
+            d["connected"] = True if n.id == "local" else runtime.node_hub.is_connected(n.id)
+            nodes_out.append(d)
+        return {"nodes": nodes_out, "cascades": cascades}
 
     @app.post("/api/nodes/enroll-token")
     async def api_enroll_token(request: Request, _sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
@@ -1329,19 +1457,13 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
     async def api_put_cascade(request: Request, _sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
         body = await _json_body(request)
         items = body.get("cascades") if isinstance(body.get("cascades"), list) else []
-        cleaned = [
-            {
-                "entry_node_id": str(item.get("entry_node_id") or ""),
-                "exit_node_id": str(item.get("exit_node_id") or ""),
-                "label": str(item.get("label") or ""),
-                "enabled": bool(item.get("enabled", True)),
-            }
-            for item in items
-            if isinstance(item, dict) and item.get("entry_node_id") and item.get("exit_node_id")
-        ]
-        runtime.db.set_setting("cascades", {"items": cleaned})
+        try:
+            enriched = normalize_and_enrich_cascades(runtime.db, items)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        runtime.db.set_setting("cascades", {"items": enriched})
         runtime.db.increment_pending("updated cascades")
-        return {"cascades": cleaned}
+        return {"cascades": [public_cascade_dict(c) for c in enriched]}
 
     @app.patch("/api/nodes/{node_id}")
     async def api_update_node(node_id: str, request: Request, _sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
@@ -1358,7 +1480,9 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         if "in_subscription" in body:
             node.in_subscription = bool(body["in_subscription"])
         runtime.db.upsert_node(node)
-        return _node_to_dict(node)
+        d = _node_to_dict(node)
+        d["connected"] = True if node.id == "local" else runtime.node_hub.is_connected(node.id)
+        return d
 
     @app.delete("/api/nodes/{node_id}")
     async def api_delete_node(node_id: str, _sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
@@ -1366,6 +1490,15 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             raise HTTPException(status_code=400, detail="cannot delete primary local node")
         if not runtime.db.delete_node(node_id):
             raise HTTPException(status_code=404, detail="node not found")
+        raw_cascades = runtime.db.get_setting("cascades", {"items": []}).get("items") or []
+        kept_cascades = [
+            c
+            for c in raw_cascades
+            if isinstance(c, dict) and c.get("entry_node_id") != node_id and c.get("exit_node_id") != node_id
+        ]
+        if len(kept_cascades) != len(raw_cascades):
+            runtime.db.set_setting("cascades", {"items": kept_cascades})
+        await runtime.node_hub.disconnect(node_id, code=4403)
         runtime.db.increment_pending(f"removed node {node_id}")
         return {"ok": True}
 
@@ -1412,6 +1545,9 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
                 added = await runtime.security.ban_asn(str(body["asn"]), reason=reason, ttl_sec=ttl_sec)
             except Exception as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
+            for item in added:
+                with contextlib.suppress(Exception):
+                    await runtime.telegram_bot.notify_ban(item)
             return {"added": [b.ip_cidr for b in added], "count": len(added)}
         raw_ip = str(body.get("ip_cidr") or "").strip()
         if not raw_ip:
@@ -1422,6 +1558,8 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if ban is None:
             raise HTTPException(status_code=400, detail="address is whitelisted")
+        with contextlib.suppress(Exception):
+            await runtime.telegram_bot.notify_ban(ban)
         return {"ip_cidr": ban.ip_cidr, "source": ban.source, "reason": ban.reason, "expires_at": ban.expires_at}
 
     @app.delete("/api/system/bans/{ip_cidr:path}")

@@ -51,6 +51,9 @@ SENSITIVE_KEYS: frozenset[str] = frozenset({
     "api_key",
     "password_hash",
     "totp_secret",
+    "transit_private_key",
+    "client_key_pem",
+    "ca_key_pem",
 })
 
 _SENSITIVE_SUFFIXES = ("_secret", "_password", "_token")

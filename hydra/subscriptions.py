@@ -21,6 +21,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from hydra.db import Database
 from hydra.models import EndpointSpec, RenderContext, User, UserDevice
+from hydra.nodes import render_cascade_endpoints_for_user
 from hydra.protocols import get_driver
 
 HYDRA_SUB_API_VERSION = "hydra.io/subscription"
@@ -224,6 +225,15 @@ def collect_user_endpoints(
             if ep.kind == "calls" and not (ep.params.get("join_link") or ep.params.get("join_links")):
                 continue
             endpoints.append(ep)
+    endpoints.extend(
+        render_cascade_endpoints_for_user(
+            db,
+            user,
+            disallowed=disallowed,
+            user_creds=user_creds,
+            calls_join_links=join_links_map,
+        ),
+    )
     return endpoints
 
 

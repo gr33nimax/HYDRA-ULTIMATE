@@ -13,7 +13,6 @@ dependencies = [
     "cryptography>=44.0",
     "fastapi>=0.115",
     "uvicorn>=0.30",
-    "python-telegram-bot[job-queue]>=22.0",
 ]
 
 [project.optional-dependencies]
@@ -25,6 +24,7 @@ dev = [
 [project.scripts]
 hydra = "hydra.cli:main"
 hydrad = "hydra.api:main"
+hydra-node = "hydra.node_agent:main"
 
 [tool.setuptools.packages.find]
 include = ["hydra*"]

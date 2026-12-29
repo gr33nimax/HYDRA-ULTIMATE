@@ -81,7 +81,11 @@ def render_dns(dns_settings: dict[str, Any]) -> dict[str, Any]:
     return dns_doc
 
 
-def _validate_rule(rule: RoutingRule, outbound_map: dict[str, RoutingOutbound]) -> None:
+def _validate_rule(
+    rule: RoutingRule,
+    outbound_map: dict[str, RoutingOutbound],
+    extra_outbound_ids: set[str] | None = None,
+) -> None:
     if rule.match_type not in VALID_MATCH_TYPES:
         raise ValueError(f"rule {rule.label!r}: unsupported match_type {rule.match_type!r}")
     val = rule.match_value.strip()
@@ -95,6 +99,8 @@ def _validate_rule(rule: RoutingRule, outbound_map: dict[str, RoutingOutbound]) 
             p = int(item.strip())
             if not 1 <= p <= 65535:
                 raise ValueError(f"rule {rule.label!r}: invalid port {p}")
+    if extra_outbound_ids and rule.outbound_id in extra_outbound_ids:
+        return
     target = outbound_map.get(rule.outbound_id)
     if target is None:
         raise ValueError(f"rule {rule.label!r}: unknown outbound {rule.outbound_id!r}")
@@ -106,6 +112,8 @@ def validate_routing(
     outbounds: list[RoutingOutbound],
     rules: list[RoutingRule],
     dns_settings: dict[str, Any],
+    *,
+    extra_outbound_ids: set[str] | None = None,
 ) -> None:
     render_dns(dns_settings)
     ob_map = {ob.id: ob for ob in outbounds}
@@ -113,7 +121,7 @@ def validate_routing(
         raise ValueError("routing requires an enabled 'direct' outbound")
     for rule in rules:
         if rule.enabled:
-            _validate_rule(rule, ob_map)
+            _validate_rule(rule, ob_map, extra_outbound_ids=extra_outbound_ids)
 
 
 def render_outbounds_and_endpoints(
@@ -174,14 +182,16 @@ def render_route(
     outbounds: list[RoutingOutbound],
     rules: list[RoutingRule],
     dns_settings: dict[str, Any],
+    *,
+    extra_outbound_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    validate_routing(outbounds, rules, dns_settings)
+    validate_routing(outbounds, rules, dns_settings, extra_outbound_ids=extra_outbound_ids)
     ob_map = {ob.id: ob for ob in outbounds}
     rendered_rules: list[dict[str, Any]] = []
     rule_sets: list[dict[str, Any]] = []
 
     for rule in sorted((r for r in rules if r.enabled), key=lambda x: (x.priority, x.id)):
-        target = ob_map[rule.outbound_id]
+        target = ob_map.get(rule.outbound_id)
         values = [v.strip() for v in rule.match_value.split(",") if v.strip()]
         entry: dict[str, Any] = {}
         if rule.match_type == "domain":
@@ -201,10 +211,12 @@ def render_route(
         elif rule.match_type == "inbound":
             entry["inbound"] = values
 
-        if target.type == "block":
+        if target is not None and target.type == "block":
             entry["action"] = "reject"
-        else:
+        elif target is not None:
             entry["outbound"] = target.id
+        else:
+            entry["outbound"] = rule.outbound_id
         rendered_rules.append(entry)
 
     route_doc: dict[str, Any] = {

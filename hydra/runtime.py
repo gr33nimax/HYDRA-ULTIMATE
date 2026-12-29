@@ -18,6 +18,12 @@ from hydra.db import Database
 from hydra.firewall import PortSpec, render_nftables
 from hydra.hydractl import DEFAULT_HYDRACTL_SOCKET, HydraCtlClient
 from hydra.models import Inbound, Job, RenderContext, User
+from hydra.nodes import (
+    cascade_extra_users_for_inbound,
+    cascade_outbounds_for_entry,
+    cascade_route_rules_for_entry,
+    render_cascade_exit_additions,
+)
 from hydra.protocols import get_driver, validate_domain
 from hydra.routing import render_dns, render_outbounds_and_endpoints, render_route, validate_routing
 
@@ -88,6 +94,7 @@ def _build_render_bundle(
     hydractl_socket: str = DEFAULT_HYDRACTL_SOCKET,
     hydrad_http_upstream: str = "127.0.0.1:8448",
     caddy_access_log: str = "/var/log/caddy-l4/decoy-access.json",
+    node_ca_cert_path: str = "",
     now: int | None = None,
 ) -> PreflightResult:
     ts = int(time.time()) if now is None else now
@@ -98,7 +105,9 @@ def _build_render_bundle(
     dns_settings = db.get_setting("dns", {"mode": "https", "preset": "cloudflare", "strategy": "ipv4_only"})
     outbounds = db.list_routing_outbounds()
     rules = db.list_routing_rules()
-    validate_routing(outbounds, rules, dns_settings)
+    cascade_outbounds = cascade_outbounds_for_entry(db, node_id)
+    extra_ob_ids = {str(o["tag"]) for o in cascade_outbounds}
+    validate_routing(outbounds, rules, dns_settings, extra_outbound_ids=extra_ob_ids)
 
     sec_settings = db.get_setting("security", {"ssh_port": 22})
     panel_settings = db.get_setting("panel", {})
@@ -106,6 +115,7 @@ def _build_render_bundle(
     ssh_port = int(sec_settings.get("ssh_port") or 22)
 
     all_users = db.list_users()
+    usable_users = [u for u in all_users if u.is_usable(ts)]
     inbounds = db.list_inbounds(node_id=node_id, enabled_only=True)
     ctx = RenderContext(
         node=node,
@@ -132,7 +142,8 @@ def _build_render_bundle(
             seen_singletons[ib.protocol] = ib.name
         driver.validate(ib.settings, ib.listen_port, ib.domain)
         active_users = _usable_users_for_inbound(db, ib, all_users, ts)
-        rendered = driver.render_server(ib, active_users, ctx)
+        extra_users = cascade_extra_users_for_inbound(db, ib, active_users)
+        rendered = driver.render_server(ib, [*active_users, *extra_users], ctx)
 
         _check_port_overlap("TCP", tcp_ports, rendered.tcp_ports, ib.name)
         _check_port_overlap("UDP", udp_ports, rendered.udp_ports, ib.name)
@@ -142,40 +153,65 @@ def _build_render_bundle(
         if rendered.caddy_route is not None:
             _register_caddy_route(rendered.caddy_route, ib.name, seen_sni, l4_routes, http_routes, caddy_access_log)
 
-    # Panel / subscription domain routes.
-    panel_domain = str(panel_settings.get("domain") or "").strip()
-    sub_domain = str(sub_settings.get("domain") or "").strip()
-    secret_path = str(panel_settings.get("secret_path") or "/p/hydra").rstrip("/")
-    control_domains: dict[str, list[dict[str, Any]]] = {}
-    if sub_domain:
-        validate_domain(sub_domain)
-        control_domains.setdefault(sub_domain.lower(), []).append({
-            "match": [{"host": [sub_domain], "path": ["/sub/*", "/healthz"]}],
-            "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": hydrad_http_upstream}]}],
-        })
-    if panel_domain:
-        validate_domain(panel_domain)
-        control_domains.setdefault(panel_domain.lower(), []).append({
-            "match": [{"host": [panel_domain], "path": [f"{secret_path}*", "/ws/node", "/healthz"]}],
-            "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": hydrad_http_upstream}]}],
-        })
-    for dom, handlers in control_domains.items():
-        if dom in seen_sni and not any(r.get("host") == dom for r in http_routes):
-            raise ValueError(f"control domain {dom!r} conflicts with passthrough SNI owner {seen_sni[dom]!r}")
-        seen_sni.setdefault(dom, "hydrad")
-        for h in handlers:
-            http_routes.append({"host": dom, "route": h})
+    # Cascade transit inbounds for exit nodes.
+    exit_inbounds, exit_ports = render_cascade_exit_additions(db, node_id)
+    if exit_inbounds:
+        _check_port_overlap("TCP", tcp_ports, tuple(exit_ports), "cascade-exit")
+        hc_inbounds.extend(exit_inbounds)
 
-    # Outbounds & endpoints from routing layer.
+    # Panel / subscription / mTLS WS domain routes (primary local node only).
+    if node_id == "local":
+        panel_domain = str(panel_settings.get("domain") or "").strip()
+        sub_domain = str(sub_settings.get("domain") or "").strip()
+        secret_path = str(panel_settings.get("secret_path") or "/p/hydra").rstrip("/")
+        control_domains: dict[str, list[dict[str, Any]]] = {}
+        if sub_domain:
+            validate_domain(sub_domain)
+            control_domains.setdefault(sub_domain.lower(), []).append({
+                "match": [{"host": [sub_domain], "path": ["/sub/*", "/healthz"]}],
+                "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": hydrad_http_upstream}]}],
+            })
+        if panel_domain:
+            validate_domain(panel_domain)
+            control_domains.setdefault(panel_domain.lower(), []).append({
+                "match": [{"host": [panel_domain], "path": ["/ws/node", "/ws/node/*"]}],
+                "handle": [{
+                    "handler": "reverse_proxy",
+                    "upstreams": [{"dial": hydrad_http_upstream}],
+                    "headers": {
+                        "request": {
+                            "set": {"X-Client-Cert-Fingerprint": ["{http.request.tls.client.fingerprint}"]},
+                        },
+                    },
+                }],
+            })
+            control_domains.setdefault(panel_domain.lower(), []).append({
+                "match": [{"host": [panel_domain], "path": [f"{secret_path}*", "/healthz"]}],
+                "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": hydrad_http_upstream}]}],
+            })
+        for dom, handlers in control_domains.items():
+            if dom in seen_sni and not any(r.get("host") == dom for r in http_routes):
+                raise ValueError(f"control domain {dom!r} conflicts with passthrough SNI owner {seen_sni[dom]!r}")
+            seen_sni.setdefault(dom, "hydrad")
+            for h in handlers:
+                http_routes.append({"host": dom, "route": h})
+
+    # Outbounds & endpoints from routing layer + cascades.
     r_outbounds, r_endpoints = render_outbounds_and_endpoints(outbounds)
+    r_outbounds.extend(cascade_outbounds)
     hc_endpoints.extend(r_endpoints)
+
+    route_doc = render_route(outbounds, rules, dns_settings, extra_outbound_ids=extra_ob_ids)
+    cascade_rules = cascade_route_rules_for_entry(db, node_id, usable_users)
+    if cascade_rules:
+        route_doc["rules"] = [*cascade_rules, *route_doc["rules"]]
 
     hydracore_config: dict[str, Any] = {
         "log": {"level": "info", "timestamp": True},
         "dns": render_dns(dns_settings),
         "inbounds": hc_inbounds,
         "outbounds": r_outbounds,
-        "route": render_route(outbounds, rules, dns_settings),
+        "route": route_doc,
         "services": [
             {
                 "type": "hydractl",
@@ -189,6 +225,13 @@ def _build_render_bundle(
         hydracore_config["endpoints"] = hc_endpoints
 
     caddy_config = _assemble_caddy_document(l4_routes, http_routes, caddy_access_log)
+    if node_id == "local" and node_ca_cert_path:
+        caddy_config["apps"]["http"]["servers"]["tls_internal"]["tls_connection_policies"] = [{
+            "client_authentication": {
+                "mode": "verify_if_given",
+                "trusted_ca_certs": [node_ca_cert_path],
+            },
+        }]
     bans = db.list_bans(active_only=True, now=ts)
     nft_script = render_nftables(tcp_ports=tcp_ports, udp_ports=udp_ports, bans=bans, ssh_port=ssh_port, now=ts)
 
@@ -357,8 +400,9 @@ def sync_inbound_users(
         return None
     now = int(time.time())
     active_users = _usable_users_for_inbound(db, ib, db.list_users(), now)
+    extra_users = cascade_extra_users_for_inbound(db, ib, active_users)
     ctx = RenderContext(node=node, user_creds=db.list_all_user_creds())
-    payload = driver.render_sync_payload(ib, active_users, ctx)
+    payload = driver.render_sync_payload(ib, [*active_users, *extra_users], ctx)
     if payload is None:
         return None
     tag, body = payload
@@ -412,6 +456,8 @@ class ApplyEngine:
         reload_services: Callable[[], tuple[bool, str]] | None = None,
         healthcheck: Callable[[], tuple[bool, str]] | None = None,
         on_event: Callable[[str, str], None] | None = None,
+        remote_apply_fn: Callable[[str, str], tuple[bool, str]] | None = None,
+        connected_nodes_fn: Callable[[], list[str]] | None = None,
     ) -> None:
         self.db = db
         self.hydracore_config_path = Path(hydracore_config_path)
@@ -426,6 +472,8 @@ class ApplyEngine:
         )
         self._healthcheck = healthcheck or self._default_healthcheck
         self._on_event = on_event
+        self._remote_apply_fn = remote_apply_fn
+        self._connected_nodes_fn = connected_nodes_fn
         self._apply_lock = threading.Lock()
 
     def _default_healthcheck(self) -> tuple[bool, str]:
@@ -434,6 +482,81 @@ class ApplyEngine:
             return True, "ok"
         except Exception as exc:
             return False, str(exc)
+
+    def _apply_local(self, job_id: str, logs: list[str], log_step: Callable[[str], None], **render_kwargs: Any) -> None:
+        tmp_dir = Path(tempfile.mkdtemp(prefix="hydra-apply-"))
+        backup_dir = Path(tempfile.mkdtemp(prefix="hydra-backup-"))
+        backed_up: dict[Path, Path | None] = {}
+        swapped = False
+        try:
+            log_step("preflight: checking ports, domains, drivers, and routing")
+            bundle = preflight_check(self.db, node_id="local", **render_kwargs)
+
+            hc_tmp = tmp_dir / "sing-box.json"
+            caddy_tmp = tmp_dir / "caddy.json"
+            nft_tmp = tmp_dir / "hydra.nft"
+            hc_text = json.dumps(bundle.hydracore_config, ensure_ascii=False, indent=2) + "\n"
+            caddy_text = json.dumps(bundle.caddy_config, ensure_ascii=False, indent=2) + "\n"
+            nft_text = bundle.nft_script
+
+            hc_tmp.write_text(hc_text, encoding="utf-8")
+            caddy_tmp.write_text(caddy_text, encoding="utf-8")
+            nft_tmp.write_text(nft_text, encoding="utf-8")
+
+            log_step("validate: checking rendered Hydracore, Caddy, and nftables configs")
+            for label, fn, path in (
+                ("hydracore", self._validate_hydracore, hc_tmp),
+                ("caddy-l4", self._validate_caddy, caddy_tmp),
+                ("nftables", self._validate_nft, nft_tmp),
+            ):
+                ok, out = fn(path)
+                if not ok:
+                    raise RuntimeError(f"{label} validation failed: {out}")
+
+            log_step("snapshot: backing up live artifacts")
+            for target in (self.hydracore_config_path, self.caddy_config_path, self.nft_config_path):
+                if target.exists():
+                    snap = backup_dir / target.name
+                    shutil.copy2(target, snap)
+                    backed_up[target] = snap
+                else:
+                    backed_up[target] = None
+
+            log_step("commit: atomically replacing configs")
+            _atomic_write(self.hydracore_config_path, hc_text, 0o600)
+            _atomic_write(self.caddy_config_path, caddy_text, 0o600)
+            _atomic_write(self.nft_config_path, nft_text, 0o600)
+            swapped = True
+
+            ok, out = self._apply_nft(self.nft_config_path)
+            if not ok:
+                raise RuntimeError(f"nftables apply failed: {out}")
+
+            log_step("reload: restarting sing-box and caddy-l4")
+            ok, out = self._reload_services()
+            if not ok:
+                raise RuntimeError(f"service reload failed: {out}")
+
+            log_step("healthcheck: verifying hydractl socket")
+            ok, out = self._healthcheck()
+            if not ok:
+                raise RuntimeError(f"post-apply healthcheck failed: {out}")
+        except Exception:
+            if swapped:
+                log_step("rollback: restoring previous artifacts")
+                for target, snap in backed_up.items():
+                    if snap is not None and snap.exists():
+                        _atomic_write(target, snap.read_text(encoding="utf-8"), 0o600)
+                    elif target.exists():
+                        target.unlink(missing_ok=True)
+                if self.nft_config_path.exists():
+                    self._apply_nft(self.nft_config_path)
+                self._reload_services()
+                log_step("rollback: completed")
+            raise
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
     def apply(self, *, node_id: str = "local", job_id: str | None = None, **render_kwargs: Any) -> Job:
         with self._apply_lock:
@@ -450,63 +573,32 @@ class ApplyEngine:
                 if self._on_event is not None:
                     self._on_event(job.id, msg)
 
-            tmp_dir = Path(tempfile.mkdtemp(prefix="hydra-apply-"))
-            backup_dir = Path(tempfile.mkdtemp(prefix="hydra-backup-"))
-            backed_up: dict[Path, Path | None] = {}
-            swapped = False
             try:
-                log_step("preflight: checking ports, domains, drivers, and routing")
-                bundle = preflight_check(self.db, node_id=node_id, **render_kwargs)
-
-                hc_tmp = tmp_dir / "sing-box.json"
-                caddy_tmp = tmp_dir / "caddy.json"
-                nft_tmp = tmp_dir / "hydra.nft"
-                hc_text = json.dumps(bundle.hydracore_config, ensure_ascii=False, indent=2) + "\n"
-                caddy_text = json.dumps(bundle.caddy_config, ensure_ascii=False, indent=2) + "\n"
-                nft_text = bundle.nft_script
-
-                hc_tmp.write_text(hc_text, encoding="utf-8")
-                caddy_tmp.write_text(caddy_text, encoding="utf-8")
-                nft_tmp.write_text(nft_text, encoding="utf-8")
-
-                log_step("validate: checking rendered Hydracore, Caddy, and nftables configs")
-                for label, fn, path in (
-                    ("hydracore", self._validate_hydracore, hc_tmp),
-                    ("caddy-l4", self._validate_caddy, caddy_tmp),
-                    ("nftables", self._validate_nft, nft_tmp),
-                ):
-                    ok, out = fn(path)
+                if node_id == "local":
+                    self._apply_local(job.id, logs, log_step, **render_kwargs)
+                elif node_id == "all":
+                    self._apply_local(job.id, logs, log_step, **render_kwargs)
+                    remote_ids = self._connected_nodes_fn() if self._connected_nodes_fn is not None else []
+                    for rid in remote_ids:
+                        if rid == "local":
+                            continue
+                        log_step(f"remote: pushing config to {rid}")
+                        if self._remote_apply_fn is None:
+                            raise RuntimeError(f"remote apply unavailable for node {rid!r}")
+                        ok, detail = self._remote_apply_fn(rid, job.id)
+                        if not ok:
+                            raise RuntimeError(f"remote node {rid} apply failed: {detail}")
+                        log_step(f"remote: {rid} applied ({detail})")
+                else:
+                    log_step(f"preflight: validating remote node {node_id}")
+                    preflight_check(self.db, node_id=node_id, **render_kwargs)
+                    if self._remote_apply_fn is None:
+                        raise RuntimeError(f"remote apply unavailable for node {node_id!r}")
+                    log_step(f"remote: pushing config to {node_id}")
+                    ok, detail = self._remote_apply_fn(node_id, job.id)
                     if not ok:
-                        raise RuntimeError(f"{label} validation failed: {out}")
-
-                log_step("snapshot: backing up live artifacts")
-                for target in (self.hydracore_config_path, self.caddy_config_path, self.nft_config_path):
-                    if target.exists():
-                        snap = backup_dir / target.name
-                        shutil.copy2(target, snap)
-                        backed_up[target] = snap
-                    else:
-                        backed_up[target] = None
-
-                log_step("commit: atomically replacing configs")
-                _atomic_write(self.hydracore_config_path, hc_text, 0o600)
-                _atomic_write(self.caddy_config_path, caddy_text, 0o600)
-                _atomic_write(self.nft_config_path, nft_text, 0o600)
-                swapped = True
-
-                ok, out = self._apply_nft(self.nft_config_path)
-                if not ok:
-                    raise RuntimeError(f"nftables apply failed: {out}")
-
-                log_step("reload: restarting sing-box and caddy-l4")
-                ok, out = self._reload_services()
-                if not ok:
-                    raise RuntimeError(f"service reload failed: {out}")
-
-                log_step("healthcheck: verifying hydractl socket")
-                ok, out = self._healthcheck()
-                if not ok:
-                    raise RuntimeError(f"post-apply healthcheck failed: {out}")
+                        raise RuntimeError(f"remote node {node_id} apply failed: {detail}")
+                    log_step(f"remote: {node_id} applied ({detail})")
 
                 self.db.clear_pending()
                 log_step("done: apply succeeded")
@@ -520,17 +612,6 @@ class ApplyEngine:
                 return updated or job
             except Exception as exc:
                 log_step(f"error: {exc}")
-                if swapped:
-                    log_step("rollback: restoring previous artifacts")
-                    for target, snap in backed_up.items():
-                        if snap is not None and snap.exists():
-                            _atomic_write(target, snap.read_text(encoding="utf-8"), 0o600)
-                        elif target.exists():
-                            target.unlink(missing_ok=True)
-                    if self.nft_config_path.exists():
-                        self._apply_nft(self.nft_config_path)
-                    self._reload_services()
-                    log_step("rollback: completed")
                 updated = self.db.update_job(
                     job.id,
                     status="failed",
@@ -539,9 +620,6 @@ class ApplyEngine:
                     finished_at=int(time.time()),
                 )
                 return updated or job
-            finally:
-                shutil.rmtree(tmp_dir, ignore_errors=True)
-                shutil.rmtree(backup_dir, ignore_errors=True)
 
 
 class JobRunner:
