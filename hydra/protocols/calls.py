@@ -74,18 +74,30 @@ class CallsDriver(ProtocolDriver):
     def render_endpoints(self, ib: Inbound, user: User, node: Node, ctx: RenderContext) -> list[EndpointSpec]:
         password = derive_secret(user.uuid, f"calls:{ib.id}")
         server = node.host or ib.domain
-        join_link = str(ib.settings.get("join_link") or "")
+        links: list[str] = []
+        if ib.tag in ctx.calls_join_links:
+            links = [str(link).strip() for link in ctx.calls_join_links[ib.tag] if str(link).strip()]
+        else:
+            raw_list = ib.settings.get("join_links")
+            if isinstance(raw_list, list):
+                links = [str(link).strip() for link in raw_list if str(link).strip()]
+            elif ib.settings.get("join_link"):
+                links = [str(ib.settings["join_link"]).strip()]
         outbound: dict[str, Any] = {
             "type": "call",
             "tag": ib.tag,
+            "server": server,
+            "server_port": ib.listen_port,
             "platform": "vk",
             "mode": "vk_parasite",
             "obfs_password": str(ib.settings["obfs_password"]),
-            "username": user.name,
+            "user": user.name,
             "password": password,
         }
-        if join_link:
-            outbound["join_link"] = join_link
+        if len(links) > 1:
+            outbound["join_links"] = links
+        elif len(links) == 1:
+            outbound["join_link"] = links[0]
         return [
             EndpointSpec(
                 kind=self.id,
@@ -94,7 +106,13 @@ class CallsDriver(ProtocolDriver):
                 server=server,
                 port=ib.listen_port,
                 node_id=node.id,
-                params={"obfs_password": str(ib.settings["obfs_password"]), "password": password, "join_link": join_link},
+                params={
+                    "obfs_password": str(ib.settings["obfs_password"]),
+                    "password": password,
+                    "join_link": links[0] if links else "",
+                    "join_links": links,
+                    "healthy": bool(links),
+                },
                 singbox_outbound=outbound,
             ),
         ]

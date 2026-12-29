@@ -187,6 +187,8 @@ class RenderContext:
     dns_config: dict[str, Any] = field(default_factory=dict)
     # Mapping: (user_id, inbound_id) -> creds dict
     user_creds: dict[tuple[str, str], dict[str, Any]] = field(default_factory=dict)
+    # Mapping: inbound_tag -> tuple of healthy VK call join links
+    calls_join_links: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     def creds_for(self, user_id: str, inbound_id: str) -> dict[str, Any]:
         return self.user_creds.get((user_id, inbound_id), {})

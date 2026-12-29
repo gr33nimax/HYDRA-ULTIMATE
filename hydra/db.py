@@ -1067,3 +1067,140 @@ class Database:
                 (keep,),
             )
         return cur.rowcount
+
+    # --- Wave 2 Helpers ---
+
+    def add_user_traffic(self, user_id: str, delta_bytes: int) -> None:
+        if delta_bytes <= 0:
+            return
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE users SET used_bytes = used_bytes + ? WHERE id = ?",
+                (int(delta_bytes), user_id),
+            )
+
+    def list_user_creds(self, user_id: str) -> dict[tuple[str, str], dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT user_id, inbound_id, creds_json FROM user_inbounds WHERE user_id = ?",
+                (user_id,),
+            ).fetchall()
+        return {(r["user_id"], r["inbound_id"]): _loads(r["creds_json"]) for r in rows}
+
+    def get_device(self, user_id: str, hwid_hash: str) -> UserDevice | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM user_devices WHERE user_id = ? AND hwid_hash = ?",
+                (user_id, hwid_hash),
+            ).fetchone()
+        if row is None:
+            return None
+        return UserDevice(
+            user_id=row["user_id"],
+            hwid_hash=row["hwid_hash"],
+            model=row["model"],
+            os=row["os"],
+            app=row["app"],
+            ip=row["ip"],
+            first_seen_at=int(row["first_seen_at"]),
+            last_seen_at=int(row["last_seen_at"]),
+        )
+
+    def count_devices(self, user_id: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM user_devices WHERE user_id = ?",
+                (user_id,),
+            ).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def query_traffic_series(
+        self,
+        granularity: str,
+        since_ts: int,
+        *,
+        node_id: str = "",
+        user_id: str | None = None,
+        inbound_id: str | None = None,
+        only_user_rows: bool = False,
+        only_inbound_rows: bool = False,
+    ) -> list[dict[str, Any]]:
+        clauses = ["granularity = ?", "ts_bucket >= ?"]
+        params: list[Any] = [granularity, int(since_ts)]
+        if node_id:
+            clauses.append("node_id = ?")
+            params.append(node_id)
+        if user_id is not None:
+            clauses.append("user_id = ?")
+            params.append(user_id)
+        elif only_user_rows:
+            clauses.append("user_id != ''")
+        if inbound_id is not None:
+            clauses.append("inbound_id = ?")
+            params.append(inbound_id)
+        elif only_inbound_rows:
+            clauses.append("inbound_id != ''")
+        where = " AND ".join(clauses)
+        with self._lock:
+            rows = self._conn.execute(
+                f"""
+                SELECT ts_bucket, SUM(rx_bytes) AS rx_bytes, SUM(tx_bytes) AS tx_bytes
+                FROM traffic_buckets
+                WHERE {where}
+                GROUP BY ts_bucket
+                ORDER BY ts_bucket ASC
+                """,
+                params,
+            ).fetchall()
+        return [
+            {
+                "ts_bucket": int(r["ts_bucket"]),
+                "rx_bytes": int(r["rx_bytes"] or 0),
+                "tx_bytes": int(r["tx_bytes"] or 0),
+            }
+            for r in rows
+        ]
+
+    def total_traffic_since(
+        self,
+        granularity: str,
+        since_ts: int,
+        *,
+        node_id: str = "",
+        only_inbound_rows: bool = True,
+    ) -> dict[str, int]:
+        clauses = ["granularity = ?", "ts_bucket >= ?"]
+        params: list[Any] = [granularity, int(since_ts)]
+        if node_id:
+            clauses.append("node_id = ?")
+            params.append(node_id)
+        if only_inbound_rows:
+            clauses.append("inbound_id != ''")
+        where = " AND ".join(clauses)
+        with self._lock:
+            row = self._conn.execute(
+                f"SELECT COALESCE(SUM(rx_bytes), 0) AS rx, COALESCE(SUM(tx_bytes), 0) AS tx FROM traffic_buckets WHERE {where}",
+                params,
+            ).fetchone()
+        return {"rx_bytes": int(row["rx"]), "tx_bytes": int(row["tx"])}
+
+    def get_subscription_sequence(self) -> int:
+        val = self.get_setting("subscription_sequence", {"seq": 1})
+        try:
+            seq = int(val.get("seq", 1))
+        except (TypeError, ValueError):
+            seq = 1
+        return max(1, seq)
+
+    def next_subscription_sequence(self) -> int:
+        with self.transaction():
+            seq = self.get_subscription_sequence() + 1
+            self.set_setting("subscription_sequence", {"seq": seq})
+            return seq
+
+    def quick_check(self) -> tuple[bool, str]:
+        with self._lock:
+            rows = self._conn.execute("PRAGMA quick_check").fetchall()
+        msgs = [str(r[0]) for r in rows]
+        ok = len(msgs) == 1 and msgs[0].lower() == "ok"
+        return ok, "; ".join(msgs) if msgs else "empty result"

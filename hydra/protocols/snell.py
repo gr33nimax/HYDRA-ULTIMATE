@@ -103,6 +103,7 @@ class SnellDriver(ProtocolDriver):
             "server": server,
             "server_port": ib.listen_port,
             "psk": str(ib.settings["psk"]),
+            "userkey": userkey,
         }
         params: dict[str, Any] = {
             "version": ver,
