@@ -5,24 +5,26 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "hydra-ultimate"
 dynamic = ["version"]
-description = "Multi-protocol proxy and routing orchestrator"
+description = "Multi-protocol proxy control plane and panel powered by Hydracore"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "GPL-3.0-only"
 dependencies = [
-    "cryptography==50.0.0",
-    "python-telegram-bot[job-queue]==22.8",
+    "cryptography>=44.0",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "python-telegram-bot[job-queue]>=22.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest==9.1.1",
-    "ruff==0.15.22",
-    "pip-audit==2.10.1",
+    "pytest>=8.0",
+    "ruff>=0.8",
 ]
 
 [project.scripts]
 hydra = "hydra.cli:main"
+hydrad = "hydra.api:main"
 
 [tool.setuptools.packages.find]
 include = ["hydra*"]
@@ -35,8 +37,6 @@ target-version = "py310"
 line-length = 120
 
 [tool.ruff.lint]
-# Start with correctness checks that can be enforced without a repository-wide
-# formatting rewrite. More style rules can be enabled incrementally.
 select = ["E9", "F401", "F541", "F63", "F7", "F811", "F82", "F841"]
 
 [tool.pytest.ini_options]
