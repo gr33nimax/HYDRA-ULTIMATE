@@ -45,11 +45,13 @@ def _needs_static_decoy(inbound: Inbound) -> bool:
 def sync_static_decoys(inbounds: list[Inbound], decoy_root: Path) -> dict[str, Path]:
     """Build/refresh static decoy dirs for active inbounds and prune removed ones."""
     root = Path(decoy_root)
+    needed = [ib for ib in inbounds if _needs_static_decoy(ib)]
+    if not needed and not root.exists():
+        return {}
     root.mkdir(parents=True, exist_ok=True)
     active: dict[str, Path] = {}
-    for ib in inbounds:
-        if _needs_static_decoy(ib):
-            active[ib.id] = ensure_static_decoy(ib, root)
+    for ib in needed:
+        active[ib.id] = ensure_static_decoy(ib, root)
     for child in list(root.iterdir()):
         if child.is_dir() and child.name not in active:
             shutil.rmtree(child, ignore_errors=True)

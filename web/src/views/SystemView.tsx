@@ -7,6 +7,7 @@ interface SystemViewProps {
   tab: SystemTab;
   onSelectTab: (t: SystemTab) => void;
   onPendingChange: () => void;
+  askConfirm: (cfg: { title: string; message: string; confirmLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }) => void;
   toast: (msg: string) => void;
 }
 
@@ -61,7 +62,8 @@ export function SystemView(props: SystemViewProps) {
   const [probeWarp, setProbeWarp] = useState(false);
 
   // Panel & 2FA
-  const [panelCfg, setPanelCfg] = useState({ domain: "", secret_path: "", totp_enabled: false });
+  const [panelCfg, setPanelCfg] = useState({ domain: "", secret_path: "", prev_secret_path: "", totp_enabled: false });
+  const [rotatedNote, setRotatedNote] = useState<string | null>(null);
   const [curPw, setCurPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [totpBegin, setTotpBegin] = useState<{ secret: string; uri: string } | null>(null);
@@ -128,8 +130,13 @@ export function SystemView(props: SystemViewProps) {
   }
 
   async function loadPanel() {
-    const res = await api<{ domain: string; secret_path: string; totp_enabled: boolean }>("./api/system/panel");
-    setPanelCfg(res);
+    const res = await api<{ domain: string; secret_path: string; prev_secret_path?: string; totp_enabled: boolean }>("./api/system/panel");
+    setPanelCfg({
+      domain: res.domain,
+      secret_path: res.secret_path,
+      prev_secret_path: res.prev_secret_path || "",
+      totp_enabled: res.totp_enabled,
+    });
   }
 
   useEffect(() => {
@@ -225,9 +232,22 @@ export function SystemView(props: SystemViewProps) {
     await loadLogsAndBackups();
   }
 
-  async function restoreBackup(id: string) {
-    await api(`./api/system/backups/${encodeURIComponent(id)}/restore`, { method: "POST", body: {} });
-    props.toast(`Восстановлено: ${id}`);
+  function restoreBackup(id: string) {
+    props.askConfirm({
+      title: "Восстановить бэкап SQLite?",
+      message: `Текущая база данных будет атомарно заменена снимком «${id}». Все изменения после этого снимка будут потеряны.`,
+      confirmLabel: "Восстановить",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api(`./api/system/backups/${encodeURIComponent(id)}/restore`, { method: "POST", body: {} });
+          props.toast(`Восстановлено: ${id}`);
+          await loadLogsAndBackups();
+        } catch (err) {
+          props.toast(err instanceof Error ? err.message : "Ошибка восстановления");
+        }
+      },
+    });
   }
 
   async function runDiag() {
@@ -238,31 +258,40 @@ export function SystemView(props: SystemViewProps) {
   async function savePanel(ev: Event) {
     ev.preventDefault();
     const prevPath = panelCfg.secret_path;
-    const res = await api<{ domain: string; secret_path: string; totp_enabled: boolean }>("./api/system/panel", {
+    const res = await api<{ domain: string; secret_path: string; prev_secret_path?: string; totp_enabled: boolean }>("./api/system/panel", {
       method: "PUT",
       body: { domain: panelCfg.domain.trim(), secret_path: panelCfg.secret_path.trim() },
     });
-    setPanelCfg(res);
+    setPanelCfg({
+      domain: res.domain,
+      secret_path: res.secret_path,
+      prev_secret_path: res.prev_secret_path || "",
+      totp_enabled: res.totp_enabled,
+    });
     if (res.secret_path && res.secret_path !== prevPath) {
-      props.toast(`Новый путь: ${res.secret_path}`);
-      window.setTimeout(() => window.location.assign(`${res.secret_path}/`), 600);
-      return;
+      setRotatedNote(res.secret_path);
+      props.toast(`Новый путь сохранён: ${res.secret_path}`);
+    } else {
+      props.toast("Настройки панели сохранены");
     }
-    props.toast("Настройки панели сохранены");
     props.onPendingChange();
   }
 
   async function rotatePath() {
     const prevPath = panelCfg.secret_path;
-    const res = await api<{ domain: string; secret_path: string; totp_enabled: boolean }>("./api/system/panel", {
+    const res = await api<{ domain: string; secret_path: string; prev_secret_path?: string; totp_enabled: boolean }>("./api/system/panel", {
       method: "PUT",
       body: { rotate_secret_path: true },
     });
-    setPanelCfg(res);
+    setPanelCfg({
+      domain: res.domain,
+      secret_path: res.secret_path,
+      prev_secret_path: res.prev_secret_path || "",
+      totp_enabled: res.totp_enabled,
+    });
     if (res.secret_path && res.secret_path !== prevPath) {
+      setRotatedNote(res.secret_path);
       props.toast(`Новый путь: ${res.secret_path}`);
-      window.setTimeout(() => window.location.assign(`${res.secret_path}/`), 600);
-      return;
     }
     props.onPendingChange();
   }
@@ -770,6 +799,20 @@ export function SystemView(props: SystemViewProps) {
                   </button>
                 </div>
               </div>
+              {(rotatedNote || panelCfg.prev_secret_path) && (
+                <div class="note warn" style="margin-bottom:0">
+                  <div style="margin-bottom:6px">
+                    Старый путь <code>{panelCfg.prev_secret_path || "текущий"}</code> останется доступным до завершения «Применить».
+                    После применения откроется только новый путь:
+                  </div>
+                  <div class="inline-row" style="flex-wrap:wrap">
+                    <code class="mono">{rotatedNote || panelCfg.secret_path}/</code>
+                    <a class="btn btn-sm btn-ink" href={`${(rotatedNote || panelCfg.secret_path).replace(/\/+$/, "")}/`}>
+                      Перейти на новый путь →
+                    </a>
+                  </div>
+                </div>
+              )}
             </div>
             <div class="card-foot">
               <button type="button" class="btn btn-sm" onClick={() => void rotatePath()}>

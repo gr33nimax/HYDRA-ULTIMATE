@@ -1,14 +1,20 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, streamJobEvents } from "../api";
-import type { PendingResponse } from "../types";
+import type { NodeRecord, PendingResponse } from "../types";
 
 interface ApplyModalProps {
   pending: PendingResponse;
+  nodes: NodeRecord[];
+  selectedNode: string;
   onClose: () => void;
   onApplied: () => void;
 }
 
-export function ApplyModal({ pending, onClose, onApplied }: ApplyModalProps) {
+export function ApplyModal({ pending, nodes, selectedNode, onClose, onApplied }: ApplyModalProps) {
+  const [targetNode, setTargetNode] = useState<string>(() => {
+    if (selectedNode && selectedNode !== "all") return selectedNode;
+    return nodes.length > 1 ? "all" : "local";
+  });
   const [jobId, setJobId] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
   const [status, setStatus] = useState<"idle" | "running" | "ok" | "failed">("idle");
@@ -36,7 +42,10 @@ export function ApplyModal({ pending, onClose, onApplied }: ApplyModalProps) {
     setSummary("");
     setStatus("running");
     try {
-      const res = await api<{ job_id: string }>("./api/apply", { method: "POST", body: {} });
+      const res = await api<{ job_id: string }>("./api/apply", {
+        method: "POST",
+        body: { node_id: targetNode },
+      });
       setJobId(res.job_id);
     } catch (err) {
       setStatus("failed");
@@ -54,6 +63,26 @@ export function ApplyModal({ pending, onClose, onApplied }: ApplyModalProps) {
           </button>
         </div>
         <div class="modal-body">
+          {status === "idle" && (
+            <div class="field">
+              <label>Целевой узел</label>
+              <select
+                class="select"
+                value={targetNode}
+                onChange={(e) => setTargetNode((e.target as HTMLSelectElement).value)}
+              >
+                {nodes.length > 1 && <option value="all">Все серверы ({nodes.length})</option>}
+                <option value="local">Главный сервер (local)</option>
+                {nodes
+                  .filter((n) => n.id !== "local")
+                  .map((n) => (
+                    <option key={n.id} value={n.id}>
+                      {n.name} ({n.connected ? "online" : "оффлайн"})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          )}
           {pending.items.length > 0 && status === "idle" && (
             <div class="mb-16">
               <div class="note">

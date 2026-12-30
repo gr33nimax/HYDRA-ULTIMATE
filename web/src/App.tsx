@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "preact/hooks";
 import { api, setCsrfToken } from "./api";
 import { ApplyModal } from "./components/ApplyModal";
 import { CommandPalette } from "./components/CommandPalette";
+import { ConfirmModal } from "./components/ConfirmModal";
 import { InboundModal } from "./components/InboundModal";
 import { Layout } from "./components/Layout";
 import { LoginView } from "./components/LoginView";
@@ -23,6 +24,14 @@ import { RoutingView } from "./views/RoutingView";
 import { ServersView } from "./views/ServersView";
 import { SystemView } from "./views/SystemView";
 import { UsersView } from "./views/UsersView";
+
+interface ConfirmState {
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => void | Promise<void>;
+}
 
 export function App() {
   const [auth, setAuth] = useState<AuthState | null>(null);
@@ -54,6 +63,7 @@ export function App() {
   const [drawerUserId, setDrawerUserId] = useState<string | null>(null);
   const [showApply, setShowApply] = useState(false);
   const [showCmdK, setShowCmdK] = useState(false);
+  const [confirmState, setConfirmState] = useState<ConfirmState | null>(null);
   const [toasts, setToasts] = useState<Array<{ id: number; msg: string }>>([]);
 
   const toast = useCallback((msg: string) => {
@@ -62,6 +72,10 @@ export function App() {
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
     }, 3200);
+  }, []);
+
+  const askConfirm = useCallback((cfg: ConfirmState) => {
+    setConfirmState(cfg);
   }, []);
 
   useEffect(() => {
@@ -75,6 +89,10 @@ export function App() {
         ev.preventDefault();
         setShowCmdK((prev) => !prev);
       } else if (ev.key === "Escape") {
+        if (confirmState) {
+          setConfirmState(null);
+          return;
+        }
         setShowCmdK(false);
         setInboundModal({ open: false, editing: null });
         setDrawerUserId(null);
@@ -82,7 +100,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [confirmState]);
 
   const refreshPending = useCallback(async () => {
     const res = await api<PendingResponse>("./api/pending");
@@ -122,6 +140,18 @@ export function App() {
     if (auth?.authenticated) void refreshData(selectedNode);
   }, [selectedNode]);
 
+  useEffect(() => {
+    if (!auth?.authenticated) return;
+    const paused = inboundModal.open || drawerUserId !== null || showApply || showCmdK || confirmState !== null;
+    if (paused) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void refreshData(selectedNode);
+      }
+    }, 15000);
+    return () => window.clearInterval(timer);
+  }, [auth?.authenticated, selectedNode, inboundModal.open, drawerUserId, showApply, showCmdK, confirmState, refreshData]);
+
   async function handleLogout() {
     try {
       await api("./api/auth/logout", { method: "POST", body: {} });
@@ -135,6 +165,18 @@ export function App() {
   function handleNavigate(sec: SectionId, tab?: SystemTab) {
     setSection(sec);
     if (tab) setSysTab(tab);
+  }
+
+  function handleApplied() {
+    void refreshData();
+    api<AuthState>("./api/auth/me")
+      .then((res) => {
+        if (res.csrf_token) setCsrfToken(res.csrf_token);
+        setAuth(res);
+      })
+      .catch(() => {
+        // ignore transient refresh failure
+      });
   }
 
   if (!auth) {
@@ -202,6 +244,7 @@ export function App() {
           onAdd={() => setInboundModal({ open: true, editing: null })}
           onEdit={(ib) => setInboundModal({ open: true, editing: ib })}
           onChanged={() => void refreshData()}
+          askConfirm={askConfirm}
           toast={toast}
         />
       )}
@@ -211,12 +254,17 @@ export function App() {
           users={users}
           onOpenUser={(uid) => setDrawerUserId(uid)}
           onChanged={() => void refreshData()}
+          askConfirm={askConfirm}
           toast={toast}
         />
       )}
 
       {section === "routing" && (
-        <RoutingView onPendingChange={() => void refreshPending()} toast={toast} />
+        <RoutingView
+          onPendingChange={() => void refreshPending()}
+          askConfirm={askConfirm}
+          toast={toast}
+        />
       )}
 
       {section === "servers" && (
@@ -224,6 +272,7 @@ export function App() {
           privacy={privacy}
           onNodesChanged={() => void refreshData()}
           onPendingChange={() => void refreshPending()}
+          askConfirm={askConfirm}
           toast={toast}
         />
       )}
@@ -233,6 +282,7 @@ export function App() {
           tab={sysTab}
           onSelectTab={setSysTab}
           onPendingChange={() => void refreshPending()}
+          askConfirm={askConfirm}
           toast={toast}
         />
       )}
@@ -256,6 +306,8 @@ export function App() {
           privacy={privacy}
           onClose={() => setDrawerUserId(null)}
           onChanged={() => void refreshData()}
+          onNavigate={handleNavigate}
+          askConfirm={askConfirm}
           toast={toast}
         />
       )}
@@ -263,8 +315,10 @@ export function App() {
       {showApply && (
         <ApplyModal
           pending={pending}
+          nodes={nodes}
+          selectedNode={selectedNode}
           onClose={() => setShowApply(false)}
-          onApplied={() => void refreshData()}
+          onApplied={handleApplied}
         />
       )}
 
@@ -276,6 +330,21 @@ export function App() {
           onNavigate={handleNavigate}
           onEditInbound={(ib) => setInboundModal({ open: true, editing: ib })}
           onOpenUser={(uid) => setDrawerUserId(uid)}
+        />
+      )}
+
+      {confirmState && (
+        <ConfirmModal
+          title={confirmState.title}
+          message={confirmState.message}
+          confirmLabel={confirmState.confirmLabel}
+          danger={confirmState.danger}
+          onCancel={() => setConfirmState(null)}
+          onConfirm={() => {
+            const fn = confirmState.onConfirm;
+            setConfirmState(null);
+            void fn();
+          }}
         />
       )}
 

@@ -1,11 +1,12 @@
 import { useState } from "preact/hooks";
-import { api, fmtBytes, fmtTs } from "../api";
+import { api, copyToClipboard, fmtBytes, fmtTs } from "../api";
 import type { UserRecord } from "../types";
 
 interface UsersViewProps {
   users: UserRecord[];
   onOpenUser: (uid: string) => void;
   onChanged: () => void;
+  askConfirm: (cfg: { title: string; message: string; confirmLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }) => void;
   toast: (msg: string) => void;
 }
 
@@ -16,9 +17,15 @@ const STATUS_BADGE: Record<string, { cls: string; label: string }> = {
   quota_exceeded: { cls: "err", label: "лимит" },
 };
 
+const PAGE_SIZE = 25;
+type SortKey = "name" | "status" | "used_bytes" | "expires_at";
+
 export function UsersView(props: UsersViewProps) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("all");
+  const [sortKey, setSortKey] = useState<SortKey>("name");
+  const [sortDir, setSortDir] = useState<1 | -1>(1);
+  const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [showCreate, setShowCreate] = useState(false);
 
@@ -30,19 +37,52 @@ export function UsersView(props: UsersViewProps) {
   const [busy, setBusy] = useState(false);
 
   const q = search.trim().toLowerCase();
-  const filtered = props.users.filter((u) => {
-    if (statusFilter !== "all" && u.status !== statusFilter) return false;
-    if (q && !u.name.toLowerCase().includes(q)) return false;
-    return true;
-  });
+  const filtered = props.users
+    .filter((u) => {
+      if (statusFilter !== "all" && u.status !== statusFilter) return false;
+      if (q && !u.name.toLowerCase().includes(q)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortKey === "name") return a.name.localeCompare(b.name, "ru") * sortDir;
+      if (sortKey === "status") return a.status.localeCompare(b.status) * sortDir;
+      if (sortKey === "used_bytes") return (a.used_bytes - b.used_bytes) * sortDir;
+      const ea = a.expires_at ?? Number.MAX_SAFE_INTEGER;
+      const eb = b.expires_at ?? Number.MAX_SAFE_INTEGER;
+      return (ea - eb) * sortDir;
+    });
 
-  const allChecked = filtered.length > 0 && filtered.every((u) => selected.has(u.id));
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const curPage = Math.min(page, totalPages);
+  const paged = filtered.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
+  const allChecked = paged.length > 0 && paged.every((u) => selected.has(u.id));
+
+  function handleSort(key: SortKey) {
+    if (sortKey === key) setSortDir((d) => (d === 1 ? -1 : 1));
+    else {
+      setSortKey(key);
+      setSortDir(1);
+    }
+  }
+
+  function sortArrow(key: SortKey) {
+    if (sortKey !== key) return "";
+    return sortDir === 1 ? " ↑" : " ↓";
+  }
 
   function toggleAll() {
     if (allChecked) {
-      setSelected(new Set());
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const u of paged) next.delete(u.id);
+        return next;
+      });
     } else {
-      setSelected(new Set(filtered.map((u) => u.id)));
+      setSelected((prev) => {
+        const next = new Set(prev);
+        for (const u of paged) next.add(u.id);
+        return next;
+      });
     }
   }
 
@@ -55,8 +95,7 @@ export function UsersView(props: UsersViewProps) {
     });
   }
 
-  async function runBulk(action: "enable" | "disable" | "reset_traffic" | "delete") {
-    if (!selected.size) return;
+  async function executeBulk(action: "enable" | "disable" | "reset_traffic" | "delete") {
     setBusy(true);
     try {
       const res = await api<{ affected: number }>("./api/users/bulk", {
@@ -71,6 +110,21 @@ export function UsersView(props: UsersViewProps) {
     } finally {
       setBusy(false);
     }
+  }
+
+  function runBulk(action: "enable" | "disable" | "reset_traffic" | "delete") {
+    if (!selected.size) return;
+    if (action === "delete") {
+      props.askConfirm({
+        title: `Удалить пользователей (${selected.size})?`,
+        message: "Выбранные пользователи и их подписки будут удалены безвозвратно.",
+        confirmLabel: "Удалить",
+        danger: true,
+        onConfirm: () => executeBulk("delete"),
+      });
+      return;
+    }
+    void executeBulk(action);
   }
 
   async function createUser(ev: Event) {
@@ -122,7 +176,10 @@ export function UsersView(props: UsersViewProps) {
               class="input"
               placeholder="Поиск по имени..."
               value={search}
-              onInput={(e) => setSearch((e.target as HTMLInputElement).value)}
+              onInput={(e) => {
+                setSearch((e.target as HTMLInputElement).value);
+                setPage(1);
+              }}
             />
           </div>
           <div class="chip-row">
@@ -137,7 +194,10 @@ export function UsersView(props: UsersViewProps) {
                 key={item.id}
                 type="button"
                 class={`chip ${statusFilter === item.id ? "active" : ""}`}
-                onClick={() => setStatusFilter(item.id)}
+                onClick={() => {
+                  setStatusFilter(item.id);
+                  setPage(1);
+                }}
               >
                 {item.label}
               </button>
@@ -151,16 +211,16 @@ export function UsersView(props: UsersViewProps) {
               Выбрано: <strong>{selected.size}</strong>
             </span>
             <div class="inline-row" style="flex-wrap:wrap">
-              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runBulk("enable")}>
+              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => runBulk("enable")}>
                 Включить
               </button>
-              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runBulk("disable")}>
+              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => runBulk("disable")}>
                 Отключить
               </button>
-              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => void runBulk("reset_traffic")}>
+              <button type="button" class="btn btn-sm" disabled={busy} onClick={() => runBulk("reset_traffic")}>
                 Сброс трафика
               </button>
-              <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => void runBulk("delete")}>
+              <button type="button" class="btn btn-sm btn-danger" disabled={busy} onClick={() => runBulk("delete")}>
                 Удалить
               </button>
             </div>
@@ -174,15 +234,16 @@ export function UsersView(props: UsersViewProps) {
                 <th style="width:42px">
                   <input type="checkbox" checked={allChecked} onChange={toggleAll} />
                 </th>
-                <th>Имя</th>
-                <th>Статус</th>
-                <th>Трафик / квота</th>
+                <th class="sort-th" onClick={() => handleSort("name")}>Имя{sortArrow("name")}</th>
+                <th class="sort-th" onClick={() => handleSort("status")}>Статус{sortArrow("status")}</th>
+                <th class="sort-th" onClick={() => handleSort("used_bytes")}>Трафик / квота{sortArrow("used_bytes")}</th>
                 <th>Устройства</th>
-                <th>Истекает</th>
+                <th class="sort-th" onClick={() => handleSort("expires_at")}>Истекает{sortArrow("expires_at")}</th>
+                <th class="right">Ссылка</th>
               </tr>
             </thead>
             <tbody>
-              {filtered.map((u) => {
+              {paged.map((u) => {
                 const st = STATUS_BADGE[u.status] || { cls: "", label: u.status };
                 const isSel = selected.has(u.id);
                 return (
@@ -206,12 +267,23 @@ export function UsersView(props: UsersViewProps) {
                     <td class="num muted" onClick={() => props.onOpenUser(u.id)}>
                       {u.expires_at ? fmtTs(u.expires_at) : "бессрочно"}
                     </td>
+                    <td class="right" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={async () => {
+                          if (await copyToClipboard(u.sub_url)) props.toast(`Ссылка ${u.name} скопирована`);
+                        }}
+                      >
+                        Копия
+                      </button>
+                    </td>
                   </tr>
                 );
               })}
-              {filtered.length === 0 && (
+              {paged.length === 0 && (
                 <tr>
-                  <td colSpan={6} class="muted" style="text-align:center;padding:24px">
+                  <td colSpan={7} class="muted" style="text-align:center;padding:24px">
                     Пользователи не найдены
                   </td>
                 </tr>
@@ -219,6 +291,35 @@ export function UsersView(props: UsersViewProps) {
             </tbody>
           </table>
         </div>
+
+        {filtered.length > PAGE_SIZE && (
+          <div class="pager">
+            <span class="muted">
+              Показано {(curPage - 1) * PAGE_SIZE + 1}–{Math.min(curPage * PAGE_SIZE, filtered.length)} из {filtered.length}
+            </span>
+            <div class="inline-row">
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={curPage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+              >
+                ← Назад
+              </button>
+              <span class="num">
+                {curPage} / {totalPages}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                disabled={curPage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              >
+                Вперёд →
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {showCreate && (

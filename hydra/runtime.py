@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
@@ -14,7 +15,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cryptography import x509
+from cryptography.hazmat.primitives import serialization
+
 from hydra.db import Database
+from hydra.decoy.static import sync_static_decoys
 from hydra.firewall import PortSpec, render_nftables
 from hydra.hydractl import DEFAULT_HYDRACTL_SOCKET, HydraCtlClient
 from hydra.models import Inbound, Job, RenderContext, User
@@ -92,6 +97,90 @@ INSTALL_DATA_PATHS: tuple[Path, ...] = (
 DEFAULT_HYDRACORE_CONFIG_PATH = Path("/etc/sing-box/config.json")
 DEFAULT_CADDY_CONFIG_PATH = Path("/etc/caddy-l4/config.json")
 DEFAULT_NFT_CONFIG_PATH = Path("/etc/nftables.d/hydra.nft")
+DEFAULT_CADDY_STORAGE_DIR = Path("/var/lib/caddy")
+DEFAULT_CERT_DIR = Path("/var/lib/hydra/certs")
+DEFAULT_DECOY_DIR = Path("/var/lib/hydra/decoys")
+
+DIRECT_TLS_PROTOCOLS: frozenset[str] = frozenset({"hysteria2", "anytls", "naive", "trusttunnel"})
+
+
+def collect_tls_domains(db: Database, *, node_id: str = "local") -> list[str]:
+    """Collect domains managed by Caddy ACME (excludes Reality/ShadowTLS masquerade SNIs)."""
+    domains: set[str] = set()
+    for ib in db.list_inbounds(node_id=node_id, enabled_only=True):
+        dom = ib.domain.strip().lower()
+        if ib.protocol in DIRECT_TLS_PROTOCOLS and dom:
+            domains.add(dom)
+        elif ib.protocol in ("vless_xhttp", "vless_cdn") and dom:
+            domains.add(dom)
+        elif ib.protocol == "mtproxy" and str(ib.settings.get("web_mode") or "off") != "off":
+            wdom = str(ib.settings.get("web_domain") or "").strip().lower()
+            if wdom:
+                domains.add(wdom)
+    if node_id == "local":
+        panel_dom = str(db.get_setting("panel", {}).get("domain") or "").strip().lower()
+        sub_dom = str(db.get_setting("subscriptions", {}).get("domain") or "").strip().lower()
+        if panel_dom:
+            domains.add(panel_dom)
+        if sub_dom:
+            domains.add(sub_dom)
+    return sorted(domains)
+
+
+def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp_name, mode)
+        os.replace(tmp_name, path)
+    except Exception:
+        with_exc_cleanup(tmp_name)
+        raise
+
+
+def sync_caddy_certs(domains: list[str], caddy_storage_dir: Path, cert_dir: Path) -> list[str]:
+    """Copy newest Caddy-managed cert/key pairs into cert_dir/<domain>/{fullchain,privkey}.pem."""
+    certs_root = Path(caddy_storage_dir) / "certificates"
+    if not certs_root.is_dir():
+        return []
+    target_root = Path(cert_dir)
+    synced: list[str] = []
+    for raw_domain in domains:
+        domain = raw_domain.strip().lower()
+        if not domain:
+            continue
+        candidates: list[tuple[float, Path, Path]] = []
+        for crt_path in certs_root.rglob(f"{domain}.crt"):
+            key_path = crt_path.with_suffix(".key")
+            if crt_path.is_file() and key_path.is_file():
+                try:
+                    mtime = crt_path.stat().st_mtime
+                except OSError:
+                    continue
+                candidates.append((mtime, crt_path, key_path))
+        if not candidates:
+            continue
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        _, src_crt, src_key = candidates[0]
+        crt_bytes = src_crt.read_bytes()
+        key_bytes = src_key.read_bytes()
+        dst_dir = target_root / domain
+        dst_crt = dst_dir / "fullchain.pem"
+        dst_key = dst_dir / "privkey.pem"
+        changed = False
+        if not dst_crt.is_file() or dst_crt.read_bytes() != crt_bytes:
+            _atomic_write_bytes(dst_crt, crt_bytes, 0o600)
+            changed = True
+        if not dst_key.is_file() or dst_key.read_bytes() != key_bytes:
+            _atomic_write_bytes(dst_key, key_bytes, 0o600)
+            changed = True
+        if changed:
+            synced.append(domain)
+    return synced
 
 
 @dataclass
@@ -144,8 +233,9 @@ def _build_render_bundle(
     db: Database,
     *,
     node_id: str = "local",
-    cert_dir: str = "/var/lib/hydra/certs",
-    decoy_dir: str = "/var/lib/hydra/decoys",
+    cert_dir: str = str(DEFAULT_CERT_DIR),
+    decoy_dir: str = str(DEFAULT_DECOY_DIR),
+    caddy_storage_dir: str = str(DEFAULT_CADDY_STORAGE_DIR),
     hydractl_socket: str = DEFAULT_HYDRACTL_SOCKET,
     hydrad_http_upstream: str = "127.0.0.1:8448",
     caddy_access_log: str = "/var/log/caddy-l4/decoy-access.json",
@@ -228,6 +318,10 @@ def _build_render_bundle(
             })
         if panel_domain:
             validate_domain(panel_domain)
+            prev_secret_path = str(panel_settings.get("prev_secret_path") or "").strip().rstrip("/")
+            panel_paths = [f"{secret_path}*", "/healthz"]
+            if prev_secret_path and prev_secret_path != secret_path:
+                panel_paths.insert(1, f"{prev_secret_path}*")
             control_domains.setdefault(panel_domain.lower(), []).append({
                 "match": [{"host": [panel_domain], "path": ["/ws/node", "/ws/node/*"]}],
                 "handle": [{
@@ -241,7 +335,7 @@ def _build_render_bundle(
                 }],
             })
             control_domains.setdefault(panel_domain.lower(), []).append({
-                "match": [{"host": [panel_domain], "path": [f"{secret_path}*", "/healthz"]}],
+                "match": [{"host": [panel_domain], "path": panel_paths}],
                 "handle": [{"handler": "reverse_proxy", "upstreams": [{"dial": hydrad_http_upstream}]}],
             })
         for dom, handlers in control_domains.items():
@@ -279,14 +373,34 @@ def _build_render_bundle(
     if hc_endpoints:
         hydracore_config["endpoints"] = hc_endpoints
 
+    all_tls_domains = sorted(
+        {r["host"] for r in http_routes if r.get("host")}
+        | {
+            ib.domain.strip().lower()
+            for ib in inbounds
+            if ib.protocol in DIRECT_TLS_PROTOCOLS and ib.domain.strip()
+        },
+    )
     caddy_config = _assemble_caddy_document(l4_routes, http_routes, caddy_access_log)
-    if node_id == "local" and node_ca_cert_path:
-        caddy_config["apps"]["http"]["servers"]["tls_internal"]["tls_connection_policies"] = [{
-            "client_authentication": {
-                "mode": "verify_if_given",
-                "trusted_ca_certs": [node_ca_cert_path],
+    if caddy_storage_dir:
+        caddy_config["storage"] = {"module": "file_system", "root": str(caddy_storage_dir)}
+    if all_tls_domains:
+        caddy_config["apps"]["tls"] = {
+            "automation": {
+                "policies": [{"subjects": all_tls_domains}],
             },
-        }]
+        }
+    if node_id == "local" and node_ca_cert_path:
+        ca_path = Path(node_ca_cert_path)
+        if ca_path.is_file():
+            ca_cert = x509.load_pem_x509_certificate(ca_path.read_bytes())
+            der_b64 = base64.b64encode(ca_cert.public_bytes(serialization.Encoding.DER)).decode("ascii")
+            caddy_config["apps"]["http"]["servers"]["tls_internal"]["tls_connection_policies"] = [{
+                "client_authentication": {
+                    "mode": "verify_if_given",
+                    "trusted_ca_certs": [der_b64],
+                },
+            }]
     bans = db.list_bans(active_only=True, now=ts)
     nft_script = render_nftables(tcp_ports=tcp_ports, udp_ports=udp_ports, bans=bans, ssh_port=ssh_port, now=ts)
 
@@ -504,6 +618,10 @@ class ApplyEngine:
         hydracore_config_path: Path = DEFAULT_HYDRACORE_CONFIG_PATH,
         caddy_config_path: Path = DEFAULT_CADDY_CONFIG_PATH,
         nft_config_path: Path = DEFAULT_NFT_CONFIG_PATH,
+        decoy_dir: Path = DEFAULT_DECOY_DIR,
+        cert_dir: Path = DEFAULT_CERT_DIR,
+        caddy_storage_dir: Path = DEFAULT_CADDY_STORAGE_DIR,
+        node_ca_cert_path: str = "",
         validate_hydracore: Callable[[Path], tuple[bool, str]] | None = None,
         validate_caddy: Callable[[Path], tuple[bool, str]] | None = None,
         validate_nft: Callable[[Path], tuple[bool, str]] | None = None,
@@ -518,6 +636,10 @@ class ApplyEngine:
         self.hydracore_config_path = Path(hydracore_config_path)
         self.caddy_config_path = Path(caddy_config_path)
         self.nft_config_path = Path(nft_config_path)
+        self.decoy_dir = Path(decoy_dir)
+        self.cert_dir = Path(cert_dir)
+        self.caddy_storage_dir = Path(caddy_storage_dir)
+        self.node_ca_cert_path = str(node_ca_cert_path or "")
         self._validate_hydracore = validate_hydracore or (lambda p: _run_cmd(["sing-box", "check", "-c", str(p)]))
         self._validate_caddy = validate_caddy or (lambda p: _run_cmd(["caddy-l4", "validate", "--config", str(p)]))
         self._validate_nft = validate_nft or (lambda p: _run_cmd(["nft", "-c", "-f", str(p)]))
@@ -543,9 +665,21 @@ class ApplyEngine:
         backup_dir = Path(tempfile.mkdtemp(prefix="hydra-backup-"))
         backed_up: dict[Path, Path | None] = {}
         swapped = False
+        eff_kwargs = dict(render_kwargs)
+        eff_kwargs.setdefault("decoy_dir", str(self.decoy_dir))
+        eff_kwargs.setdefault("cert_dir", str(self.cert_dir))
+        eff_kwargs.setdefault("caddy_storage_dir", str(self.caddy_storage_dir))
+        if self.node_ca_cert_path:
+            eff_kwargs.setdefault("node_ca_cert_path", self.node_ca_cert_path)
         try:
+            log_step("assets: syncing static decoy sites and Caddy TLS certificates")
+            sync_static_decoys(self.db.list_inbounds(node_id="local"), Path(eff_kwargs["decoy_dir"]))
+            tls_domains = collect_tls_domains(self.db, node_id="local")
+            if tls_domains:
+                sync_caddy_certs(tls_domains, Path(eff_kwargs["caddy_storage_dir"]), Path(eff_kwargs["cert_dir"]))
+
             log_step("preflight: checking ports, domains, drivers, and routing")
-            bundle = preflight_check(self.db, node_id="local", **render_kwargs)
+            bundle = preflight_check(self.db, node_id="local", **eff_kwargs)
 
             hc_tmp = tmp_dir / "sing-box.json"
             caddy_tmp = tmp_dir / "caddy.json"
@@ -655,6 +789,10 @@ class ApplyEngine:
                         raise RuntimeError(f"remote node {node_id} apply failed: {detail}")
                     log_step(f"remote: {node_id} applied ({detail})")
 
+                if node_id in ("local", "all"):
+                    panel_cfg = dict(self.db.get_setting("panel", {}))
+                    if panel_cfg.pop("prev_secret_path", None) is not None:
+                        self.db.set_setting("panel", panel_cfg)
                 self.db.clear_pending()
                 log_step("done: apply succeeded")
                 updated = self.db.update_job(

@@ -17,7 +17,12 @@ from typing import Any
 from hydra.models import Inbound
 from hydra.security import NEUTRAL_USER_AGENT
 
-DEFAULT_FFMPEG_BIN = "/usr/local/bin/ffmpeg"
+def resolve_ffmpeg_bin() -> str:
+    """Locate ffmpeg binary on PATH, falling back to Debian/Ubuntu default."""
+    return shutil.which("ffmpeg") or "/usr/bin/ffmpeg"
+
+
+DEFAULT_FFMPEG_BIN = resolve_ffmpeg_bin()
 DEFAULT_WEBCAM_RUNTIME_DIR = Path("/run/hydra/webcam")
 DEFAULT_HLS_TIME = 4
 DEFAULT_LIST_SIZE = 5
@@ -37,6 +42,7 @@ __all__ = [
     "playlist_is_fresh",
     "playlist_is_playable",
     "render_player_html",
+    "resolve_ffmpeg_bin",
 ]
 
 
@@ -179,7 +185,7 @@ class WebcamManager:
         self,
         *,
         runtime_dir: Path = DEFAULT_WEBCAM_RUNTIME_DIR,
-        ffmpeg_bin: str = DEFAULT_FFMPEG_BIN,
+        ffmpeg_bin: str | None = None,
         media_user: str | None = "hydra-media",
         spawn_fn: SpawnFn | None = None,
         clock: Callable[[], float] = time.monotonic,
@@ -188,7 +194,7 @@ class WebcamManager:
         startup_timeout: float = 25.0,
     ) -> None:
         self.runtime_dir = Path(runtime_dir)
-        self.ffmpeg_bin = ffmpeg_bin
+        self.ffmpeg_bin = ffmpeg_bin or resolve_ffmpeg_bin()
         self.media_user = media_user
         self._spawn = spawn_fn or _default_spawn
         self._clock = clock

@@ -11,9 +11,32 @@
 #   CADDY_L4_RELEASE_URL=https://...     Override caddy-l4 download URL
 #   HYDRA_PANEL_PASSWORD=...             Set initial admin password non-interactively
 #   HYDRA_REPO_DIR=/path/to/repo         Install Python package from local checkout
+#   HYDRA_DOMAIN=panel.example.com       Or pass --domain panel.example.com
 
 set -Eeuo pipefail
 umask 022
+
+PANEL_DOMAIN="${HYDRA_DOMAIN:-}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --domain)
+      PANEL_DOMAIN="$2"
+      shift 2
+      ;;
+    --domain=*)
+      PANEL_DOMAIN="${1#--domain=}"
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: sudo bash install.sh [--domain panel.example.com]"
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
 
 if [[ "${EUID}" -ne 0 ]]; then
   echo "error: install.sh must be run as root" >&2
@@ -102,32 +125,53 @@ done
 systemctl daemon-reload
 
 echo "[6/6] Initializing database / migrating legacy state..."
+PANEL_PATH=""
 if [[ -f "${LEGACY_STATE}" && ! -f "${DB_PATH}" ]]; then
   echo "  detected legacy ${LEGACY_STATE}; running hydra migrate-legacy..."
   /usr/local/bin/hydra migrate-legacy --state "${LEGACY_STATE}" --db "${DB_PATH}"
-else
-  "${VENV_DIR}/bin/python" - "${DB_PATH}" "${HYDRA_PANEL_PASSWORD:-}" <<'PY'
+fi
+PANEL_PATH="$("${VENV_DIR}/bin/python" - "${DB_PATH}" "${HYDRA_PANEL_PASSWORD:-}" "${PANEL_DOMAIN}" <<'PY'
 import secrets, sys
 from hydra.cli import hash_password
 from hydra.db import Database
 
-db_path, init_pw = sys.argv[1], sys.argv[2]
+db_path, init_pw, dom = sys.argv[1], sys.argv[2], sys.argv[3].strip()
 db = Database(db_path)
 try:
     panel = db.get_setting("panel", {})
     if not panel.get("secret_path"):
         panel["secret_path"] = f"/p/{secrets.token_hex(8)}"
+    if dom:
+        panel["domain"] = dom
+        subs = db.get_setting("subscriptions", {})
+        if not subs.get("domain"):
+            subs["domain"] = dom
+            db.set_setting("subscriptions", subs)
     if init_pw and not panel.get("password_hash"):
         if len(init_pw) < 8:
             raise SystemExit("HYDRA_PANEL_PASSWORD must be at least 8 characters")
         panel["password_hash"] = hash_password(init_pw)
     db.set_setting("panel", panel)
-    print(f"  panel path: {panel['secret_path']}/")
+    print(f"{panel['secret_path'].rstrip('/')}/")
 finally:
     db.close()
 PY
-fi
+)"
 
 systemctl enable hydrad.service
 systemctl restart hydrad.service
-echo "HYDRA installed. Check URL with: hydra panel url"
+
+SERVER_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+SERVER_IP="${SERVER_IP:-<SERVER_IP>}"
+
+echo ""
+echo "HYDRA installed."
+if [[ -n "${PANEL_DOMAIN}" ]]; then
+  echo "  First login URL:  https://${PANEL_DOMAIN}${PANEL_PATH}"
+  echo "  Next step:        run 'hydra apply' (or click Применить in the panel) so Caddy issues TLS."
+else
+  echo "  Panel listens on loopback 127.0.0.1:8448 until a domain is configured."
+  echo "  SSH tunnel:       ssh -L 8448:127.0.0.1:8448 root@${SERVER_IP}"
+  echo "  Open in browser:  http://127.0.0.1:8448${PANEL_PATH}"
+fi
+echo "  Check anytime:    hydra panel url"

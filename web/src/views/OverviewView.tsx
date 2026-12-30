@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { api, copyToClipboard, fmtBytes, fmtUptime, maskText, meterClass } from "../api";
-import type { InboundRecord, OverviewResponse, SectionId, SystemTab, TrafficPoint, TrafficResponse } from "../types";
+import type { InboundRecord, OverviewResponse, SectionId, SessionRecord, SystemTab, TrafficPoint, TrafficResponse } from "../types";
 
 interface OverviewViewProps {
   overview: OverviewResponse;
@@ -39,6 +39,33 @@ export function OverviewView(props: OverviewViewProps) {
   const [range, setRange] = useState<"24h" | "7d" | "30d">("24h");
   const [traffic, setTraffic] = useState<TrafficResponse | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const [sessions, setSessions] = useState<SessionRecord[]>([]);
+  const [sessionsAvail, setSessionsAvail] = useState(true);
+
+  async function loadSessions() {
+    try {
+      const res = await api<{ sessions: SessionRecord[]; available?: boolean }>("./api/sessions");
+      setSessions(res.sessions || []);
+      setSessionsAvail(res.available !== false);
+    } catch {
+      setSessions([]);
+      setSessionsAvail(false);
+    }
+  }
+
+  useEffect(() => {
+    void loadSessions();
+  }, [overview]);
+
+  async function kickSession(id: number) {
+    try {
+      await api(`./api/sessions/${encodeURIComponent(String(id))}`, { method: "DELETE" });
+      props.toast("Сессия закрыта");
+      await loadSessions();
+    } catch (err) {
+      props.toast(err instanceof Error ? err.message : "Ошибка закрытия сессии");
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -373,6 +400,67 @@ export function OverviewView(props: OverviewViewProps) {
                 <tr>
                   <td colSpan={5} class="muted" style="text-align:center;padding:20px">
                     Нет активных инбаундов
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card mt-12">
+        <div class="card-head">
+          <div class="card-title">Активные сессии ({sessions.length})</div>
+          <button type="button" class="btn btn-sm" onClick={() => void loadSessions()}>
+            Обновить
+          </button>
+        </div>
+        <div class="table-wrap">
+          <table class="tbl compact">
+            <thead>
+              <tr>
+                <th>Пользователь</th>
+                <th>Инбаунд</th>
+                <th>Назначение</th>
+                <th>Трафик</th>
+                <th class="right">Действие</th>
+              </tr>
+            </thead>
+            <tbody>
+              {sessions.slice(0, 20).map((s) => (
+                <tr key={s.id}>
+                  <td>
+                    <strong>{s.user || "—"}</strong>
+                    {s.source && (
+                      <div class={`mono muted ${props.privacy ? "priv-blur" : ""}`} style="font-size:11px">
+                        {maskText(s.source, props.privacy)}
+                      </div>
+                    )}
+                  </td>
+                  <td>
+                    <span class="badge">{s.inbound || s.inbound_type || "—"}</span>
+                  </td>
+                  <td class={`mono muted ${props.privacy && s.destination ? "priv-blur" : ""}`}>
+                    {s.destination ? maskText(s.destination, props.privacy) : "—"}
+                  </td>
+                  <td class="num muted">
+                    ↓ {fmtBytes(s.down_bytes || 0)} · ↑ {fmtBytes(s.up_bytes || 0)}
+                  </td>
+                  <td class="right">
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-danger"
+                      onClick={() => void kickSession(s.id)}
+                    >
+                      Кик
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {sessions.length === 0 && (
+                <tr>
+                  <td colSpan={5} class="muted" style="text-align:center;padding:20px">
+                    {sessionsAvail ? "Нет активных подключений" : "Ядро hydractl недоступно — сессии появятся после запуска"}
                   </td>
                 </tr>
               )}

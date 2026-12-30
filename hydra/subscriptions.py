@@ -853,6 +853,7 @@ def render_client_portal_html(
     sub_url_base: str,
     profile_title: str = "HYDRA",
     endpoint_count: int = 0,
+    endpoints: list[EndpointSpec] | None = None,
     now: int | None = None,
 ) -> str:
     """Swiss Graphite minimal HTML portal; JS reads #hydra-key locally without sending it to server."""
@@ -867,6 +868,25 @@ def render_client_portal_html(
         exp_label = f"{days_left} дн."
     else:
         exp_label = "Бессрочно"
+
+    awg_downloads: list[dict[str, str]] = []
+    for ep in endpoints or []:
+        if ep.kind == "amneziawg":
+            safe_tag = re.sub(r"[^A-Za-z0-9._-]+", "-", ep.tag or ep.name).strip("-") or "hydra-awg"
+            awg_downloads.append({
+                "name": ep.name or ep.tag,
+                "filename": f"{safe_tag}.conf",
+                "content": render_awg_conf(ep),
+            })
+    awg_section = ""
+    if awg_downloads:
+        btns = "".join(
+            f"<button type=\"button\" class=\"btn awg-dl\" data-idx=\"{i}\">"
+            f"<span>{html.escape(item['name'], quote=True)}</span><span>.conf</span></button>"
+            for i, item in enumerate(awg_downloads)
+        )
+        awg_section = f"<div class=\"section-label\">AmneziaWG (прямое скачивание)</div><div class=\"btns\">{btns}</div>"
+
     return (
         "<!doctype html>\n"
         "<html lang=\"ru\"><head><meta charset=\"utf-8\">"
@@ -878,29 +898,66 @@ def render_client_portal_html(
         ".wrap{max-width:560px;margin:0 auto;background:#fff;border:1px solid #dcdfe4;border-radius:8px;padding:24px}"
         "h1{margin:0 0 4px;font-size:20px;font-weight:600;letter-spacing:-0.01em}"
         ".sub{color:#5d6470;font-size:13px;margin:0 0 20px}"
-        ".grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:20px}"
+        ".grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:18px}"
         ".stat{border:1px solid #e6e8ec;border-radius:6px;padding:12px}"
         ".k{color:#5d6470;font-size:11px;text-transform:uppercase;letter-spacing:.04em}"
         ".v{font-size:16px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums}"
+        ".url-box{display:flex;gap:8px;margin-bottom:16px}"
+        ".url-in{flex:1;min-width:0;padding:8px 10px;border:1px solid #dcdfe4;border-radius:6px;"
+        "font:12px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:#f8f9fa;color:#111315}"
+        ".section-label{font-size:11px;color:#5d6470;text-transform:uppercase;letter-spacing:.04em;margin:16px 0 8px}"
         ".btns{display:grid;gap:8px}"
-        "a.btn{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;"
-        "border:1px solid #dcdfe4;border-radius:6px;color:#111315;text-decoration:none;font-weight:500}"
-        "a.btn.primary{background:#111315;color:#fff;border-color:#111315}"
+        "a.btn,button.btn{display:flex;justify-content:space-between;align-items:center;width:100%;"
+        "padding:10px 14px;border:1px solid #dcdfe4;border-radius:6px;background:#fff;color:#111315;"
+        "text-decoration:none;font:inherit;font-weight:500;cursor:pointer;text-align:left}"
+        "button.btn.sm{width:auto;padding:8px 12px;white-space:nowrap;font-size:13px}"
+        "a.btn.primary,button.btn.primary{background:#111315;color:#fff;border-color:#111315}"
+        ".qr-wrap{margin-top:12px;padding:12px;border:1px solid #e6e8ec;border-radius:6px;text-align:center;display:none}"
+        ".qr-wrap.open{display:block}"
+        ".hint{font-size:12px;color:#5d6470;margin-top:8px}"
         "</style></head><body><main class=\"wrap\">"
         f"<h1>{safe_title}</h1><p class=\"sub\">{safe_name} · Активных подключений: {endpoint_count}</p>"
         "<div class=\"grid\">"
         f"<div class=\"stat\"><div class=\"k\">Трафик</div><div class=\"v\">{used_gb:.2f} ГБ</div></div>"
         f"<div class=\"stat\"><div class=\"k\">Лимит</div><div class=\"v\">{quota_label}</div></div>"
         f"<div class=\"stat\"><div class=\"k\">Срок</div><div class=\"v\">{exp_label}</div></div>"
-        "</div><div class=\"btns\">"
+        "</div>"
+        "<div class=\"url-box\">"
+        "<input id=\"sub-url\" class=\"url-in\" readonly value=\"\">"
+        "<button id=\"copy-btn\" type=\"button\" class=\"btn sm\">Копировать</button>"
+        "</div>"
+        "<div class=\"btns\">"
         "<a id=\"hydrabox\" class=\"btn primary\" href=\"#\"><span>Открыть в HydraBox</span><span>JWE</span></a>"
         f"<a class=\"btn\" href=\"happ://add/{safe_base}\"><span>Happ</span><span>URI</span></a>"
         f"<a class=\"btn\" href=\"clash://install-config?url={urllib.parse.quote(sub_url_base, safe='')}\"><span>Clash / Mihomo</span><span>YAML</span></a>"
         f"<a class=\"btn\" href=\"sub://{base64.b64encode(sub_url_base.encode()).decode().rstrip('=')}\"><span>Shadowrocket</span><span>URI</span></a>"
-        "</div></main><script>"
+        "<button id=\"qr-toggle\" type=\"button\" class=\"btn\"><span>Показать ссылку для переноса</span><span>#key</span></button>"
+        "</div>"
+        "<div id=\"qr-box\" class=\"qr-wrap\">"
+        "<div id=\"qr-code\" style=\"font:12px/1.4 ui-monospace,monospace;word-break:break-all\"></div>"
+        "<div class=\"hint\">Ключ #hydra-key остаётся в браузере и не отправляется на сервер.</div>"
+        "</div>"
+        f"{awg_section}"
+        "</main><script>"
         f"const base={json.dumps(sub_url_base)};"
+        f"const awgFiles={json.dumps(awg_downloads, ensure_ascii=False)};"
         "const full=base+(window.location.hash||'');"
+        "document.getElementById('sub-url').value=full;"
         "document.getElementById('hydrabox').href='hydrabox://install?url='+encodeURIComponent(full);"
+        "document.getElementById('qr-code').textContent=full;"
+        "document.getElementById('copy-btn').addEventListener('click',async function(){"
+        "try{await navigator.clipboard.writeText(full);this.textContent='Скопировано';}"
+        "catch(_){const i=document.getElementById('sub-url');i.select();document.execCommand('copy');this.textContent='Скопировано';}"
+        "setTimeout(()=>{this.textContent='Копировать';},1600);});"
+        "document.getElementById('qr-toggle').addEventListener('click',function(){"
+        "document.getElementById('qr-box').classList.toggle('open');});"
+        "document.querySelectorAll('.awg-dl').forEach(function(btn){"
+        "btn.addEventListener('click',function(){"
+        "const item=awgFiles[Number(btn.getAttribute('data-idx'))];if(!item)return;"
+        "const blob=new Blob([item.content],{type:'text/plain;charset=utf-8'});"
+        "const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=item.filename;"
+        "document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},250);"
+        "});});"
         "</script></body></html>\n"
     )
 
@@ -1019,6 +1076,7 @@ def serve_subscription(
             sub_url_base=base_url,
             profile_title=profile_title,
             endpoint_count=len(endpoints),
+            endpoints=endpoints,
             now=ts,
         )
         return SubscriptionResponse(200, html_body, "text/html; charset=utf-8", headers, fmt="html")

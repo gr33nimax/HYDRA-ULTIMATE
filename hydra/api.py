@@ -14,7 +14,6 @@ import mimetypes
 import os
 import re
 import secrets
-import shutil
 import struct
 import threading
 import time
@@ -44,11 +43,14 @@ from hydra.diagnostics import run_diagnostics
 from hydra.firewall import apply_nftables
 from hydra.hydractl import DEFAULT_HYDRACTL_SOCKET, HydraCtlClient, HydraCtlError
 from hydra.models import Inbound, Node, RenderContext, RoutingOutbound, RoutingRule, User
+from hydra.node_agent import collect_host_metrics
 from hydra.nodes import (
     DEFAULT_NODE_CA_DIR,
     NodeCA,
     NodeHub,
+    cascade_extra_users_for_inbound,
     enroll_node,
+    list_cascades,
     normalize_and_enrich_cascades,
     public_cascade_dict,
     render_node_install_script,
@@ -56,8 +58,18 @@ from hydra.nodes import (
 from hydra.protocols import get_driver, schemas_json
 from hydra.protocols.amneziawg import CARRIER_OVERRIDES, STRATEGIES, generate_awg_preset
 from hydra.protocols.crypto import generate_password, generate_preshared_key, generate_short_id, generate_x25519_keypair
-from hydra.routing import DNS_PRESETS, render_dns, test_routing
-from hydra.runtime import DEFAULT_NFT_CONFIG_PATH, ApplyEngine, JobRunner, preflight_check, render_firewall, sync_inbound_users
+from hydra.routing import BUILTIN_RULE_SETS, DNS_PRESETS, render_dns, test_routing
+from hydra.runtime import (
+    DEFAULT_CADDY_STORAGE_DIR,
+    DEFAULT_NFT_CONFIG_PATH,
+    ApplyEngine,
+    JobRunner,
+    collect_tls_domains,
+    preflight_check,
+    render_firewall,
+    sync_caddy_certs,
+    sync_inbound_users,
+)
 from hydra.security import LoginRateLimiter, SecurityManager, get_fail2ban_status, redact_config, redact_text
 from hydra.stats import StatsCollector, overview_summary, traffic_series
 from hydra.subscriptions import (
@@ -67,6 +79,7 @@ from hydra.subscriptions import (
     serve_subscription,
 )
 from hydra.telegram import TelegramBotService
+from hydra.vk_auth import VkQrAuthManager
 
 SESSION_COOKIE_NAME = "hydra_session"
 SESSION_TTL_SEC = 86400
@@ -225,19 +238,25 @@ class SecretPathMiddleware:
 
         panel_cfg = self.db.get_setting("panel", {})
         secret_path = _normalize_secret_path(panel_cfg.get("secret_path"))
+        raw_prev = str(panel_cfg.get("prev_secret_path") or "").strip()
+        allowed_paths = [secret_path]
+        if raw_prev:
+            prev_path = _normalize_secret_path(raw_prev)
+            if prev_path not in allowed_paths:
+                allowed_paths.append(prev_path)
 
-        if path == secret_path:
-            resp = RedirectResponse(url=f"{secret_path}/", status_code=308)
-            await resp(scope, receive, _send_with_headers)
-            return
-
-        if path.startswith(secret_path + "/"):
-            stripped = path[len(secret_path) :] or "/"
-            new_scope = dict(scope)
-            new_scope["path"] = stripped
-            new_scope["root_path"] = (scope.get("root_path") or "") + secret_path
-            await self.app(new_scope, receive, _send_with_headers)
-            return
+        for candidate in allowed_paths:
+            if path == candidate:
+                resp = RedirectResponse(url=f"{candidate}/", status_code=308)
+                await resp(scope, receive, _send_with_headers)
+                return
+            if path.startswith(candidate + "/"):
+                stripped = path[len(candidate) :] or "/"
+                new_scope = dict(scope)
+                new_scope["path"] = stripped
+                new_scope["root_path"] = (scope.get("root_path") or "") + candidate
+                await self.app(new_scope, receive, _send_with_headers)
+                return
 
         resp = JSONResponse({"detail": "not found"}, status_code=404)
         await resp(scope, receive, _send_with_headers)
@@ -261,16 +280,20 @@ class AppRuntime:
     backup_dir: Path = DEFAULT_BACKUP_DIR
     cert_dir: Path = _DEFAULT_CERT_DIR
     decoy_dir: Path = _DEFAULT_DECOY_DIR
+    caddy_storage_dir: Path = DEFAULT_CADDY_STORAGE_DIR
     ca_dir: Path = DEFAULT_NODE_CA_DIR
     nft_path: Path = DEFAULT_NFT_CONFIG_PATH
     caddy_log_path: Path = Path("/var/log/caddy-l4/decoy-access.json")
     enable_background_tasks: bool = False
     telegram_transport: Any = None
+    vk_auth: VkQrAuthManager = field(default_factory=VkQrAuthManager)
     node_ca: NodeCA = field(init=False)
     node_hub: NodeHub = field(init=False)
     telegram_bot: TelegramBotService = field(init=False)
     job_events: dict[str, list[str]] = field(default_factory=dict)
     _events_lock: threading.Lock = field(default_factory=threading.Lock)
+    _local_prev_cpu: tuple[int, int] | None = field(default=None, init=False, repr=False)
+    _local_metrics_at: float = field(default=0.0, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.security = SecurityManager(self.db, apply_nft_fn=self._apply_nft_safe)
@@ -285,6 +308,10 @@ class AppRuntime:
             self.apply_engine = ApplyEngine(
                 self.db,
                 nft_config_path=self.nft_path,
+                decoy_dir=self.decoy_dir,
+                cert_dir=self.cert_dir,
+                caddy_storage_dir=self.caddy_storage_dir,
+                node_ca_cert_path=str(self.node_ca.ca_cert_path),
                 on_event=self.record_job_event,
                 remote_apply_fn=self._push_remote_apply,
                 connected_nodes_fn=self.node_hub.connected_node_ids,
@@ -314,12 +341,30 @@ class AppRuntime:
             transport_fn=self.telegram_transport,
         )
 
+    def refresh_local_metrics(self, *, force: bool = False) -> None:
+        now_mono = time.monotonic()
+        if not force and self._local_metrics_at > 0 and (now_mono - self._local_metrics_at) < 5.0:
+            return
+        local = self.db.get_node("local")
+        if local is None:
+            return
+        metrics, self._local_prev_cpu = collect_host_metrics(prev_cpu=self._local_prev_cpu)
+        local.cpu_pct = float(metrics.get("cpu_pct") or 0.0)
+        local.ram_pct = float(metrics.get("ram_pct") or 0.0)
+        local.disk_pct = float(metrics.get("disk_pct") or 0.0)
+        local.uptime_sec = int(metrics.get("uptime_sec") or 0)
+        local.status = "online"
+        local.last_seen_at = int(time.time())
+        self.db.upsert_node(local)
+        self._local_metrics_at = now_mono
+
     def _push_remote_apply(self, node_id: str, job_id: str) -> tuple[bool, str]:
         bundle = preflight_check(
             self.db,
             node_id=node_id,
             cert_dir=str(self.cert_dir),
             decoy_dir=str(self.decoy_dir),
+            caddy_storage_dir=str(self.caddy_storage_dir),
         )
         l4_routes = bundle.caddy_config.get("apps", {}).get("layer4", {}).get("servers", {}).get("edge443", {}).get("routes") or []
         http_routes = bundle.caddy_config.get("apps", {}).get("http", {}).get("servers", {}).get("tls_internal", {}).get("routes") or []
@@ -366,14 +411,44 @@ class AppRuntime:
                 continue
         return out
 
-    def hot_sync_all(self) -> None:
-        if self.hydractl is None:
-            return
+    def hot_sync_all(self, *, kick_user: str = "") -> None:
+        now = int(time.time())
+        all_users = self.db.list_users()
+        all_creds = self.db.list_all_user_creds()
         for ib in self.db.list_inbounds(enabled_only=True):
-            try:
-                sync_inbound_users(self.db, self.hydractl, ib.id, kick_removed=True)
-            except Exception:
-                continue
+            if ib.node_id == "local":
+                if self.hydractl is None:
+                    continue
+                try:
+                    sync_inbound_users(self.db, self.hydractl, ib.id, kick_removed=True)
+                except Exception:
+                    continue
+            elif self.node_hub.is_connected(ib.node_id):
+                try:
+                    driver = get_driver(ib.protocol)
+                    if not driver.supports_hot_sync:
+                        continue
+                    node = self.db.get_node(ib.node_id)
+                    if node is None:
+                        continue
+                    disallowed = {
+                        ui.user_id
+                        for ui in self.db.list_user_inbounds_for_inbound(ib.id)
+                        if not ui.allowed
+                    }
+                    active_users = [u for u in all_users if u.is_usable(now) and u.id not in disallowed]
+                    extra_users = cascade_extra_users_for_inbound(self.db, ib, active_users)
+                    ctx = RenderContext(node=node, user_creds=all_creds)
+                    payload = driver.render_sync_payload(ib, [*active_users, *extra_users], ctx)
+                    if payload is not None:
+                        tag, body = payload
+                        self.node_hub.send_sync_users_sync(ib.node_id, tag, body, kick_removed=True)
+                except Exception:
+                    continue
+        if kick_user:
+            for nid in self.node_hub.connected_node_ids():
+                with contextlib.suppress(Exception):
+                    self.node_hub.send_kick_sync(nid, user=kick_user)
 
 
 # --- Serialization Helpers ---
@@ -532,6 +607,12 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             async def _bg_loop() -> None:
                 caddy_offset = 0
                 while True:
+                    with contextlib.suppress(Exception):
+                        await asyncio.to_thread(runtime.refresh_local_metrics, force=True)
+                    with contextlib.suppress(Exception):
+                        doms = collect_tls_domains(runtime.db, node_id="local")
+                        if doms:
+                            await asyncio.to_thread(sync_caddy_certs, doms, runtime.caddy_storage_dir, runtime.cert_dir)
                     if runtime.stats is not None:
                         with contextlib.suppress(Exception):
                             await asyncio.to_thread(runtime.stats.poll_once)
@@ -607,6 +688,14 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
     async def node_install_script() -> PlainTextResponse:
         panel_domain = str(runtime.db.get_setting("panel", {}).get("domain") or "PANEL_HOST")
         return PlainTextResponse(render_node_install_script(panel_domain), media_type="text/x-shellscript")
+
+    @app.get("/ws/node/agent.py")
+    async def node_agent_script() -> PlainTextResponse:
+        agent_path = Path(__file__).resolve().parent / "node_agent.py"
+        src = agent_path.read_text(encoding="utf-8")
+        if not src.startswith("#!"):
+            src = "#!/usr/bin/env python3\n" + src
+        return PlainTextResponse(src, media_type="text/x-python")
 
     @app.post("/ws/node/enroll", status_code=201)
     async def node_enroll(request: Request) -> JSONResponse:
@@ -822,6 +911,8 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         node_id: str = Query(default="local"),
         _sess: dict[str, Any] = Depends(_require_auth),
     ) -> dict[str, Any]:
+        with contextlib.suppress(Exception):
+            runtime.refresh_local_metrics()
         nid = "" if node_id == "all" else node_id
         summary = overview_summary(runtime.db, hydractl=runtime.hydractl, node_id=node_id)
         dns_cfg = runtime.db.get_setting("dns", {})
@@ -837,6 +928,32 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             "telegram_enabled": bool(tg_cfg.get("enabled")),
         })
         return summary
+
+    @app.get("/api/sessions")
+    async def api_list_sessions(
+        user: str = Query(default=""),
+        inbound: str = Query(default=""),
+        _sess: dict[str, Any] = Depends(_require_auth),
+    ) -> dict[str, Any]:
+        if runtime.hydractl is None:
+            return {"sessions": [], "available": False}
+        try:
+            rows = runtime.hydractl.sessions(user=user, inbound=inbound)
+            return {"sessions": rows, "available": True}
+        except (HydraCtlError, OSError):
+            return {"sessions": [], "available": False}
+
+    @app.delete("/api/sessions/{session_id}")
+    async def api_kick_session(session_id: int, _sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
+        if runtime.hydractl is None:
+            raise HTTPException(status_code=503, detail="hydractl unavailable")
+        try:
+            kicked = runtime.hydractl.kick_session(session_id)
+            return {"ok": True, "kicked": kicked}
+        except HydraCtlError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.message) from exc
+        except OSError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
 
     @app.get("/api/traffic")
     async def api_traffic(
@@ -941,6 +1058,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             sort_order=int(body.get("sort_order") or 0),
         )
         _ensure_creds_for_inbound(runtime.db, ib)
+        runtime.db.next_subscription_sequence()
         runtime.db.increment_pending(f"added inbound {ib.name}")
         return _inbound_to_dict(ib)
 
@@ -972,6 +1090,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         if driver.uses_caddy and ib.listen_port == 443 and ib.internal_port is None:
             ib.internal_port = runtime.db.allocate_internal_port(ib.node_id)
         runtime.db.update_inbound(ib)
+        runtime.db.next_subscription_sequence()
         runtime.db.increment_pending(f"updated inbound {ib.name}")
         return _inbound_to_dict(ib)
 
@@ -981,6 +1100,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         if ib is None:
             raise HTTPException(status_code=404, detail="inbound not found")
         runtime.db.delete_inbound(inbound_id)
+        runtime.db.next_subscription_sequence()
         runtime.db.increment_pending(f"deleted inbound {ib.name}")
         return {"ok": True}
 
@@ -1031,6 +1151,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             sort_order=src.sort_order + 1,
         )
         _ensure_creds_for_inbound(runtime.db, clone)
+        runtime.db.next_subscription_sequence()
         runtime.db.increment_pending(f"duplicated inbound {clone.name}")
         return _inbound_to_dict(clone)
 
@@ -1124,6 +1245,45 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         except OSError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
 
+    @app.post("/api/inbounds/{inbound_id}/calls/vk-auth/start")
+    async def api_calls_vk_auth_start(inbound_id: str, _sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
+        ib = runtime.db.get_inbound(inbound_id)
+        if ib is None or ib.protocol != "calls":
+            raise HTTPException(status_code=404, detail="calls inbound not found")
+        try:
+            return runtime.vk_auth.start(ib.id)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @app.get("/api/inbounds/{inbound_id}/calls/vk-auth/{session_id}")
+    async def api_calls_vk_auth_poll(
+        inbound_id: str,
+        session_id: str,
+        _sess: dict[str, Any] = Depends(_require_auth),
+    ) -> dict[str, Any]:
+        ib = runtime.db.get_inbound(inbound_id)
+        if ib is None or ib.protocol != "calls":
+            raise HTTPException(status_code=404, detail="calls inbound not found")
+        res = runtime.vk_auth.poll(session_id, inbound_id=ib.id)
+        status = str(res.get("status") or "pending")
+        if status != "ok":
+            return {"status": status, "error": str(res.get("error") or "")}
+        if runtime.hydractl is None:
+            return {"status": "ok", "applied": False, "error": "hydractl unavailable"}
+        try:
+            pool_res = runtime.hydractl.calls_credentials(
+                ib.tag,
+                cookie_header=str(res.get("cookie_header") or ""),
+                cookies=res.get("cookies") if isinstance(res.get("cookies"), list) else None,
+                validate=True,
+                bootstrap=True,
+            )
+            return {"status": "ok", "applied": True, "pool": dict(redact_config(pool_res))}
+        except HydraCtlError as exc:
+            return {"status": "ok", "applied": False, "error": exc.message}
+        except OSError as exc:
+            return {"status": "ok", "applied": False, "error": str(exc)}
+
     # --- Users ---
 
     @app.get("/api/users")
@@ -1156,6 +1316,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             for ib_id in disallowed:
                 existing = runtime.db.get_user_inbound(user.id, str(ib_id))
                 runtime.db.set_user_inbound(user.id, str(ib_id), allowed=False, creds=existing.creds if existing else {})
+        runtime.db.next_subscription_sequence()
         runtime.hot_sync_all()
         sub_domain = str(runtime.db.get_setting("subscriptions", {}).get("domain") or "")
         return _user_to_dict(runtime.db, user, sub_domain=sub_domain, include_detail=True, calls_links=runtime.healthy_calls_links())
@@ -1193,10 +1354,14 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
                 allowed = ib.id not in new_dis
                 if existing is not None or not allowed:
                     runtime.db.set_user_inbound(user.id, ib.id, allowed=allowed, creds=existing.creds if existing else {})
-        if prev_status == "active" and user.status != "active" and runtime.hydractl is not None:
-            with contextlib.suppress(Exception):
-                runtime.hydractl.kick_sessions(user=user.name)
-        runtime.hot_sync_all()
+        kick_target = ""
+        if prev_status == "active" and user.status != "active":
+            kick_target = user.name
+            if runtime.hydractl is not None:
+                with contextlib.suppress(Exception):
+                    runtime.hydractl.kick_sessions(user=user.name)
+        runtime.db.next_subscription_sequence()
+        runtime.hot_sync_all(kick_user=kick_target)
         sub_domain = str(runtime.db.get_setting("subscriptions", {}).get("domain") or "")
         return _user_to_dict(runtime.db, user, sub_domain=sub_domain, include_detail=True, calls_links=runtime.healthy_calls_links())
 
@@ -1209,7 +1374,8 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             with contextlib.suppress(Exception):
                 runtime.hydractl.kick_sessions(user=user.name)
         runtime.db.delete_user(user_id)
-        runtime.hot_sync_all()
+        runtime.db.next_subscription_sequence()
+        runtime.hot_sync_all(kick_user=user.name)
         return {"ok": True}
 
     @app.post("/api/users/{user_id}/reset-traffic")
@@ -1250,6 +1416,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         if action not in ("enable", "disable", "reset_traffic", "delete"):
             raise HTTPException(status_code=400, detail=f"unsupported bulk action: {action}")
         affected = 0
+        kicked_names: list[str] = []
         for uid in user_ids:
             u = runtime.db.get_user(uid)
             if u is None:
@@ -1260,6 +1427,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             elif action == "disable":
                 u.status = "disabled"
                 runtime.db.update_user(u)
+                kicked_names.append(u.name)
                 if runtime.hydractl is not None:
                     with contextlib.suppress(Exception):
                         runtime.hydractl.kick_sessions(user=u.name)
@@ -1269,24 +1437,40 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
                     u.status = "active"
                 runtime.db.update_user(u)
             elif action == "delete":
+                kicked_names.append(u.name)
                 if runtime.hydractl is not None:
                     with contextlib.suppress(Exception):
                         runtime.hydractl.kick_sessions(user=u.name)
                 runtime.db.delete_user(uid)
             affected += 1
         if affected:
+            runtime.db.next_subscription_sequence()
             runtime.hot_sync_all()
+            for uname in kicked_names:
+                for nid in runtime.node_hub.connected_node_ids():
+                    with contextlib.suppress(Exception):
+                        runtime.node_hub.send_kick_sync(nid, user=uname)
         return {"ok": True, "affected": affected}
 
     # --- Routing & DNS ---
 
     @app.get("/api/routing")
     async def api_get_routing(_sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
+        cascade_obs = [
+            {"id": f"node:{c.exit_node_id}", "label": c.label, "exit_node_id": c.exit_node_id}
+            for c in list_cascades(runtime.db, enabled_only=True)
+        ]
+        rule_sets = [
+            {"tag": tag, "label": info["label"], "kind": info["kind"], "url": info["url"]}
+            for tag, info in BUILTIN_RULE_SETS.items()
+        ]
         return {
             "outbounds": [_outbound_to_dict(o) for o in runtime.db.list_routing_outbounds()],
             "rules": [_rule_to_dict(r) for r in runtime.db.list_routing_rules()],
             "dns": runtime.db.get_setting("dns", {"mode": "https", "preset": "cloudflare", "strategy": "ipv4_only"}),
             "dns_presets": list(DNS_PRESETS.keys()),
+            "builtin_rule_sets": rule_sets,
+            "cascade_outbounds": cascade_obs,
         }
 
     @app.put("/api/routing/outbounds/{outbound_id}")
@@ -1341,7 +1525,8 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             enabled=bool(body.get("enabled", True)),
         )
         outbounds = runtime.db.list_routing_outbounds()
-        if not any(o.id == rule.outbound_id for o in outbounds):
+        cascade_ids = {f"node:{c.exit_node_id}" for c in list_cascades(runtime.db, enabled_only=True)}
+        if not any(o.id == rule.outbound_id for o in outbounds) and rule.outbound_id not in cascade_ids:
             raise HTTPException(status_code=400, detail=f"unknown outbound: {rule.outbound_id}")
         if not rule.match_value:
             raise HTTPException(status_code=400, detail="match_value is required")
@@ -1365,7 +1550,12 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         if "match_value" in body:
             rule.match_value = str(body["match_value"]).strip()
         if "outbound_id" in body:
-            rule.outbound_id = str(body["outbound_id"])
+            ob_id = str(body["outbound_id"])
+            outbounds = runtime.db.list_routing_outbounds()
+            cascade_ids = {f"node:{c.exit_node_id}" for c in list_cascades(runtime.db, enabled_only=True)}
+            if not any(o.id == ob_id for o in outbounds) and ob_id not in cascade_ids:
+                raise HTTPException(status_code=400, detail=f"unknown outbound: {ob_id}")
+            rule.outbound_id = ob_id
         if "enabled" in body:
             rule.enabled = bool(body["enabled"])
         runtime.db.update_routing_rule(rule)
@@ -1462,6 +1652,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         runtime.db.set_setting("cascades", {"items": enriched})
+        runtime.db.next_subscription_sequence()
         runtime.db.increment_pending("updated cascades")
         return {"cascades": [public_cascade_dict(c) for c in enriched]}
 
@@ -1480,6 +1671,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         if "in_subscription" in body:
             node.in_subscription = bool(body["in_subscription"])
         runtime.db.upsert_node(node)
+        runtime.db.next_subscription_sequence()
         d = _node_to_dict(node)
         d["connected"] = True if node.id == "local" else runtime.node_hub.is_connected(node.id)
         return d
@@ -1499,6 +1691,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         if len(kept_cascades) != len(raw_cascades):
             runtime.db.set_setting("cascades", {"items": kept_cascades})
         await runtime.node_hub.disconnect(node_id, code=4403)
+        runtime.db.next_subscription_sequence()
         runtime.db.increment_pending(f"removed node {node_id}")
         return {"ok": True}
 
@@ -1667,19 +1860,26 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
 
     @app.get("/api/system/backups")
     async def api_list_backups(_sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
-        runtime.backup_dir.mkdir(parents=True, exist_ok=True)
+        if not runtime.backup_dir.is_dir():
+            return {"backups": []}
         items = []
-        for p in sorted(runtime.backup_dir.glob("*.db"), key=lambda x: x.stat().st_mtime, reverse=True):
-            st = p.stat()
-            items.append({"id": p.name, "size_bytes": st.st_size, "mtime": int(st.st_mtime)})
+        try:
+            for p in sorted(runtime.backup_dir.glob("*.db"), key=lambda x: x.stat().st_mtime, reverse=True):
+                st = p.stat()
+                items.append({"id": p.name, "size_bytes": st.st_size, "mtime": int(st.st_mtime)})
+        except OSError:
+            return {"backups": []}
         return {"backups": items}
 
     @app.post("/api/system/backups", status_code=201)
     async def api_create_backup(_sess: dict[str, Any] = Depends(_require_auth)) -> dict[str, Any]:
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
         dest = runtime.backup_dir / f"hydra-{stamp}-{secrets.token_hex(2)}.db"
-        runtime.db.backup_to(dest)
-        st = dest.stat()
+        try:
+            runtime.db.backup_to(dest)
+            st = dest.stat()
+        except OSError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
         return {"id": dest.name, "size_bytes": st.st_size, "mtime": int(st.st_mtime)}
 
     @app.post("/api/system/backups/{backup_id}/restore")
@@ -1689,18 +1889,19 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         src = (runtime.backup_dir / backup_id).resolve()
         if src.parent != runtime.backup_dir.resolve() or not src.is_file():
             raise HTTPException(status_code=404, detail="backup not found")
-        check_db = Database(src)
-        try:
-            ok, msg = check_db.quick_check()
-            if not ok:
-                raise HTTPException(status_code=400, detail=f"backup failed quick_check: {msg}")
-        finally:
-            check_db.close()
         if str(runtime.db.path) == ":memory:":
+            check_db = Database(src)
+            try:
+                ok, msg = check_db.quick_check()
+                if not ok:
+                    raise HTTPException(status_code=400, detail=f"backup failed quick_check: {msg}")
+            finally:
+                check_db.close()
             return {"ok": True, "restored": backup_id, "in_memory": True}
-        tmp = runtime.db.path.with_name(f".{runtime.db.path.name}.restore-{os.getpid()}")
-        shutil.copy2(src, tmp)
-        os.replace(tmp, runtime.db.path)
+        try:
+            runtime.db.restore_from(src)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "restored": backup_id}
 
     @app.get("/api/system/diagnostics")
@@ -1722,6 +1923,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         return {
             "domain": str(panel.get("domain") or ""),
             "secret_path": _normalize_secret_path(panel.get("secret_path")),
+            "prev_secret_path": str(panel.get("prev_secret_path") or ""),
             "totp_enabled": bool(panel.get("totp_enabled")),
         }
 
@@ -1735,12 +1937,15 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
             if dom != str(panel.get("domain") or ""):
                 panel["domain"] = dom
                 changed = True
+        old_sp = _normalize_secret_path(panel.get("secret_path"))
         if body.get("rotate_secret_path"):
+            panel["prev_secret_path"] = old_sp
             panel["secret_path"] = f"/p/{secrets.token_hex(8)}"
             changed = True
         elif body.get("secret_path"):
             sp = _normalize_secret_path(str(body["secret_path"]))
-            if sp != str(panel.get("secret_path") or ""):
+            if sp != old_sp:
+                panel["prev_secret_path"] = old_sp
                 panel["secret_path"] = sp
                 changed = True
         runtime.db.set_setting("panel", panel)
@@ -1749,6 +1954,7 @@ def create_app(runtime: AppRuntime, *, enforce_secret_path: bool = True) -> Any:
         return {
             "domain": str(panel.get("domain") or ""),
             "secret_path": _normalize_secret_path(panel.get("secret_path")),
+            "prev_secret_path": str(panel.get("prev_secret_path") or ""),
             "totp_enabled": bool(panel.get("totp_enabled")),
         }
 
@@ -1851,13 +2057,18 @@ def create_uds_app(runtime: AppRuntime) -> FastAPI:
     return uds
 
 
+DEFAULT_HYDRAD_UDS_SOCKET = "/run/hydra/hydrad.sock"
+
+
 def main(argv: list[str] | None = None) -> int:
     import uvicorn
 
     parser = argparse.ArgumentParser(prog="hydrad", description="HYDRA control-plane daemon")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8448)
+    parser.add_argument("--uds-socket", default=DEFAULT_HYDRAD_UDS_SOCKET)
     parser.add_argument("--db", default=str(DEFAULT_DB_PATH))
+    parser.add_argument("--backup-dir", default=str(DEFAULT_BACKUP_DIR))
     parser.add_argument("--hydractl-socket", default=DEFAULT_HYDRACTL_SOCKET)
     parser.add_argument("--web-dir", default=str(_DEFAULT_WEB_DIR))
     args = parser.parse_args(argv)
@@ -1867,12 +2078,51 @@ def main(argv: list[str] | None = None) -> int:
     runtime = AppRuntime(
         db=db,
         hydractl=hc,
+        backup_dir=Path(args.backup_dir),
         web_dir=Path(args.web_dir),
         enable_background_tasks=True,
     )
-    app = create_app(runtime, enforce_secret_path=True)
+    tcp_app = create_app(runtime, enforce_secret_path=True)
+    uds_path = Path(args.uds_socket) if str(args.uds_socket or "").strip() else None
+
+    async def _serve_all() -> None:
+        servers = [
+            uvicorn.Server(
+                uvicorn.Config(tcp_app, host=args.host, port=args.port, log_level="info"),
+            ),
+        ]
+        if uds_path is not None:
+            uds_path.parent.mkdir(parents=True, exist_ok=True)
+            uds_path.unlink(missing_ok=True)
+            uds_app = create_uds_app(runtime)
+            servers.append(
+                uvicorn.Server(
+                    uvicorn.Config(uds_app, uds=str(uds_path), log_level="warning"),
+                ),
+            )
+        chmod_task: asyncio.Task[None] | None = None
+        if uds_path is not None:
+            async def _chmod_uds() -> None:
+                for _ in range(40):
+                    if uds_path.exists():
+                        with contextlib.suppress(OSError):
+                            os.chmod(uds_path, 0o660)
+                        return
+                    await asyncio.sleep(0.05)
+
+            chmod_task = asyncio.create_task(_chmod_uds())
+        try:
+            await asyncio.gather(*(s.serve() for s in servers))
+        finally:
+            if chmod_task is not None:
+                chmod_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await chmod_task
+            if uds_path is not None:
+                uds_path.unlink(missing_ok=True)
+
     try:
-        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+        asyncio.run(_serve_all())
     finally:
         db.close()
     return 0

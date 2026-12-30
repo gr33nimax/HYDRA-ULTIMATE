@@ -205,7 +205,7 @@ def overview_summary(
 ) -> dict[str, Any]:
     ts = int(time.time()) if now is None else now
     users = db.list_users()
-    inbounds = db.list_inbounds(node_id=node_id or None)
+    inbounds = db.list_inbounds(node_id=None if not node_id or node_id == "all" else node_id)
     nodes = db.list_nodes()
     bans = db.list_bans(active_only=True, now=ts)
     totals_24h = db.total_traffic_since("hour", ts - 86400, node_id=node_id if node_id != "all" else "")

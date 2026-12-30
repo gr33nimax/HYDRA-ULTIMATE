@@ -33,6 +33,64 @@ VALID_MATCH_TYPES = frozenset({
     "inbound",
 })
 
+BUILTIN_RULE_SETS: dict[str, dict[str, str]] = {
+    "geosite-ru": {
+        "label": "Домены RU (GeoSite)",
+        "kind": "geosite",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs",
+    },
+    "geoip-ru": {
+        "label": "IP RU (GeoIP)",
+        "kind": "geoip",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs",
+    },
+    "geosite-category-ads-all": {
+        "label": "Реклама и трекеры",
+        "kind": "geosite",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ads-all.srs",
+    },
+    "geosite-openai": {
+        "label": "OpenAI / ChatGPT",
+        "kind": "geosite",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-openai.srs",
+    },
+    "geosite-youtube": {
+        "label": "YouTube",
+        "kind": "geosite",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-youtube.srs",
+    },
+    "geosite-telegram": {
+        "label": "Telegram (домены)",
+        "kind": "geosite",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-telegram.srs",
+    },
+    "geoip-telegram": {
+        "label": "Telegram (IP)",
+        "kind": "geoip",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-telegram.srs",
+    },
+    "geosite-private": {
+        "label": "Локальные домены",
+        "kind": "geosite",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-private.srs",
+    },
+    "geoip-private": {
+        "label": "Локальные IP (LAN)",
+        "kind": "geoip",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-private.srs",
+    },
+    "geosite-cn": {
+        "label": "Домены CN (GeoSite)",
+        "kind": "geosite",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+    },
+    "geoip-cn": {
+        "label": "IP CN (GeoIP)",
+        "kind": "geoip",
+        "url": "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+    },
+}
+
 
 def render_dns(dns_settings: dict[str, Any]) -> dict[str, Any]:
     mode = str(dns_settings.get("mode") or "https").lower()
@@ -81,10 +139,18 @@ def render_dns(dns_settings: dict[str, Any]) -> dict[str, Any]:
     return dns_doc
 
 
+def _resolve_rule_set_url(tag: str, custom_rule_sets: dict[str, str] | None = None) -> str | None:
+    if custom_rule_sets and tag in custom_rule_sets:
+        return str(custom_rule_sets[tag]).strip()
+    builtin = BUILTIN_RULE_SETS.get(tag)
+    return builtin["url"] if builtin else None
+
+
 def _validate_rule(
     rule: RoutingRule,
     outbound_map: dict[str, RoutingOutbound],
     extra_outbound_ids: set[str] | None = None,
+    custom_rule_sets: dict[str, str] | None = None,
 ) -> None:
     if rule.match_type not in VALID_MATCH_TYPES:
         raise ValueError(f"rule {rule.label!r}: unsupported match_type {rule.match_type!r}")
@@ -99,6 +165,11 @@ def _validate_rule(
             p = int(item.strip())
             if not 1 <= p <= 65535:
                 raise ValueError(f"rule {rule.label!r}: invalid port {p}")
+    elif rule.match_type == "rule_set":
+        for item in val.split(","):
+            tag = item.strip()
+            if tag and not _resolve_rule_set_url(tag, custom_rule_sets):
+                raise ValueError(f"rule {rule.label!r}: unknown rule_set {tag!r}")
     if extra_outbound_ids and rule.outbound_id in extra_outbound_ids:
         return
     target = outbound_map.get(rule.outbound_id)
@@ -114,6 +185,7 @@ def validate_routing(
     dns_settings: dict[str, Any],
     *,
     extra_outbound_ids: set[str] | None = None,
+    custom_rule_sets: dict[str, str] | None = None,
 ) -> None:
     render_dns(dns_settings)
     ob_map = {ob.id: ob for ob in outbounds}
@@ -121,7 +193,12 @@ def validate_routing(
         raise ValueError("routing requires an enabled 'direct' outbound")
     for rule in rules:
         if rule.enabled:
-            _validate_rule(rule, ob_map, extra_outbound_ids=extra_outbound_ids)
+            _validate_rule(
+                rule,
+                ob_map,
+                extra_outbound_ids=extra_outbound_ids,
+                custom_rule_sets=custom_rule_sets,
+            )
 
 
 def render_outbounds_and_endpoints(
@@ -142,7 +219,11 @@ def render_outbounds_and_endpoints(
             mode = str(ob.settings.get("mode") or "masque").lower()
             address = str(ob.settings.get("address") or "162.159.198.1")
             port = int(ob.settings.get("port") or (2408 if mode == "wireguard" else 443))
-            profile = ob.settings.get("profile")
+            raw_profile = ob.settings.get("profile")
+            profile: dict[str, Any] = dict(raw_profile) if isinstance(raw_profile, dict) else {}
+            license_key = str(ob.settings.get("license_key") or "").strip()
+            if license_key:
+                profile["license_key"] = license_key
             if mode in ("masque", "masque_h2"):
                 doc: dict[str, Any] = {
                     "type": "masque",
@@ -151,7 +232,7 @@ def render_outbounds_and_endpoints(
                     "port": port,
                     "use_http2": mode == "masque_h2" or bool(ob.settings.get("use_http2", False)),
                 }
-                if isinstance(profile, dict) and profile:
+                if profile:
                     doc["profile"] = profile
                 rendered_outbounds.append(doc)
             elif mode == "wireguard":
@@ -161,7 +242,7 @@ def render_outbounds_and_endpoints(
                     "address": address,
                     "port": port,
                 }
-                if isinstance(profile, dict) and profile:
+                if profile:
                     ep_doc["profile"] = profile
                 rendered_endpoints.append(ep_doc)
             else:
@@ -184,11 +265,19 @@ def render_route(
     dns_settings: dict[str, Any],
     *,
     extra_outbound_ids: set[str] | None = None,
+    custom_rule_sets: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    validate_routing(outbounds, rules, dns_settings, extra_outbound_ids=extra_outbound_ids)
+    validate_routing(
+        outbounds,
+        rules,
+        dns_settings,
+        extra_outbound_ids=extra_outbound_ids,
+        custom_rule_sets=custom_rule_sets,
+    )
     ob_map = {ob.id: ob for ob in outbounds}
     rendered_rules: list[dict[str, Any]] = []
     rule_sets: list[dict[str, Any]] = []
+    seen_rs: set[str] = set()
 
     for rule in sorted((r for r in rules if r.enabled), key=lambda x: (x.priority, x.id)):
         target = ob_map.get(rule.outbound_id)
@@ -204,6 +293,19 @@ def render_route(
             entry["ip_cidr"] = values
         elif rule.match_type == "rule_set":
             entry["rule_set"] = values
+            for tag in values:
+                if tag in seen_rs:
+                    continue
+                url = _resolve_rule_set_url(tag, custom_rule_sets)
+                if url:
+                    seen_rs.add(tag)
+                    rule_sets.append({
+                        "type": "remote",
+                        "tag": tag,
+                        "format": "binary",
+                        "url": url,
+                        "download_detour": "direct",
+                    })
         elif rule.match_type == "protocol":
             entry["protocol"] = values
         elif rule.match_type == "port":

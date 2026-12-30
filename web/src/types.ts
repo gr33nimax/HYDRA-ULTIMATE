@@ -57,6 +57,7 @@ export interface NodeRecord {
   role: string;
   host: string;
   status: string;
+  connected?: boolean;
   in_subscription: boolean;
   agent_cert_fp: string;
   cpu_pct: number;
@@ -66,6 +67,43 @@ export interface NodeRecord {
   ping_ms: number | null;
   meta: Record<string, unknown>;
   last_seen_at: number | null;
+}
+
+export interface SessionRecord {
+  id: number;
+  inbound: string;
+  inbound_type?: string;
+  last_inbound?: string;
+  user: string;
+  source: string;
+  destination: string;
+  network?: string;
+  outbound?: string;
+  started_at?: string;
+  up_bytes?: number;
+  down_bytes?: number;
+}
+
+export interface RuleSetPreset {
+  tag: string;
+  label: string;
+  kind: string;
+  url: string;
+}
+
+export interface CascadeOutbound {
+  id: string;
+  label: string;
+  exit_node_id: string;
+}
+
+export interface WarpProbeItem {
+  address: string;
+  port: number;
+  endpoint?: string;
+  handshake_ms?: number;
+  rtt_ms?: number;
+  loss_percent?: number;
 }
 
 export interface InboundRecord {
@@ -140,6 +178,8 @@ export interface RoutingResponse {
   rules: RoutingRule[];
   dns: Record<string, unknown>;
   dns_presets: string[];
+  builtin_rule_sets?: RuleSetPreset[];
+  cascade_outbounds?: CascadeOutbound[];
 }
 
 export interface OverviewResponse {
@@ -175,10 +215,12 @@ export interface TrafficResponse {
 }
 
 export interface CascadeRecord {
+  id?: string;
   entry_node_id: string;
   exit_node_id: string;
   label: string;
   enabled: boolean;
+  transit_port?: number;
 }
 
 export interface SecurityBan {

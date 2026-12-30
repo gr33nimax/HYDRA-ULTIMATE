@@ -28,7 +28,7 @@ from typing import Any
 
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 DEFAULT_CONFIG_PATH = Path("/etc/hydra-node/config.json")
-DEFAULT_HYDRACTL_SOCKET = "/run/hydra/hydractl.sock"
+DEFAULT_HYDRACTL_SOCKET = "/run/hydra/core.sock"
 DEFAULT_SINGBOX_CONFIG = Path("/etc/sing-box/config.json")
 DEFAULT_CADDY_CONFIG = Path("/etc/caddy-l4/config.json")
 DEFAULT_NFT_CONFIG = Path("/etc/nftables.d/hydra.nft")
@@ -351,13 +351,44 @@ class LocalHydraCtl:
     def health(self) -> dict[str, Any]:
         return dict(self._request("GET", "/health"))
 
-    def inbound_stats(self) -> list[dict[str, Any]]:
-        res = self._request("GET", "/stats/inbounds")
-        return list(res.get("inbounds") or []) if isinstance(res, dict) else list(res or [])
+    def stats(self, *, reset: bool = False) -> dict[str, Any]:
+        path = "/stats?reset=1" if reset else "/stats"
+        return dict(self._request("GET", path))
 
-    def user_stats(self) -> list[dict[str, Any]]:
-        res = self._request("GET", "/stats/users")
-        return list(res.get("users") or []) if isinstance(res, dict) else list(res or [])
+    def sync_users(
+        self,
+        tag: str,
+        users: list[dict[str, Any]] | None = None,
+        *,
+        peers: list[dict[str, Any]] | None = None,
+        kick_removed: bool = True,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {"tag": tag, "kick_removed": kick_removed}
+        if peers is not None:
+            payload["peers"] = peers
+        else:
+            payload["users"] = list(users or [])
+        return dict(self._request("POST", "/users/sync", payload))
+
+    def kick_sessions(
+        self,
+        *,
+        ids: list[int] | None = None,
+        user: str = "",
+        inbound: str = "",
+        all_sessions: bool = False,
+    ) -> int:
+        payload: dict[str, Any] = {}
+        if all_sessions:
+            payload["all"] = True
+        if ids:
+            payload["ids"] = list(ids)
+        if user:
+            payload["user"] = user
+        if inbound:
+            payload["inbound"] = inbound
+        res = self._request("POST", "/sessions/kick", payload)
+        return int(res.get("kicked", 0)) if isinstance(res, dict) else 0
 
     def calls_pool(self, tag: str) -> dict[str, Any]:
         qs = urllib.parse.urlencode({"tag": tag})
@@ -580,8 +611,19 @@ class NodeAgent:
         self.config = config
         self.node_id = str(config["node_id"])
         self.ws_url = str(config["ws_url"])
-        self.applicator = applicator or NodeApplicator()
-        self.hydractl = hydractl or LocalHydraCtl(str(config.get("hydractl_socket") or DEFAULT_HYDRACTL_SOCKET))
+        sock_path = str(config.get("hydractl_socket") or DEFAULT_HYDRACTL_SOCKET)
+        self.hydractl = hydractl or LocalHydraCtl(sock_path)
+        if applicator is not None:
+            self.applicator = applicator
+        else:
+            def _healthcheck() -> tuple[bool, str]:
+                try:
+                    self.hydractl.health()
+                    return True, "ok"
+                except Exception as exc:
+                    return False, str(exc)
+
+            self.applicator = NodeApplicator(healthcheck=_healthcheck)
         self.heartbeat_interval = heartbeat_interval
         self.stats_interval = stats_interval
         self._prev_cpu: tuple[int, int] | None = None
@@ -593,16 +635,20 @@ class NodeAgent:
 
     def _compute_user_deltas(self) -> list[dict[str, Any]]:
         try:
-            rows = self.hydractl.user_stats()
+            snapshot = self.hydractl.stats()
         except Exception:
             return []
+        users_map = snapshot.get("users") if isinstance(snapshot, dict) else None
+        if not isinstance(users_map, dict):
+            return []
         deltas: list[dict[str, Any]] = []
-        for row in rows:
-            tag = str(row.get("inbound_tag") or row.get("tag") or "")
-            user = str(row.get("user") or row.get("name") or "")
-            rx = int(row.get("rx_bytes") or row.get("downlink") or 0)
-            tx = int(row.get("tx_bytes") or row.get("uplink") or 0)
-            key = (tag, user)
+        for name, row in users_map.items():
+            if not isinstance(row, dict):
+                continue
+            user = str(name)
+            rx = int(row.get("down_bytes") or 0)
+            tx = int(row.get("up_bytes") or 0)
+            key = ("", user)
             prev = self._last_user_counters.get(key)
             self._last_user_counters[key] = (rx, tx)
             if prev is None:
@@ -610,7 +656,7 @@ class NodeAgent:
             d_rx = rx - prev[0] if rx >= prev[0] else rx
             d_tx = tx - prev[1] if tx >= prev[1] else tx
             if d_rx > 0 or d_tx > 0:
-                deltas.append({"inbound_tag": tag, "user": user, "rx": d_rx, "tx": d_tx})
+                deltas.append({"inbound_tag": "", "user": user, "rx": d_rx, "tx": d_tx})
         return deltas
 
     async def _run_session(self, ws: AsyncWSClient) -> None:
@@ -632,7 +678,7 @@ class NodeAgent:
             "boot_id": boot_id,
             "os": platform.system().lower(),
             "arch": platform.machine(),
-            "capabilities": ["apply", "stats", "calls"],
+            "capabilities": ["apply", "stats", "calls", "sync_users", "kick"],
         })
 
         async def _heartbeat() -> None:
@@ -658,6 +704,30 @@ class NodeAgent:
                 if mtype == "apply":
                     ack = await asyncio.to_thread(self.applicator.apply, msg)
                     await ws.send_json(ack)
+                elif mtype == "sync_users":
+                    tag = str(msg.get("tag") or msg.get("inbound_tag") or "")
+                    users = msg.get("users") if isinstance(msg.get("users"), list) else None
+                    peers = msg.get("peers") if isinstance(msg.get("peers"), list) else None
+                    kick_removed = bool(msg.get("kick_removed", True))
+                    if tag:
+                        try:
+                            await asyncio.to_thread(
+                                self.hydractl.sync_users,
+                                tag,
+                                users,
+                                peers=peers,
+                                kick_removed=kick_removed,
+                            )
+                        except Exception:
+                            pass
+                elif mtype == "kick":
+                    user = str(msg.get("user") or "")
+                    inbound = str(msg.get("inbound") or "")
+                    if user or inbound:
+                        try:
+                            await asyncio.to_thread(self.hydractl.kick_sessions, user=user, inbound=inbound)
+                        except Exception:
+                            pass
                 elif mtype == "call_rotate":
                     tag = str(msg.get("inbound_tag") or "")
                     slot = int(msg.get("slot", -1))

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError } from "../api";
+import { QrCode } from "../qr";
 import type { FieldSpec, InboundRecord, NodeRecord, SchemasResponse } from "../types";
 
 interface InboundModalProps {
@@ -10,6 +11,34 @@ interface InboundModalProps {
   onClose: () => void;
   onSaved: () => void;
   toast: (msg: string) => void;
+}
+
+interface PoolRoomInfo {
+  slot?: number;
+  index?: number;
+  status?: string;
+  state?: string;
+  active?: boolean;
+  error?: string;
+  join_link?: string;
+}
+
+interface PoolSnapshot {
+  active_count?: number;
+  ready_count?: number;
+  error_count?: number;
+  rooms?: PoolRoomInfo[];
+  slots?: PoolRoomInfo[];
+  join_links?: string[];
+  [key: string]: unknown;
+}
+
+function buildDefaults(sc: SchemasResponse["protocols"][number] | undefined): Record<string, unknown> {
+  const init: Record<string, unknown> = {};
+  for (const f of sc?.fields || []) {
+    if (f.default !== null && f.default !== undefined) init[f.key] = f.default;
+  }
+  return init;
 }
 
 export function InboundModal(props: InboundModalProps) {
@@ -25,33 +54,90 @@ export function InboundModal(props: InboundModalProps) {
     props.editing ? String(props.editing.listen_port) : String(schema?.default_port || 443),
   );
   const [domain, setDomain] = useState(props.editing?.domain || "");
-  const [settings, setSettings] = useState<Record<string, unknown>>(() => {
-    if (props.editing) return { ...props.editing.settings };
-    const init: Record<string, unknown> = {};
-    for (const f of schema?.fields || []) {
-      if (f.default !== null && f.default !== undefined) init[f.key] = f.default;
-    }
-    return init;
-  });
+  const [settings, setSettings] = useState<Record<string, unknown>>(() =>
+    props.editing ? { ...props.editing.settings } : buildDefaults(schema),
+  );
   const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showManualCookies, setShowManualCookies] = useState(false);
   const [previewJson, setPreviewJson] = useState<string | null>(null);
-  const [poolJson, setPoolJson] = useState<string | null>(null);
+  const [poolSnap, setPoolSnap] = useState<PoolSnapshot | null>(null);
+  const [poolErr, setPoolErr] = useState("");
   const [vkCookies, setVkCookies] = useState("");
+  const [vkQr, setVkQr] = useState<{ sessionId: string; url: string; status: string; error?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const pollRef = useRef<number | null>(null);
+  const protoRef = useRef(protocol);
+  protoRef.current = protocol;
+
+  useEffect(() => {
+    return () => {
+      if (pollRef.current !== null) window.clearInterval(pollRef.current);
+    };
+  }, []);
+
+  async function autoGenerateSecrets(sc: SchemasResponse["protocols"][number] | undefined, current: Record<string, unknown>) {
+    if (!sc) return;
+    const expectedProto = sc.id;
+    const seenKinds = new Set<string>();
+    const updates: Record<string, unknown> = {};
+    for (const f of sc.fields) {
+      if (!f.generator) continue;
+      if (current[f.key]) continue;
+      if (f.generator === "reality_keys" || f.generator === "wg_keys" || f.generator === "short_id") {
+        if (seenKinds.has(f.generator)) continue;
+        seenKinds.add(f.generator);
+      }
+      try {
+        const res = await api<Record<string, unknown>>("./api/inbounds/generate", {
+          method: "POST",
+          body: { kind: f.generator },
+        });
+        if (protoRef.current !== expectedProto) return;
+        if (f.generator === "reality_keys") {
+          if (!current.private_key && res.private_key) updates.private_key = res.private_key;
+          if (!current.public_key && res.public_key) updates.public_key = res.public_key;
+          if (!current.short_id && res.short_id) updates.short_id = res.short_id;
+        } else if (f.generator === "wg_keys") {
+          if (!current.private_key && res.private_key) updates.private_key = res.private_key;
+          if (!current.public_key && res.public_key) updates.public_key = res.public_key;
+        } else if (f.generator === "short_id") {
+          if (!current.short_id && res.short_id) updates.short_id = res.short_id;
+        } else if (res.value !== undefined) {
+          updates[f.key] = res.value;
+        }
+      } catch {
+        // user can trigger manual Gen if backend unreachable
+      }
+    }
+    if (protoRef.current !== expectedProto) return;
+    if (Object.keys(updates).length > 0) {
+      setSettings((prev) => {
+        const merged: Record<string, unknown> = { ...prev };
+        for (const [k, v] of Object.entries(updates)) {
+          if (!merged[k]) merged[k] = v;
+        }
+        return merged;
+      });
+    }
+  }
 
   useEffect(() => {
     if (props.editing) return;
     const sc = protocols.find((p) => p.id === protocol);
     if (!sc) return;
+    const init = buildDefaults(sc);
     setListenPort(String(sc.default_port));
-    const init: Record<string, unknown> = {};
-    for (const f of sc.fields) {
-      if (f.default !== null && f.default !== undefined) init[f.key] = f.default;
-    }
     setSettings(init);
     setDomain("");
+    void autoGenerateSecrets(sc, init);
   }, [protocol]);
+
+  useEffect(() => {
+    if (props.editing && props.editing.protocol === "calls") {
+      void loadPool();
+    }
+  }, [props.editing?.id]);
 
   function setField(key: string, val: unknown) {
     setSettings((prev) => ({ ...prev, [key]: val }));
@@ -120,23 +206,25 @@ export function InboundModal(props: InboundModalProps) {
 
   async function loadPool() {
     if (!props.editing) return;
+    setPoolErr("");
     try {
-      const res = await api<Record<string, unknown>>(`./api/inbounds/${props.editing.id}/calls/pool`);
-      setPoolJson(JSON.stringify(res, null, 2));
+      const res = await api<PoolSnapshot>(`./api/inbounds/${props.editing.id}/calls/pool`);
+      setPoolSnap(res);
     } catch (err) {
-      setPoolJson(err instanceof Error ? err.message : "Недоступно");
+      setPoolSnap(null);
+      setPoolErr(err instanceof Error ? err.message : "Пул недоступен");
     }
   }
 
-  async function rotatePool() {
+  async function rotatePool(slot = -1) {
     if (!props.editing) return;
     try {
-      const res = await api<Record<string, unknown>>(`./api/inbounds/${props.editing.id}/calls/rotate`, {
+      const res = await api<PoolSnapshot>(`./api/inbounds/${props.editing.id}/calls/rotate`, {
         method: "POST",
-        body: { slot: -1 },
+        body: { slot },
       });
-      setPoolJson(JSON.stringify(res, null, 2));
-      props.toast("Запущена ротация комнат");
+      setPoolSnap(res);
+      props.toast(slot >= 0 ? `Ротация слота #${slot + 1}` : "Запущена ротация всех комнат");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка ротации");
     }
@@ -145,15 +233,59 @@ export function InboundModal(props: InboundModalProps) {
   async function saveVkCookies() {
     if (!props.editing || !vkCookies.trim()) return;
     try {
-      const res = await api<Record<string, unknown>>(`./api/inbounds/${props.editing.id}/calls/credentials`, {
+      const res = await api<PoolSnapshot>(`./api/inbounds/${props.editing.id}/calls/credentials`, {
         method: "POST",
         body: { cookie_header: vkCookies.trim(), validate: true, bootstrap: true },
       });
       setVkCookies("");
-      setPoolJson(JSON.stringify(res, null, 2));
+      setPoolSnap(res);
       props.toast("Куки VK сохранены");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Ошибка сохранения куки");
+    }
+  }
+
+  async function startVkQr() {
+    if (!props.editing) return;
+    if (pollRef.current !== null) {
+      window.clearInterval(pollRef.current);
+      pollRef.current = null;
+    }
+    setError("");
+    try {
+      const res = await api<{ session_id: string; qr_url: string; expires_in: number }>(
+        `./api/inbounds/${props.editing.id}/calls/vk-auth/start`,
+        { method: "POST", body: {} },
+      );
+      setVkQr({ sessionId: res.session_id, url: res.qr_url, status: "pending" });
+      const inboundId = props.editing.id;
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const poll = await api<{ status: string; applied?: boolean; error?: string; pool?: PoolSnapshot }>(
+            `./api/inbounds/${inboundId}/calls/vk-auth/${encodeURIComponent(res.session_id)}`,
+          );
+          if (poll.status === "ok") {
+            if (pollRef.current !== null) {
+              window.clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            setVkQr({ sessionId: res.session_id, url: res.qr_url, status: "ok", error: poll.error });
+            if (poll.pool) setPoolSnap(poll.pool);
+            else void loadPool();
+            props.toast(poll.applied ? "VK подключён, пул комнат обновлён" : "Вход выполнен, но ядро не ответило");
+          } else if (poll.status === "expired" || poll.status === "error") {
+            if (pollRef.current !== null) {
+              window.clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            setVkQr({ sessionId: res.session_id, url: res.qr_url, status: poll.status, error: poll.error });
+          }
+        } catch {
+          // ignore transient polling error
+        }
+      }, 2000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Не удалось запустить VK QR");
     }
   }
 
@@ -186,7 +318,7 @@ export function InboundModal(props: InboundModalProps) {
     }
   }
 
-  function renderField(f: FieldSpec) {
+  function renderField(f: FieldSpec, forceRequired = false) {
     const val = settings[f.key];
     if (f.kind === "bool") {
       return (
@@ -233,7 +365,7 @@ export function InboundModal(props: InboundModalProps) {
             class={`input ${f.kind === "number" || f.kind === "secret" || f.kind === "domain" ? "mono" : ""}`}
             type={f.kind === "number" ? "number" : f.kind === "secret" ? "password" : "text"}
             value={String(val ?? "")}
-            required={f.required && !f.generator}
+            required={(f.required || forceRequired) && !f.generator}
             onInput={(e) => {
               const raw = (e.target as HTMLInputElement).value;
               setField(f.key, f.kind === "number" ? (raw === "" ? "" : Number(raw)) : raw);
@@ -254,8 +386,43 @@ export function InboundModal(props: InboundModalProps) {
     );
   }
 
-  const mainFields = (schema?.fields || []).filter((f) => !f.advanced);
-  const advFields = (schema?.fields || []).filter((f) => f.advanced);
+  const mainFields: Array<{ spec: FieldSpec; forceReq?: boolean }> = [];
+  const advFields: Array<{ spec: FieldSpec; forceReq?: boolean }> = [];
+  const decoyKind = String(settings.decoy_kind || "static");
+  const webMode = String(settings.web_mode || "off");
+
+  for (const f of schema?.fields || []) {
+    if (protocol === "vless_cdn") {
+      if (decoyKind === "webcam") {
+        if (f.key === "decoy_theme") continue;
+        if (f.key === "webcam_source") {
+          mainFields.push({ spec: f, forceReq: true });
+          continue;
+        }
+      } else {
+        if (["webcam_source", "hls_time", "list_size", "idle_timeout", "weather_city"].includes(f.key)) continue;
+      }
+    } else if (protocol === "mtproxy") {
+      if (webMode === "off" && ["web_domain", "ws_path", "web_internal_port"].includes(f.key)) continue;
+      if (webMode === "web-only" && f.key === "domain_fronting_host") continue;
+      if (webMode !== "off" && f.key === "web_domain") {
+        mainFields.push({ spec: f, forceReq: true });
+        continue;
+      }
+      if (webMode !== "off" && f.key === "ws_path") {
+        mainFields.push({ spec: f });
+        continue;
+      }
+    }
+    if (f.advanced) advFields.push({ spec: f });
+    else mainFields.push({ spec: f });
+  }
+
+  const roomList: PoolRoomInfo[] = Array.isArray(poolSnap?.rooms)
+    ? poolSnap.rooms
+    : Array.isArray(poolSnap?.slots)
+      ? poolSnap.slots
+      : [];
 
   return (
     <div class="backdrop center" onClick={props.onClose}>
@@ -347,7 +514,7 @@ export function InboundModal(props: InboundModalProps) {
             </div>
           )}
 
-          {mainFields.map(renderField)}
+          {mainFields.map((item) => renderField(item.spec, Boolean(item.forceReq)))}
 
           {advFields.length > 0 && (
             <div class="mt-12">
@@ -359,7 +526,7 @@ export function InboundModal(props: InboundModalProps) {
                 <span>Расширенные параметры ({advFields.length})</span>
                 <span>{showAdvanced ? "−" : "+"}</span>
               </button>
-              {showAdvanced && <div style="margin-top:12px">{advFields.map(renderField)}</div>}
+              {showAdvanced && <div style="margin-top:12px">{advFields.map((item) => renderField(item.spec))}</div>}
             </div>
           )}
 
@@ -369,28 +536,98 @@ export function InboundModal(props: InboundModalProps) {
                 <div class="card-head">
                   <span class="card-title">VK RoomPool</span>
                   <div class="row-actions">
-                    <button type="button" class="btn btn-sm" onClick={loadPool}>
+                    <button type="button" class="btn btn-sm btn-primary" onClick={() => void startVkQr()}>
+                      Войти через VK (QR)
+                    </button>
+                    <button type="button" class="btn btn-sm" onClick={() => void loadPool()}>
                       Статус
                     </button>
-                    <button type="button" class="btn btn-sm btn-ink" onClick={rotatePool}>
-                      Ротация
+                    <button type="button" class="btn btn-sm btn-ink" onClick={() => void rotatePool(-1)}>
+                      Ротировать все
                     </button>
                   </div>
                 </div>
                 <div class="card-body">
-                  <div class="inline-row mb-16">
-                    <input
-                      class="input mono"
-                      type="password"
-                      placeholder="Cookie header (remixnsid=...)"
-                      value={vkCookies}
-                      onInput={(e) => setVkCookies((e.target as HTMLInputElement).value)}
-                    />
-                    <button type="button" class="btn btn-sm" onClick={saveVkCookies}>
-                      Обновить куки
-                    </button>
-                  </div>
-                  {poolJson && <pre class="code">{poolJson}</pre>}
+                  {vkQr && (
+                    <div class="note" style="margin-bottom:12px">
+                      <div class="inline-row" style="align-items:flex-start;flex-wrap:wrap;gap:14px">
+                        <QrCode value={vkQr.url} size={132} />
+                        <div style="flex:1;min-width:180px">
+                          <div style="font-weight:700;margin-bottom:6px">
+                            {vkQr.status === "pending"
+                              ? "Ожидание подтверждения в приложении VK..."
+                              : vkQr.status === "ok"
+                                ? "Вход выполнен"
+                                : `Ошибка: ${vkQr.error || vkQr.status}`}
+                          </div>
+                          <a class="mono" style="font-size:11.5px;word-break:break-all" href={vkQr.url} target="_blank" rel="noreferrer">
+                            {vkQr.url}
+                          </a>
+                          {vkQr.error && vkQr.status === "ok" && (
+                            <div class="warn-c" style="font-size:11.5px;margin-top:6px">{vkQr.error}</div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {poolSnap && (
+                    <div class="inline-row mb-16" style="flex-wrap:wrap">
+                      <span class="badge ok">активных: {Number(poolSnap.active_count || (poolSnap.join_links?.length ?? 0))}</span>
+                      {poolSnap.ready_count !== undefined && <span class="badge">готовых: {Number(poolSnap.ready_count)}</span>}
+                      {Number(poolSnap.error_count || 0) > 0 && <span class="badge err">ошибок: {Number(poolSnap.error_count)}</span>}
+                    </div>
+                  )}
+
+                  {roomList.length > 0 && (
+                    <div class="slot-grid">
+                      {roomList.map((room, idx) => {
+                        const slotIdx = room.slot ?? room.index ?? idx;
+                        const st = String(room.status || room.state || (room.active ? "active" : "ready")).toLowerCase();
+                        const cls = st.includes("err") || st.includes("fail") ? "err" : st.includes("active") || st.includes("ok") || st.includes("ready") ? "ok" : "";
+                        return (
+                          <div key={slotIdx} class={`slot-pill ${cls}`}>
+                            <div>
+                              <strong>#{slotIdx + 1}</strong> {st}
+                            </div>
+                            <button
+                              type="button"
+                              class="btn btn-sm"
+                              style="height:24px;padding:0 7px;font-size:11px"
+                              onClick={() => void rotatePool(slotIdx)}
+                            >
+                              Ротация
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {poolErr && <div class="muted mb-16" style="font-size:12px">{poolErr}</div>}
+
+                  <button
+                    type="button"
+                    class="collapse-btn"
+                    onClick={() => setShowManualCookies(!showManualCookies)}
+                  >
+                    <span>Ручной ввод Cookie (резерв)</span>
+                    <span>{showManualCookies ? "−" : "+"}</span>
+                  </button>
+                  {showManualCookies && (
+                    <div class="inline-row mt-12">
+                      <input
+                        class="input mono"
+                        type="password"
+                        placeholder="Cookie header (remixnsid=...)"
+                        value={vkCookies}
+                        onInput={(e) => setVkCookies((e.target as HTMLInputElement).value)}
+                      />
+                      <button type="button" class="btn btn-sm" onClick={() => void saveVkCookies()}>
+                        Сохранить
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -398,7 +635,7 @@ export function InboundModal(props: InboundModalProps) {
 
           {props.editing && (
             <div class="mt-12">
-              <button type="button" class="btn btn-sm" onClick={loadPreview}>
+              <button type="button" class="btn btn-sm" onClick={() => void loadPreview()}>
                 Предпросмотр конфига (без секретов)
               </button>
               {previewJson && (

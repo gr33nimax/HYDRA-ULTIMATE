@@ -371,7 +371,13 @@ def test_cascades_enrichment_cycle_render_and_endpoints(tmp_path: Path) -> None:
     assert exit_bundle.caddy_config["apps"]["http"]["servers"]["tls_internal"]["routes"] == []
 
     # Entry node preflight contains node:exit-fi outbound, auth_user rule, transit user, and /ws/node Caddy header.
-    entry_bundle = preflight_check(rt.db, node_id="local", node_ca_cert_path="/var/lib/hydra/node-ca/ca.crt")
+    import base64
+    from cryptography import x509
+    from cryptography.hazmat.primitives import serialization
+
+    ca_pem, _ = rt.node_ca.ensure_ca()
+    expected_der = x509.load_pem_x509_certificate(ca_pem).public_bytes(serialization.Encoding.DER)
+    entry_bundle = preflight_check(rt.db, node_id="local", node_ca_cert_path=str(rt.node_ca.ca_cert_path))
     assert any(o["tag"] == "node:exit-fi" for o in entry_bundle.hydracore_config["outbounds"])
     assert any(r.get("outbound") == "node:exit-fi" and "charlie__via_exit-fi" in (r.get("auth_user") or []) for r in entry_bundle.hydracore_config["route"]["rules"])
     entry_ib_users = [u["name"] for u in entry_bundle.hydracore_config["inbounds"][0]["users"]]
@@ -379,6 +385,9 @@ def test_cascades_enrichment_cycle_render_and_endpoints(tmp_path: Path) -> None:
     caddy_text = json.dumps(entry_bundle.caddy_config)
     assert "/ws/node" in caddy_text and "X-Client-Cert-Fingerprint" in caddy_text
     assert "client_authentication" in caddy_text
+    policies = entry_bundle.caddy_config["apps"]["http"]["servers"]["tls_internal"]["tls_connection_policies"]
+    trusted_b64 = policies[0]["client_authentication"]["trusted_ca_certs"][0]
+    assert base64.b64decode(trusted_b64) == expected_der
 
     # Subscription endpoints include single clean cascade EndpointSpec.
     eps = collect_user_endpoints(rt.db, user)

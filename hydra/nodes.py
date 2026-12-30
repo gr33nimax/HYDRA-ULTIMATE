@@ -285,25 +285,52 @@ set -eu
 TOKEN=""
 PANEL_URL="{default_url}"
 NODE_HOST=""
+HYDRACORE_RELEASE_URL="${{HYDRACORE_RELEASE_URL:-}}"
 CONFIG_DIR="/etc/hydra-node"
 BIN_PATH="/usr/local/bin/hydra-node"
+CORE_BIN="/usr/local/bin/sing-box"
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --token) TOKEN="$2"; shift 2 ;;
     --panel-url) PANEL_URL="$2"; shift 2 ;;
     --host) NODE_HOST="$2"; shift 2 ;;
+    --core-url) HYDRACORE_RELEASE_URL="$2"; shift 2 ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
   esac
 done
 
 if [ -z "$TOKEN" ]; then
-  echo "Usage: install.sh --token <TOKEN> [--panel-url https://host] [--host ip]" >&2
+  echo "Usage: install.sh --token <TOKEN> [--panel-url https://host] [--host ip] [--core-url url]" >&2
   exit 1
 fi
 
 umask 077
-mkdir -p "$CONFIG_DIR"
+mkdir -p "$CONFIG_DIR" /usr/local/bin /run/hydra
+
+TMP_AGENT="$(mktemp)"
+curl -fsSL "${{PANEL_URL%/}}/ws/node/agent.py" -o "$TMP_AGENT"
+chmod 755 "$TMP_AGENT"
+mv "$TMP_AGENT" "$BIN_PATH"
+
+if [ ! -x "$CORE_BIN" ] && ! command -v sing-box >/dev/null 2>&1; then
+  RAW_ARCH="$(uname -m)"
+  case "$RAW_ARCH" in
+    x86_64|amd64) ARCH="amd64" ;;
+    aarch64|arm64) ARCH="arm64" ;;
+    *) ARCH="$RAW_ARCH" ;;
+  esac
+  DL_URL="${{HYDRACORE_RELEASE_URL:-https://github.com/gr33nimax/hydracore/releases/latest/download/sing-box-linux-${{ARCH}}}}"
+  echo "Downloading hydracore (sing-box) from $DL_URL ..."
+  TMP_CORE="$(mktemp)"
+  if curl -fsSL "$DL_URL" -o "$TMP_CORE"; then
+    chmod 755 "$TMP_CORE"
+    mv "$TMP_CORE" "$CORE_BIN"
+  else
+    rm -f "$TMP_CORE"
+    echo "Warning: could not download sing-box automatically; place binary at $CORE_BIN or pass --core-url." >&2
+  fi
+fi
 
 RESP="$(curl -fsSL -X POST "${{PANEL_URL%/}}/ws/node/enroll" \\
   -H 'Content-Type: application/json' \\
@@ -334,10 +361,6 @@ with open(cfg_path, "w", encoding="utf-8") as fh:
     json.dump(cfg, fh, indent=2)
 os.chmod(cfg_path, 0o600)
 PY
-
-if [ ! -x "$BIN_PATH" ] && command -v hydra-node >/dev/null 2>&1; then
-  BIN_PATH="$(command -v hydra-node)"
-fi
 
 cat >/etc/systemd/system/hydra-node.service <<EOF
 [Unit]
@@ -971,6 +994,79 @@ class NodeHub:
             return False
         await conn.ws.send_json({"type": "call_rotate", "inbound_tag": inbound_tag, "slot": int(slot)})
         return True
+
+    async def send_sync_users(
+        self,
+        node_id: str,
+        tag: str,
+        payload: dict[str, Any],
+        *,
+        kick_removed: bool = True,
+    ) -> bool:
+        with self._lock:
+            conn = self._connections.get(node_id)
+        if conn is None:
+            return False
+        msg: dict[str, Any] = {"type": "sync_users", "tag": tag, "kick_removed": kick_removed}
+        if "peers" in payload:
+            msg["peers"] = list(payload["peers"])
+        else:
+            msg["users"] = list(payload.get("users") or [])
+        await conn.ws.send_json(msg)
+        return True
+
+    def send_sync_users_sync(
+        self,
+        node_id: str,
+        tag: str,
+        payload: dict[str, Any],
+        *,
+        kick_removed: bool = True,
+        timeout: float = 5.0,
+    ) -> bool:
+        if not self.is_connected(node_id):
+            return False
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return False
+        try:
+            fut = asyncio.run_coroutine_threadsafe(
+                self.send_sync_users(node_id, tag, payload, kick_removed=kick_removed),
+                loop,
+            )
+            return bool(fut.result(timeout=timeout))
+        except Exception:
+            return False
+
+    async def send_kick(self, node_id: str, user: str = "", inbound: str = "") -> bool:
+        with self._lock:
+            conn = self._connections.get(node_id)
+        if conn is None:
+            return False
+        await conn.ws.send_json({"type": "kick", "user": user, "inbound": inbound})
+        return True
+
+    def send_kick_sync(
+        self,
+        node_id: str,
+        user: str = "",
+        inbound: str = "",
+        *,
+        timeout: float = 5.0,
+    ) -> bool:
+        if not self.is_connected(node_id):
+            return False
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return False
+        try:
+            fut = asyncio.run_coroutine_threadsafe(
+                self.send_kick(node_id, user=user, inbound=inbound),
+                loop,
+            )
+            return bool(fut.result(timeout=timeout))
+        except Exception:
+            return False
 
     def healthy_calls_links(self) -> dict[str, tuple[str, ...]]:
         out: dict[str, tuple[str, ...]] = {}

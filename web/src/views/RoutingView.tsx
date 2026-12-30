@@ -1,9 +1,10 @@
 import { useEffect, useState } from "preact/hooks";
 import { api } from "../api";
-import type { RoutingOutbound, RoutingResponse, RoutingRule } from "../types";
+import type { RoutingOutbound, RoutingResponse, RoutingRule, WarpProbeItem } from "../types";
 
 interface RoutingViewProps {
   onPendingChange: () => void;
+  askConfirm: (cfg: { title: string; message: string; confirmLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }) => void;
   toast: (msg: string) => void;
 }
 
@@ -26,10 +27,19 @@ export function RoutingView(props: RoutingViewProps) {
   const [dnsServer, setDnsServer] = useState("");
   const [dnsStamp, setDnsStamp] = useState("");
 
-  const [warpDraft, setWarpDraft] = useState({ enabled: false, mode: "masque", address: "162.159.198.1", port: "443" });
-  const [warpProbeOut, setWarpProbeOut] = useState<string | null>(null);
+  const [warpDraft, setWarpDraft] = useState({
+    enabled: false,
+    mode: "masque",
+    address: "162.159.198.1",
+    port: "443",
+    license_key: "",
+  });
+  const [showWarpKey, setShowWarpKey] = useState(false);
+  const [warpProbeRows, setWarpProbeRows] = useState<WarpProbeItem[]>([]);
+  const [warpProbeRaw, setWarpProbeRaw] = useState<string | null>(null);
 
   const [showRuleModal, setShowRuleModal] = useState(false);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [ruleForm, setRuleForm] = useState({
     label: "",
     match_type: "domain_suffix",
@@ -57,6 +67,7 @@ export function RoutingView(props: RoutingViewProps) {
         mode: String(warp.settings?.mode || "masque"),
         address: String(warp.settings?.address || "162.159.198.1"),
         port: String(warp.settings?.port || 443),
+        license_key: String(warp.settings?.license_key || ""),
       });
     }
   }
@@ -90,26 +101,37 @@ export function RoutingView(props: RoutingViewProps) {
       enabled: warpDraft.enabled,
       settings: {},
     };
-    await saveOutbound(existing, warpDraft.enabled, {
+    const nextSettings: Record<string, unknown> = {
       ...existing.settings,
       mode: warpDraft.mode,
       address: warpDraft.address.trim() || "162.159.198.1",
       port: Number(warpDraft.port) || (warpDraft.mode === "wireguard" ? 2408 : 443),
-    });
+    };
+    if (warpDraft.license_key.trim()) {
+      nextSettings.license_key = warpDraft.license_key.trim();
+    } else {
+      delete nextSettings.license_key;
+    }
+    await saveOutbound(existing, warpDraft.enabled, nextSettings);
   }
 
   async function probeWarp() {
     setBusy(true);
-    setWarpProbeOut(null);
+    setWarpProbeRows([]);
+    setWarpProbeRaw(null);
     try {
       const res = await api<Record<string, unknown>>("./api/routing/warp/probe", {
         method: "POST",
         body: { mode: warpDraft.mode, limit: 12 },
       });
-      setWarpProbeOut(JSON.stringify(res, null, 2));
+      if (Array.isArray(res.results)) {
+        setWarpProbeRows(res.results as WarpProbeItem[]);
+      } else {
+        setWarpProbeRaw(JSON.stringify(res, null, 2));
+      }
       props.toast("Проверка WARP завершена");
     } catch (err) {
-      setWarpProbeOut(err instanceof Error ? err.message : "Ошибка WARP probe");
+      setWarpProbeRaw(err instanceof Error ? err.message : "Ошибка WARP probe");
     } finally {
       setBusy(false);
     }
@@ -140,14 +162,49 @@ export function RoutingView(props: RoutingViewProps) {
     }
   }
 
-  async function createRule(ev: Event) {
+  function openNewRule() {
+    setEditingRuleId(null);
+    setRuleForm({ label: "", match_type: "domain_suffix", match_value: "", outbound_id: "direct" });
+    setShowRuleModal(true);
+  }
+
+  function openEditRule(r: RoutingRule) {
+    setEditingRuleId(r.id);
+    setRuleForm({
+      label: r.label,
+      match_type: r.match_type,
+      match_value: r.match_value,
+      outbound_id: r.outbound_id,
+    });
+    setShowRuleModal(true);
+  }
+
+  function toggleRuleSetTag(tag: string) {
+    const parts = ruleForm.match_value
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const next = parts.includes(tag) ? parts.filter((x) => x !== tag) : [...parts, tag];
+    setRuleForm({ ...ruleForm, match_value: next.join(", ") });
+  }
+
+  async function submitRule(ev: Event) {
     ev.preventDefault();
     setBusy(true);
     try {
-      await api("./api/routing/rules", { method: "POST", body: ruleForm });
+      if (editingRuleId) {
+        await api(`./api/routing/rules/${encodeURIComponent(editingRuleId)}`, {
+          method: "PATCH",
+          body: ruleForm,
+        });
+        props.toast("Правило обновлено");
+      } else {
+        await api("./api/routing/rules", { method: "POST", body: ruleForm });
+        props.toast("Правило добавлено");
+      }
       setShowRuleModal(false);
+      setEditingRuleId(null);
       setRuleForm({ label: "", match_type: "domain_suffix", match_value: "", outbound_id: "direct" });
-      props.toast("Правило добавлено");
       await loadRouting();
       props.onPendingChange();
     } catch (err) {
@@ -181,11 +238,19 @@ export function RoutingView(props: RoutingViewProps) {
     props.onPendingChange();
   }
 
-  async function deleteRule(ruleId: string) {
-    await api(`./api/routing/rules/${encodeURIComponent(ruleId)}`, { method: "DELETE" });
-    props.toast("Правило удалено");
-    await loadRouting();
-    props.onPendingChange();
+  function deleteRule(rule: RoutingRule) {
+    props.askConfirm({
+      title: "Удалить правило?",
+      message: `Правило «${rule.label}» (${rule.match_type}: ${rule.match_value}) будет удалено.`,
+      confirmLabel: "Удалить",
+      danger: true,
+      onConfirm: async () => {
+        await api(`./api/routing/rules/${encodeURIComponent(rule.id)}`, { method: "DELETE" });
+        props.toast("Правило удалено");
+        await loadRouting();
+        props.onPendingChange();
+      },
+    });
   }
 
   async function runTest(ev: Event) {
@@ -204,20 +269,28 @@ export function RoutingView(props: RoutingViewProps) {
 
   const outbounds = data?.outbounds || [];
   const rules = data?.rules || [];
+  const cascadeOutbounds = data?.cascade_outbounds || [];
+  const ruleSetPresets = data?.builtin_rule_sets || [];
+  const selectedTags = new Set(
+    ruleForm.match_value
+      .split(",")
+      .map((x) => x.trim())
+      .filter(Boolean),
+  );
 
   return (
     <div>
       <div class="page-head">
         <div>
           <h1 class="page-title">Маршрутизация</h1>
-          <p class="page-sub">Выходы (direct, block, WARP), DNS с поддержкой DNSCrypt (sdns://) и правила по приоритету.</p>
+          <p class="page-sub">Выходы (direct, block, WARP, каскады), DNS с поддержкой DNSCrypt (sdns://) и правила по приоритету.</p>
         </div>
-        <button type="button" class="btn btn-primary" onClick={() => setShowRuleModal(true)}>
+        <button type="button" class="btn btn-primary" onClick={openNewRule}>
           + Правило
         </button>
       </div>
 
-      <div class="grid-3">
+      <div class="grid-3" style="align-items:start">
         {outbounds.filter((o) => o.id !== "warp").map((ob) => (
           <div key={ob.id} class="card srv-card">
             <div class="inline-row" style="justify-content:space-between">
@@ -259,6 +332,9 @@ export function RoutingView(props: RoutingViewProps) {
               <span class="sw-track" />
             </label>
           </div>
+          <div class="muted" style="font-size:11.5px">
+            Бесплатный профиль WARP регистрируется автоматически при первом запуске ядра.
+          </div>
           <div class="form-2">
             <div class="field" style="margin:0">
               <label>Режим</label>
@@ -292,6 +368,20 @@ export function RoutingView(props: RoutingViewProps) {
               onInput={(e) => setWarpDraft({ ...warpDraft, address: (e.target as HTMLInputElement).value })}
             />
           </div>
+          <button type="button" class="collapse-btn" style="padding:6px 10px" onClick={() => setShowWarpKey(!showWarpKey)}>
+            <span>WARP+ ключ (опционально)</span>
+            <span>{showWarpKey ? "−" : "+"}</span>
+          </button>
+          {showWarpKey && (
+            <input
+              class="input mono"
+              type="password"
+              style="height:30px"
+              placeholder="xxxxxxxx-xxxxxxxx-xxxxxxxx"
+              value={warpDraft.license_key}
+              onInput={(e) => setWarpDraft({ ...warpDraft, license_key: (e.target as HTMLInputElement).value })}
+            />
+          )}
           <div class="inline-row">
             <button type="button" class="btn btn-sm btn-primary" disabled={busy} onClick={() => void saveWarp()}>
               Сохранить WARP
@@ -300,9 +390,71 @@ export function RoutingView(props: RoutingViewProps) {
               Проверить WARP
             </button>
           </div>
-          {warpProbeOut && <pre class="code" style="max-height:140px">{warpProbeOut}</pre>}
         </div>
       </div>
+
+      {(warpProbeRows.length > 0 || warpProbeRaw) && (
+        <div class="card mb-16">
+          <div class="card-head">
+            <div class="card-title">Результаты WARP Probe</div>
+            <button
+              type="button"
+              class="btn btn-sm btn-ghost"
+              onClick={() => {
+                setWarpProbeRows([]);
+                setWarpProbeRaw(null);
+              }}
+            >
+              Скрыть
+            </button>
+          </div>
+          {warpProbeRows.length > 0 ? (
+            <div class="table-wrap">
+              <table class="tbl compact">
+                <thead>
+                  <tr>
+                    <th>Endpoint</th>
+                    <th>RTT</th>
+                    <th>Handshake</th>
+                    <th>Loss</th>
+                    <th class="right">Действие</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {warpProbeRows.map((row, idx) => (
+                    <tr key={idx}>
+                      <td class="mono">{row.endpoint || `${row.address}:${row.port}`}</td>
+                      <td class="num">{row.rtt_ms !== undefined ? `${row.rtt_ms} мс` : "—"}</td>
+                      <td class="num">{row.handshake_ms !== undefined ? `${row.handshake_ms} мс` : "—"}</td>
+                      <td class="num">{row.loss_percent !== undefined ? `${row.loss_percent}%` : "—"}</td>
+                      <td class="right">
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-ink"
+                          onClick={() => {
+                            setWarpDraft({
+                              ...warpDraft,
+                              address: String(row.address),
+                              port: String(row.port || 443),
+                            });
+                            props.toast(`Выбран endpoint ${row.address}:${row.port}`);
+                          }}
+                        >
+                          Выбрать
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div class="card-body">
+              <pre class="code" style="max-height:180px">{warpProbeRaw}</pre>
+            </div>
+          )}
+        </div>
+      )}
 
       <div class="grid-even">
         <form class="card" onSubmit={saveDns}>
@@ -407,7 +559,7 @@ export function RoutingView(props: RoutingViewProps) {
               <pre class="code">{JSON.stringify(testResult, null, 2)}</pre>
             ) : (
               <div class="note" style="margin:0">
-                Показывает, какое правило и какой выход (direct/block/warp) сработают для домена или IP.
+                Показывает, какое правило и какой выход (direct/block/warp/каскад) сработают для домена или IP.
               </div>
             )}
           </div>
@@ -473,7 +625,10 @@ export function RoutingView(props: RoutingViewProps) {
                       >
                         ↓
                       </button>
-                      <button type="button" class="btn btn-sm btn-danger" onClick={() => void deleteRule(r.id)}>
+                      <button type="button" class="btn btn-sm" onClick={() => openEditRule(r)}>
+                        Изменить
+                      </button>
+                      <button type="button" class="btn btn-sm btn-danger" onClick={() => deleteRule(r)}>
                         Удалить
                       </button>
                     </div>
@@ -496,12 +651,12 @@ export function RoutingView(props: RoutingViewProps) {
         <div class="backdrop center" onClick={() => setShowRuleModal(false)}>
           <div class="modal sm" onClick={(e) => e.stopPropagation()}>
             <div class="modal-head">
-              <div class="card-title">Новое правило</div>
+              <div class="card-title">{editingRuleId ? "Редактировать правило" : "Новое правило"}</div>
               <button type="button" class="btn btn-sm btn-ghost" onClick={() => setShowRuleModal(false)}>
                 ✕
               </button>
             </div>
-            <form onSubmit={createRule}>
+            <form onSubmit={submitRule}>
               <div class="modal-body">
                 <div class="field">
                   <label>Метка</label>
@@ -544,6 +699,11 @@ export function RoutingView(props: RoutingViewProps) {
                           {o.id}
                         </option>
                       ))}
+                      {cascadeOutbounds.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.id} ({c.label})
+                        </option>
+                      ))}
                     </select>
                   </div>
                 </div>
@@ -554,16 +714,34 @@ export function RoutingView(props: RoutingViewProps) {
                     required
                     value={ruleForm.match_value}
                     onInput={(e) => setRuleForm({ ...ruleForm, match_value: (e.target as HTMLInputElement).value })}
-                    placeholder=".ru, .рф"
+                    placeholder={ruleForm.match_type === "rule_set" ? "geosite-ru, geoip-ru" : ".ru, .рф"}
                   />
                 </div>
+                {ruleForm.match_type === "rule_set" && ruleSetPresets.length > 0 && (
+                  <div class="field">
+                    <label>Готовые списки SagerNet (.srs)</label>
+                    <div class="chip-row">
+                      {ruleSetPresets.map((preset) => (
+                        <button
+                          key={preset.tag}
+                          type="button"
+                          class={`chip ${selectedTags.has(preset.tag) ? "active" : ""}`}
+                          title={preset.label}
+                          onClick={() => toggleRuleSetTag(preset.tag)}
+                        >
+                          {preset.tag}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
               <div class="modal-foot">
                 <button type="button" class="btn" onClick={() => setShowRuleModal(false)}>
                   Отмена
                 </button>
                 <button type="submit" class="btn btn-primary" disabled={busy}>
-                  Добавить
+                  {editingRuleId ? "Сохранить" : "Добавить"}
                 </button>
               </div>
             </form>

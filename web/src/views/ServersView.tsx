@@ -6,6 +6,7 @@ interface ServersViewProps {
   privacy: boolean;
   onNodesChanged: () => void;
   onPendingChange: () => void;
+  askConfirm: (cfg: { title: string; message: string; confirmLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }) => void;
   toast: (msg: string) => void;
 }
 
@@ -70,16 +71,24 @@ export function ServersView(props: ServersViewProps) {
     props.onNodesChanged();
   }
 
-  async function deleteNode(node: NodeRecord) {
-    try {
-      await api(`./api/nodes/${encodeURIComponent(node.id)}`, { method: "DELETE" });
-      props.toast("Сервер удалён");
-      await loadNodes();
-      props.onNodesChanged();
-      props.onPendingChange();
-    } catch (err) {
-      props.toast(err instanceof Error ? err.message : "Ошибка удаления");
-    }
+  function deleteNode(node: NodeRecord) {
+    props.askConfirm({
+      title: "Удалить сервер?",
+      message: `Узел «${node.name}» будет отключён и удалён вместе со связанными каскадами.`,
+      confirmLabel: "Удалить",
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await api(`./api/nodes/${encodeURIComponent(node.id)}`, { method: "DELETE" });
+          props.toast("Сервер удалён");
+          await loadNodes();
+          props.onNodesChanged();
+          props.onPendingChange();
+        } catch (err) {
+          props.toast(err instanceof Error ? err.message : "Ошибка удаления");
+        }
+      },
+    });
   }
 
   async function createEnroll(ev: Event) {
@@ -92,11 +101,13 @@ export function ServersView(props: ServersViewProps) {
   }
 
   async function saveCascades(next: CascadeRecord[]) {
-    await api("./api/nodes/cascade", { method: "PUT", body: { cascades: next } });
-    setCascades(next);
+    const res = await api<{ cascades: CascadeRecord[] }>("./api/nodes/cascade", { method: "PUT", body: { cascades: next } });
+    setCascades(res.cascades || next);
     props.toast("Каскады сохранены");
     props.onPendingChange();
   }
+
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
 
   return (
     <div>
@@ -130,7 +141,13 @@ export function ServersView(props: ServersViewProps) {
                   {n.host ? maskText(n.host, props.privacy) : "IP не задан"}
                 </div>
               </div>
-              <span class={`badge ${n.status === "online" ? "ok" : "warn"}`}>{n.status}</span>
+              {n.id === "local" ? (
+                <span class={`badge ${n.status === "online" ? "ok" : "warn"}`}>{n.status}</span>
+              ) : (
+                <span class={`badge ${n.connected ? "ok" : "warn"}`}>
+                  {n.connected ? "WS online" : "оффлайн"}
+                </span>
+              )}
             </div>
 
             <div class="mini-meters">
@@ -182,7 +199,7 @@ export function ServersView(props: ServersViewProps) {
                 Изменить
               </button>
               {n.id !== "local" && (
-                <button type="button" class="btn btn-sm btn-danger" onClick={() => void deleteNode(n)}>
+                <button type="button" class="btn btn-sm btn-danger" onClick={() => deleteNode(n)}>
                   Удалить
                 </button>
               )}
@@ -196,36 +213,54 @@ export function ServersView(props: ServersViewProps) {
           <div class="card-title">Каскады (entry → exit)</div>
         </div>
         <div class="card-body">
-          {cascades.map((c, idx) => (
-            <div key={idx} class="chk-row">
-              <div>
-                <strong>{c.label || `${c.entry_node_id} → ${c.exit_node_id}`}</strong>
-                <div class="mono muted" style="font-size:11.5px">
-                  {c.entry_node_id} → {c.exit_node_id}
+          {cascades.map((c, idx) => {
+            const exitNode = nodeMap.get(c.exit_node_id);
+            const missingIp = !exitNode || !exitNode.host?.trim();
+            return (
+              <div key={idx} class="chk-row" style="flex-wrap:wrap">
+                <div>
+                  <strong>{c.label || `${c.entry_node_id} → ${c.exit_node_id}`}</strong>
+                  <div class="mono muted" style="font-size:11.5px">
+                    {c.entry_node_id} → {c.exit_node_id}
+                    {c.transit_port ? ` · :${c.transit_port}` : ""}
+                  </div>
+                  {missingIp && (
+                    <div class="warn-c" style="font-size:11.5px;margin-top:3px">
+                      У exit-узла «{exitNode?.name || c.exit_node_id}» не задан IP/Host — укажите его перед применением.
+                    </div>
+                  )}
+                </div>
+                <div class="inline-row">
+                  <label class="switch">
+                    <input
+                      type="checkbox"
+                      checked={c.enabled}
+                      onChange={() => {
+                        const next = cascades.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x));
+                        void saveCascades(next);
+                      }}
+                    />
+                    <span class="sw-track" />
+                  </label>
+                  <button
+                    type="button"
+                    class="btn btn-sm btn-danger"
+                    onClick={() =>
+                      props.askConfirm({
+                        title: "Удалить каскад?",
+                        message: `Связка «${c.label || `${c.entry_node_id} → ${c.exit_node_id}`}» будет удалена.`,
+                        confirmLabel: "Удалить",
+                        danger: true,
+                        onConfirm: () => saveCascades(cascades.filter((_, i) => i !== idx)),
+                      })
+                    }
+                  >
+                    Удалить
+                  </button>
                 </div>
               </div>
-              <div class="inline-row">
-                <label class="switch">
-                  <input
-                    type="checkbox"
-                    checked={c.enabled}
-                    onChange={() => {
-                      const next = cascades.map((x, i) => (i === idx ? { ...x, enabled: !x.enabled } : x));
-                      void saveCascades(next);
-                    }}
-                  />
-                  <span class="sw-track" />
-                </label>
-                <button
-                  type="button"
-                  class="btn btn-sm btn-danger"
-                  onClick={() => void saveCascades(cascades.filter((_, i) => i !== idx))}
-                >
-                  Удалить
-                </button>
-              </div>
-            </div>
-          ))}
+            );
+          })}
 
           {nodes.length >= 2 ? (
             <div class="form-3 mt-12">

@@ -586,11 +586,12 @@ def test_full_rest_crud_and_sse_apply(tmp_path: Path) -> None:
     assert rt.job_runner is not None
     rt.job_runner.wait_idle()
 
-    # Live secret_path rotation.
+    # Live secret_path rotation keeps grace window until Apply succeeds.
     st, pnew = client.json("PUT", f"{base}/api/system/panel", headers=csrf_hdr, json_body={"rotate_secret_path": True})
     assert st == 200 and pnew["secret_path"] != "/p/testsecret"
+    assert pnew["prev_secret_path"] == "/p/testsecret"
     st, _ = client.json("GET", f"{base}/api/overview")
-    assert st == 404
+    assert st == 200
     st, _ = client.json("GET", f"{pnew['secret_path']}/api/overview")
     assert st == 200
 
@@ -600,4 +601,10 @@ def test_full_rest_crud_and_sse_apply(tmp_path: Path) -> None:
     assert st == 200 and ustat["active_sessions"] == 3
     st, uapp = uds_client.json("POST", "/apply")
     assert st == 200 and uapp["status"] == "ok"
+
+    # Grace window closed once local apply succeeds.
+    st, _ = client.json("GET", f"{base}/api/overview")
+    assert st == 404
+    st, _ = client.json("GET", f"{pnew['secret_path']}/api/overview")
+    assert st == 200
     rt.db.close()

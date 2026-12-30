@@ -5,7 +5,9 @@ from __future__ import annotations
 import base64
 import contextlib
 import json
+import os
 import secrets
+import shutil
 import sqlite3
 import threading
 import time
@@ -110,7 +112,7 @@ CREATE TABLE routing_rules (
     label       TEXT NOT NULL,
     match_type  TEXT NOT NULL,
     match_value TEXT NOT NULL,
-    outbound_id TEXT NOT NULL REFERENCES routing_outbounds(id),
+    outbound_id TEXT NOT NULL,
     enabled     INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX idx_rules_priority ON routing_rules(priority);
@@ -1204,3 +1206,48 @@ class Database:
         msgs = [str(r[0]) for r in rows]
         ok = len(msgs) == 1 and msgs[0].lower() == "ok"
         return ok, "; ".join(msgs) if msgs else "empty result"
+
+    def restore_from(self, src: Path) -> None:
+        """Safely validate and hot-restore a SQLite backup over the active WAL DB."""
+        src_path = Path(src)
+        if not src_path.is_file():
+            raise FileNotFoundError(f"backup file not found: {src_path}")
+        check_conn: sqlite3.Connection | None = None
+        try:
+            check_conn = sqlite3.connect(f"file:{src_path.resolve()}?mode=ro", uri=True)
+            rows = check_conn.execute("PRAGMA quick_check").fetchall()
+            msgs = [str(r[0]) for r in rows]
+            ok = len(msgs) == 1 and msgs[0].lower() == "ok"
+            if not ok:
+                raise ValueError(f"backup failed quick_check: {'; '.join(msgs) if msgs else 'empty result'}")
+        except sqlite3.Error as exc:
+            raise ValueError(f"backup failed quick_check: {exc}") from exc
+        finally:
+            if check_conn is not None:
+                check_conn.close()
+
+        if str(self.path) == ":memory:":
+            return
+
+        with self._lock:
+            try:
+                self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            except sqlite3.Error:
+                pass
+            self._conn.close()
+            for suffix in ("-wal", "-shm"):
+                sidecar = self.path.with_name(f"{self.path.name}{suffix}")
+                if sidecar.exists():
+                    with contextlib.suppress(OSError):
+                        sidecar.unlink()
+            tmp = self.path.with_name(f".{self.path.name}.restore-{os.getpid()}")
+            shutil.copy2(src_path, tmp)
+            os.replace(tmp, self.path)
+            self._conn = sqlite3.connect(
+                str(self.path),
+                check_same_thread=False,
+                isolation_level=None,
+            )
+            self._conn.row_factory = sqlite3.Row
+            self._configure()
+            self._migrate()

@@ -157,8 +157,21 @@ class HydraCtlClient:
         endpoints: list[str] | None = None,
         limit: int = 12,
         timeout: str = "5s",
+        timeout_ms: int | None = None,
     ) -> dict[str, Any]:
-        payload: dict[str, Any] = {"mode": mode, "limit": int(limit), "timeout": timeout}
+        if timeout_ms is None:
+            raw_t = str(timeout or "5s").strip().lower()
+            if raw_t.endswith("ms") and raw_t[:-2].isdigit():
+                timeout_ms = int(raw_t[:-2])
+            elif raw_t.endswith("s") and raw_t[:-1].replace(".", "", 1).isdigit():
+                timeout_ms = max(250, int(float(raw_t[:-1]) * 1000))
+            else:
+                timeout_ms = 5000
+        payload: dict[str, Any] = {
+            "mode": mode,
+            "max_targets": int(limit),
+            "timeout_ms": int(timeout_ms),
+        }
         if endpoints:
             payload["endpoints"] = list(endpoints)
         return dict(self._request("POST", "/warp/probe", payload))

@@ -9,6 +9,7 @@ interface InboundsViewProps {
   onAdd: () => void;
   onEdit: (ib: InboundRecord) => void;
   onChanged: () => void;
+  askConfirm: (cfg: { title: string; message: string; confirmLabel?: string; danger?: boolean; onConfirm: () => void | Promise<void> }) => void;
   toast: (msg: string) => void;
 }
 
@@ -61,17 +62,25 @@ export function InboundsView(props: InboundsViewProps) {
     }
   }
 
-  async function deleteInbound(ib: InboundRecord) {
-    setBusyId(ib.id);
-    try {
-      await api(`./api/inbounds/${ib.id}`, { method: "DELETE" });
-      props.toast("Инбаунд удалён");
-      props.onChanged();
-    } catch (err) {
-      props.toast(err instanceof Error ? err.message : "Ошибка удаления");
-    } finally {
-      setBusyId(null);
-    }
+  function deleteInbound(ib: InboundRecord) {
+    props.askConfirm({
+      title: "Удалить инбаунд?",
+      message: `Инбаунд «${ib.name}» (${ib.protocol}:${ib.listen_port}) будет удалён. Для применения к ядру потребуется нажать «Применить».`,
+      confirmLabel: "Удалить",
+      danger: true,
+      onConfirm: async () => {
+        setBusyId(ib.id);
+        try {
+          await api(`./api/inbounds/${ib.id}`, { method: "DELETE" });
+          props.toast("Инбаунд удалён");
+          props.onChanged();
+        } catch (err) {
+          props.toast(err instanceof Error ? err.message : "Ошибка удаления");
+        } finally {
+          setBusyId(null);
+        }
+      },
+    });
   }
 
   return (

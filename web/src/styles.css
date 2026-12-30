@@ -863,6 +863,37 @@ table.tbl tbody tr.selected { background: var(--crimson-soft); box-shadow: inset
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.3);
 }
 
+.note.warn { background: var(--warn-soft); border-left-color: var(--warn); color: var(--warn-text); }
+.sort-th { cursor: pointer; user-select: none; }
+.sort-th:hover { color: var(--ink); }
+.pager {
+  padding: 10px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--subtle);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.slot-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.slot-pill {
+  border: 1px solid var(--line-2);
+  border-radius: var(--r);
+  padding: 8px 10px;
+  background: var(--subtle);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+}
+.slot-pill.ok { border-color: var(--ok-bdr); background: var(--ok-soft); }
+.slot-pill.err { border-color: var(--crimson-bdr); background: var(--crimson-soft); }
+
 @media (max-width: 1180px) {
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid-hero, .grid-even { grid-template-columns: 1fr; }
